@@ -454,9 +454,10 @@ app.use((req, res) => {
   res.status(404).json({ error: 'not_found', path: req.path })
 })
 
-// Boot
+// Boot — bind explicitly to 0.0.0.0 so container runtimes (Docker, Render,
+// Fly) accept connections from outside the container, not just localhost.
 cache.ensureCacheDir()
-app.listen(PORT, () => {
+app.listen(PORT, '0.0.0.0', () => {
   console.log(`╔══════════════════════════════════════════════╗`)
   console.log(`║  SmartSubs TR running on port ${PORT}             ║`)
   console.log(`╠══════════════════════════════════════════════╣`)

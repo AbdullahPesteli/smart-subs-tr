@@ -1,0 +1,17 @@
+node_modules
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+data
+cache
+*.log
+.DS_Store
+.vscode
+.idea
+.claude
+cache-test-*
+data-test-*
+*.tmp.*
+README.md

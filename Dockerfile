@@ -9,16 +9,18 @@ RUN npm install --omit=dev && npm cache clean --force
 COPY src ./src
 COPY public ./public
 
-# Cache dir lives inside the container; on Render/Railway you'd mount a
-# persistent volume here if you want cache to survive restarts. Without a
-# volume, the cache is simply rebuilt on the next request.
-RUN mkdir -p cache
+# Cache + data dirs live inside the container; on Render/Railway you'd mount
+# a persistent volume here if you want cache to survive restarts. Without a
+# volume the cache is simply rebuilt on the next request (gtranslate is free
+# so re-translation cost is zero).
+RUN mkdir -p cache data
 
-# Render/Railway/Fly all set $PORT. We default to 7050 for local Docker runs.
-ENV PORT=7050
-EXPOSE 7050
+# Render/Railway/Fly inject $PORT at runtime. Don't hard-code it here — a
+# baked `ENV PORT=...` would shadow the platform's value on some runtimes.
+# Local `docker run` without -e PORT defaults to 7050 from server.js.
+EXPOSE 7050 10000
 
 # Don't bake API keys into the image — users provide their own via /configure
-# and the keys travel inside the manifest URL.
+# and the keys live inside the encrypted token store.
 
 CMD ["node", "src/server.js"]
