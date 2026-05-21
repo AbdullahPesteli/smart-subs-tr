@@ -1,0 +1,2103 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SmartSubs TR — Configure</title>
+<style>
+  :root {
+    --bg-0: #06080F;
+    --bg-1: #0B0F1C;
+    --bg-2: #111630;
+    --bg-3: #161C3D;
+    --bg-row: rgba(86, 122, 232, 0.045);
+    --border: rgba(86, 122, 232, 0.18);
+    --border-strong: rgba(86, 122, 232, 0.45);
+    --text-0: #E8ECF6;
+    --text-1: #B6BFD6;
+    --text-2: #7B85A1;
+    --accent: #4F8CFF;
+    --accent-2: #6EE7F9;
+    --accent-glow: rgba(79, 140, 255, 0.45);
+    --success: #34D399;
+    --danger: #F87171;
+    --warning: #FBBF24;
+    --radius: 14px;
+    --radius-sm: 10px;
+    --radius-xs: 8px;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background:
+      radial-gradient(ellipse 60% 40% at 50% -10%, rgba(79, 140, 255, 0.18), transparent 60%),
+      radial-gradient(ellipse 80% 60% at 50% 110%, rgba(110, 231, 249, 0.07), transparent 70%),
+      var(--bg-0);
+    color: var(--text-0);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+  .container {
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 40px 20px 80px;
+  }
+
+  /* Header */
+  .header { text-align: center; margin-bottom: 32px; }
+  .logo-wrap {
+    display: inline-block;
+    padding: 10px 28px;
+    background: linear-gradient(135deg, rgba(79, 140, 255, 0.35) 0%, rgba(110, 231, 249, 0.20) 100%);
+    border: 1px solid var(--border-strong);
+    border-radius: 24px;
+    box-shadow: 0 0 40px rgba(79, 140, 255, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    position: relative;
+  }
+  .logo-wrap::before {
+    content: '';
+    position: absolute;
+    inset: -3px;
+    border-radius: 27px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    z-index: -1; opacity: 0.25; filter: blur(8px);
+  }
+  h1.logo, .logo {
+    font-size: 28px; font-weight: 700; letter-spacing: -0.5px;
+    background: linear-gradient(135deg, #FFFFFF 0%, #B6D4FF 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    margin: 0;
+  }
+  h2.card-title, h3.subsection-title { margin: 0; padding: 0; font-weight: inherit; }
+  h2.card-title { font-size: 15px; font-weight: 600; color: var(--text-0); }
+  h3.subsection-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; color: var(--accent-2); }
+  .subtitle { color: var(--text-2); font-size: 13px; margin-top: 10px; letter-spacing: 0.3px; }
+  .version-pill {
+    display: inline-block; margin-top: 8px;
+    padding: 3px 10px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    color: var(--text-1); font-size: 11px; font-weight: 500;
+  }
+
+  /* Quick-start stepper — first thing the user sees, replaces the old
+     "What's new" banner. Three numbered steps with the most-important CTA. */
+  .quickstart {
+    background: linear-gradient(90deg, rgba(79, 140, 255, 0.10) 0%, rgba(110, 231, 249, 0.04) 100%);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    padding: 16px 18px;
+    margin-bottom: 14px;
+  }
+  .quickstart-title {
+    font-size: 12px; font-weight: 700; letter-spacing: 0.5px;
+    color: var(--accent-2); text-transform: uppercase;
+    margin-bottom: 12px;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .quickstart-steps {
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .quickstart-step {
+    display: flex; gap: 12px; align-items: flex-start;
+    font-size: 12.5px; color: var(--text-1); line-height: 1.5;
+  }
+  .quickstart-num {
+    width: 22px; height: 22px; flex-shrink: 0;
+    border-radius: 50%;
+    background: var(--accent);
+    color: white; font-weight: 700; font-size: 11px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .quickstart-step strong { color: var(--text-0); }
+  .quickstart-step a {
+    color: var(--accent-2); text-decoration: none; font-weight: 500;
+  }
+  .quickstart-step a:hover { text-decoration: underline; }
+
+  /* Get-Key CTA button — pill-style, prominent, used in provider rows
+     instead of small hyperlinks. */
+  .get-key-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 12px;
+    background: linear-gradient(135deg, rgba(79, 140, 255, 0.22), rgba(79, 140, 255, 0.10));
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+    color: var(--accent-2);
+    font-size: 11.5px; font-weight: 600;
+    text-decoration: none;
+    transition: all 0.15s;
+    margin-top: 6px;
+  }
+  .get-key-btn:hover {
+    background: linear-gradient(135deg, rgba(79, 140, 255, 0.35), rgba(79, 140, 255, 0.18));
+    color: var(--text-0);
+    transform: translateY(-1px);
+  }
+  .get-key-btn::after { content: ' →'; }
+
+  /* Top-level cards */
+  .card {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.02) 0%, transparent 100%), var(--bg-1);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    margin-bottom: 14px;
+    overflow: hidden;
+    transition: border-color 0.2s, box-shadow 0.2s;
+  }
+  .card:hover { border-color: var(--border-strong); }
+  .card.open { box-shadow: 0 0 24px rgba(79, 140, 255, 0.08); }
+  .card-header {
+    display: flex; align-items: center; gap: 14px;
+    padding: 16px 18px;
+    cursor: pointer; user-select: none;
+  }
+  .card-icon {
+    width: 36px; height: 36px;
+    display: flex; align-items: center; justify-content: center;
+    background: linear-gradient(135deg, rgba(79, 140, 255, 0.25), rgba(79, 140, 255, 0.10));
+    border: 1px solid var(--border-strong);
+    border-radius: 9px;
+    font-size: 18px;
+  }
+  .card-titles { flex: 1; }
+  .card-title { font-size: 15px; font-weight: 600; color: var(--text-0); }
+  .card-desc { font-size: 12px; color: var(--text-2); margin-top: 2px; }
+  .chevron { color: var(--text-2); transition: transform 0.2s; font-size: 12px; }
+  .card.open .chevron { transform: rotate(180deg); }
+  .card-body {
+    display: none;
+    padding: 0 18px 18px;
+    border-top: 1px solid var(--border);
+  }
+  .card.open .card-body { display: block; }
+
+  /* Sub-section (within a card) — collapsible like the top-level cards */
+  .subsection { margin-top: 18px; }
+  .subsection:first-child { margin-top: 14px; }
+  .subsection-header {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 12px;
+    background: rgba(79, 140, 255, 0.06);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    margin-bottom: 10px;
+    cursor: pointer;
+    user-select: none;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .subsection-header:hover {
+    background: rgba(79, 140, 255, 0.10);
+    border-color: var(--border-strong);
+  }
+  .subsection-icon {
+    width: 22px; height: 22px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 13px;
+  }
+  .subsection-title {
+    font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px;
+    color: var(--accent-2);
+  }
+  .subsection-desc {
+    font-size: 11px; color: var(--text-2);
+    margin-left: auto;
+    margin-right: 8px;
+  }
+  .subsection-chevron {
+    color: var(--text-2);
+    font-size: 11px;
+    transition: transform 0.2s;
+  }
+  .subsection[data-open="true"] .subsection-chevron { transform: rotate(180deg); }
+  .subsection-body { display: none; }
+  .subsection[data-open="true"] .subsection-body { display: block; }
+
+  .fallback-info {
+    padding: 10px 12px;
+    background: rgba(79, 140, 255, 0.06);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    margin-bottom: 10px;
+    font-size: 11.5px;
+    color: var(--text-1);
+    line-height: 1.55;
+  }
+  .fallback-info strong { color: var(--text-0); }
+
+  /* Languages presets — Hira's anime workflow finding */
+  .preset-row {
+    display: flex; gap: 8px;
+    margin-bottom: 4px;
+    flex-wrap: wrap;
+  }
+  .preset-btn {
+    flex: 1; min-width: 110px;
+    padding: 8px 12px;
+    background: rgba(79, 140, 255, 0.08);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text-1);
+    font-size: 12px; font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .preset-btn:hover {
+    background: rgba(79, 140, 255, 0.18);
+    border-color: var(--border-strong);
+    color: var(--text-0);
+  }
+
+  /* Provider row (within a subsection) */
+  .provider {
+    background: var(--bg-row);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    margin-bottom: 8px;
+    transition: border-color 0.15s;
+  }
+  .provider:hover { border-color: var(--border-strong); }
+  .provider.disabled-row { opacity: 0.55; }
+  .provider.disabled-row:hover { border-color: var(--border); }
+  .provider-head {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 14px;
+    cursor: pointer; user-select: none;
+  }
+  .provider-icon-wrap {
+    width: 28px; height: 28px;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(79, 140, 255, 0.12);
+    border-radius: 7px;
+    font-size: 14px;
+    flex-shrink: 0;
+  }
+  .provider-info { flex: 1; min-width: 0; }
+  .provider-name {
+    font-size: 13.5px; font-weight: 600; color: var(--text-0);
+    display: flex; align-items: center; gap: 8px;
+    flex-wrap: wrap;
+  }
+  .provider-desc {
+    font-size: 11.5px; color: var(--text-2); margin-top: 2px;
+    line-height: 1.45;
+  }
+  .badge-tag {
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 8px;
+    font-size: 10px; font-weight: 600;
+    letter-spacing: 0.3px;
+  }
+  .badge-tag.stable { background: rgba(52, 211, 153, 0.13); color: var(--success); border: 1px solid rgba(52, 211, 153, 0.3); }
+  .badge-tag.beta { background: rgba(251, 191, 36, 0.12); color: var(--warning); border: 1px solid rgba(251, 191, 36, 0.3); }
+  .badge-tag.soon { background: rgba(123, 133, 161, 0.12); color: var(--text-2); border: 1px solid var(--border); }
+  .badge-tag.recommended { background: rgba(79, 140, 255, 0.18); color: var(--accent-2); border: 1px solid var(--border-strong); }
+
+  /* Reorder arrows (translation providers only) */
+  .reorder-arrows {
+    display: flex; flex-direction: column; gap: 2px;
+    margin-right: 4px;
+  }
+  .reorder-btn {
+    width: 28px; height: 22px;            /* up from 22x18 (Deniz #2) */
+    background: var(--bg-2);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    color: var(--text-1);
+    cursor: pointer;
+    font-size: 9px;
+    padding: 0;
+    display: flex; align-items: center; justify-content: center;
+    transition: all 0.12s;
+  }
+  .reorder-btn:hover:not(:disabled) {
+    background: var(--bg-3);
+    color: var(--text-0);
+    border-color: var(--border-strong);
+  }
+  .reorder-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+
+  /* Global focus visibility — Deniz's finding #5 */
+  *:focus { outline: none; }
+  *:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: var(--radius-xs);
+  }
+
+  /* Toggle switch — now a real button with role=switch (Deniz #1) */
+  .switch {
+    position: relative;
+    width: 44px; height: 26px; /* iOS HIG-compatible touch target (Deniz #2) */
+    background: var(--bg-3);
+    border: 1px solid var(--border);
+    border-radius: 24px;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.18s;
+    padding: 0;
+  }
+  .switch::after {
+    content: '';
+    position: absolute;
+    top: 2px; left: 2px;
+    width: 20px; height: 20px;
+    background: var(--text-2);
+    border-radius: 50%;
+    transition: left 0.18s, background 0.18s;
+  }
+  .switch.on { background: var(--accent); border-color: var(--accent); }
+  .switch.on::after { left: 20px; background: white; }
+  .switch.disabled { cursor: not-allowed; opacity: 0.45; }
+
+  /* Provider expanded body */
+  .provider-body {
+    display: none;
+    padding: 0 14px 14px;
+    border-top: 1px solid var(--border);
+  }
+  .provider.open .provider-body { display: block; }
+  .provider-field { margin-top: 10px; }
+  .provider-field-label {
+    font-size: 11px;
+    color: var(--text-1);
+    font-weight: 600;
+    margin-bottom: 5px;
+    display: block;
+    letter-spacing: 0.2px;
+  }
+  .provider-field-hint {
+    font-size: 10.5px; color: var(--text-2); margin-top: 4px; line-height: 1.5;
+  }
+  .provider-field-hint a { color: var(--accent-2); text-decoration: none; }
+  .provider-field-hint a:hover { text-decoration: underline; }
+
+  /* Implementation type (radio-style cards inside provider) */
+  .impl-options {
+    display: flex; flex-direction: column; gap: 6px;
+    margin-top: 8px;
+  }
+  .impl-option {
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+    background: var(--bg-2);
+  }
+  .impl-option:hover { border-color: var(--border-strong); }
+  .impl-option.active {
+    border-color: var(--accent);
+    background: rgba(79, 140, 255, 0.08);
+  }
+  .impl-option-head { display: flex; align-items: center; gap: 8px; }
+  .impl-option-radio {
+    width: 14px; height: 14px;
+    border: 1.5px solid var(--text-2);
+    border-radius: 50%;
+    position: relative;
+    flex-shrink: 0;
+  }
+  .impl-option.active .impl-option-radio { border-color: var(--accent); }
+  .impl-option.active .impl-option-radio::after {
+    content: '';
+    position: absolute;
+    inset: 2px;
+    background: var(--accent);
+    border-radius: 50%;
+  }
+  .impl-option-name { font-size: 12.5px; font-weight: 600; color: var(--text-0); }
+  .impl-option-desc { font-size: 11px; color: var(--text-2); margin-top: 3px; margin-left: 22px; }
+
+  /* Form inputs */
+  .input, select.input {
+    background: var(--bg-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text-0);
+    /* Deniz #4: 16px on mobile (iOS Safari zooms inputs < 16px on focus).
+       Keep desktop tight by using touch-device media query. */
+    font-size: 12.5px;
+    font-family: inherit;
+    padding: 9px 11px;
+    transition: border-color 0.15s, background 0.15s;
+    width: 100%;
+  }
+  @media (hover: none) and (pointer: coarse) {
+    /* Mobile touch devices */
+    .input, select.input { font-size: 16px; }
+    .input.mono { font-size: 14px; }
+  }
+  .input:focus, select.input:focus {
+    outline: none;
+    border-color: var(--accent);
+    background: var(--bg-3);
+  }
+  .input::placeholder { color: var(--text-2); }
+  .input.mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11.5px; }
+  .input:disabled { opacity: 0.5; cursor: not-allowed; }
+  /* Test feedback — applied to the input for ~3s after pressing ⚡ */
+  .input.test-success {
+    border-color: var(--success) !important;
+    box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.35), 0 0 16px rgba(52, 211, 153, 0.4) !important;
+    background: rgba(52, 211, 153, 0.06) !important;
+  }
+  .input.test-error {
+    border-color: var(--danger) !important;
+    box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.35), 0 0 16px rgba(248, 113, 113, 0.4) !important;
+    background: rgba(248, 113, 113, 0.06) !important;
+  }
+
+  .input-row {
+    display: flex; gap: 6px; align-items: center;
+  }
+  .input-row .input { flex: 1; }
+
+  .key-row {
+    display: flex; gap: 6px; align-items: center;
+    margin-top: 6px;
+  }
+  .key-row .input { flex: 1; }
+
+  .btn-icon {
+    width: 36px; height: 36px;            /* up from 34, closer to 44 HIG */
+    min-width: 36px; min-height: 36px;
+    border: 1px solid var(--border);
+    background: var(--bg-2);
+    color: var(--text-1);
+    border-radius: var(--radius-xs);
+    cursor: pointer;
+    font-size: 13px;
+    display: flex; align-items: center; justify-content: center;
+    transition: all 0.15s;
+    flex-shrink: 0;
+  }
+  .btn-icon:hover { background: var(--bg-3); color: var(--text-0); border-color: var(--border-strong); }
+  .btn-icon.danger:hover { color: var(--danger); border-color: var(--danger); }
+  .btn-icon.success { color: var(--success); border-color: var(--success); }
+  .btn-icon.error { color: var(--danger); border-color: var(--danger); }
+  .btn-icon:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    padding: 12px 20px;
+    border-radius: var(--radius-sm);
+    font-size: 13px; font-weight: 600;
+    cursor: pointer;
+    border: 1px solid transparent;
+    transition: all 0.15s;
+    font-family: inherit;
+  }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-primary {
+    background: linear-gradient(135deg, var(--accent) 0%, #3D78F5 100%);
+    color: white;
+    box-shadow: 0 0 0 1px rgba(79, 140, 255, 0.5), 0 8px 24px -8px rgba(79, 140, 255, 0.6);
+  }
+  .btn-primary:hover { transform: translateY(-1px); box-shadow: 0 0 0 1px rgba(79, 140, 255, 0.6), 0 12px 28px -8px rgba(79, 140, 255, 0.7); }
+  .btn-secondary {
+    background: var(--bg-2);
+    color: var(--text-0);
+    border-color: var(--border-strong);
+  }
+  .btn-secondary:hover { background: var(--bg-3); }
+  .btn-secondary-sm {
+    padding: 8px 14px;
+    font-size: 12px;
+  }
+
+  /* Languages + Settings */
+  .row { margin-top: 14px; }
+  .label {
+    display: block;
+    font-size: 12px;
+    color: var(--text-1);
+    font-weight: 600;
+    margin-bottom: 6px;
+    letter-spacing: 0.2px;
+  }
+  .hint {
+    font-size: 11px;
+    color: var(--text-2);
+    margin-top: 4px;
+    line-height: 1.5;
+  }
+  .hint a { color: var(--accent-2); text-decoration: none; }
+  .hint a:hover { text-decoration: underline; }
+
+  .switch-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .switch-row:last-child { border-bottom: none; }
+  .switch-text { flex: 1; }
+  .switch-text .label { margin-bottom: 2px; }
+  .switch-text .hint { margin-top: 2px; }
+
+  /* Action bar */
+  .action-bar {
+    display: flex; gap: 10px;
+    margin-top: 24px;
+    flex-wrap: wrap;
+  }
+  .action-bar .btn { flex: 1; min-width: 140px; }
+
+  /* Status — floating toast at top so it's always visible regardless of scroll */
+  .status {
+    position: fixed;
+    top: 16px;
+    left: 50%;
+    transform: translateX(-50%) translateY(-40px);
+    width: calc(100vw - 32px);
+    max-width: 560px;
+    padding: 14px 18px;
+    border-radius: var(--radius-sm);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.45;
+    word-break: break-word;
+    opacity: 0;
+    pointer-events: none;
+    z-index: 1000;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.04);
+    transition: opacity 0.2s ease, transform 0.25s ease;
+  }
+  .status.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+    pointer-events: auto;
+  }
+  /* High-contrast solid backgrounds — white text on solid color for max legibility */
+  .status.success {
+    background: linear-gradient(135deg, #34D399 0%, #10B981 100%);
+    color: #052E1F;
+    border: 1px solid #10B981;
+  }
+  .status.error {
+    background: linear-gradient(135deg, #F87171 0%, #DC2626 100%);
+    color: #FFFFFF;
+    border: 1px solid #B91C1C;
+  }
+  .status.info {
+    background: linear-gradient(135deg, #4F8CFF 0%, #3D78F5 100%);
+    color: #FFFFFF;
+    border: 1px solid #2D62D4;
+  }
+  .url-box {
+    margin-top: 12px;
+    padding: 10px 12px;
+    background: var(--bg-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 11px;
+    color: var(--accent-2);
+    word-break: break-all;
+    line-height: 1.6;
+  }
+
+  /* Reset */
+  .reset-card {
+    margin-top: 24px;
+    padding: 14px 18px;
+    background: rgba(248, 113, 113, 0.04);
+    border: 1px solid rgba(248, 113, 113, 0.18);
+    border-radius: var(--radius);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .reset-card .text { font-size: 12px; color: var(--text-1); }
+  .btn-danger {
+    background: transparent;
+    color: var(--danger);
+    border: 1px solid rgba(248, 113, 113, 0.4);
+    padding: 8px 16px;
+    border-radius: var(--radius-xs);
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .btn-danger:hover { background: rgba(248, 113, 113, 0.1); }
+
+  .footer { text-align: center; margin-top: 36px; color: var(--text-2); font-size: 11px; }
+  .footer a { color: var(--accent-2); text-decoration: none; }
+  .footer a:hover { text-decoration: underline; }
+
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 480px) {
+    .grid-2 { grid-template-columns: 1fr; }
+    .action-bar .btn { width: 100%; flex: 1 1 100%; }
+    .subsection-desc { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="container">
+
+  <div class="header">
+    <div class="logo-wrap"><h1 class="logo">SmartSubs TR</h1></div>
+    <div class="subtitle">AI-translated Turkish subtitles for Stremio · Mobile-first</div>
+    <div class="version-pill">v1.0.0</div>
+  </div>
+
+  <div class="quickstart">
+    <div class="quickstart-title">⚡ Hızlı başlangıç (3 adım)</div>
+    <div class="quickstart-steps">
+      <div class="quickstart-step">
+        <div class="quickstart-num">1</div>
+        <div>
+          Ücretsiz <strong>Google Gemini</strong> key al — <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>
+          <br><span style="color: var(--text-2); font-size: 11.5px;">30 saniye sürer · günde 1500 ücretsiz istek · kredi kartı gerekmez</span>
+        </div>
+      </div>
+      <div class="quickstart-step">
+        <div class="quickstart-num">2</div>
+        <div>
+          Aşağıda <strong>Translation Providers → Google Gemini</strong> kartını aç (sağdaki anahtara bas), key'i paste et, ⚡ ile test et.
+        </div>
+      </div>
+      <div class="quickstart-step">
+        <div class="quickstart-num">3</div>
+        <div>
+          En altta <strong>Install in Stremio</strong>'ya bas — Stremio açılır, eklenti yüklenir.
+          <br><span style="color: var(--text-2); font-size: 11.5px;">Mobile clientler (iOS/Omni/Android) için Copy Manifest URL kullan.</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- APIs -->
+  <div class="card open" data-card="apis">
+    <div class="card-header" data-toggle>
+      <div class="card-icon">🔑</div>
+      <div class="card-titles">
+        <h2 class="card-title">APIs</h2>
+        <div class="card-desc">Altyazı kaynakları ve çeviri sağlayıcıları</div>
+      </div>
+      <div class="chevron">▼</div>
+    </div>
+    <div class="card-body">
+
+      <!-- Subtitle Sources subsection -->
+      <div class="subsection" data-open="true" data-subsection="subtitle">
+        <div class="subsection-header" data-toggle-sub>
+          <div class="subsection-icon">📝</div>
+          <h3 class="subsection-title">Subtitle Sources</h3>
+          <div class="subsection-desc">İngilizce altyazıyı buradan çekiyoruz</div>
+          <div class="subsection-chevron">▼</div>
+        </div>
+        <div class="subsection-body">
+          <div id="subtitleProviders"></div>
+        </div>
+      </div>
+
+      <!-- Translation Providers subsection -->
+      <div class="subsection" data-open="true" data-subsection="translation">
+        <div class="subsection-header" data-toggle-sub>
+          <div class="subsection-icon">✨</div>
+          <h3 class="subsection-title">Translation Providers</h3>
+          <div class="subsection-desc">AI çeviri sağlayıcısı</div>
+          <div class="subsection-chevron">▼</div>
+        </div>
+        <div class="subsection-body">
+          <div class="fallback-info">
+            <strong>Fallback chain:</strong> Birden fazla provider açarsan ilki <span class="badge-tag recommended">PRIMARY</span> olarak çalışır; rate-limit / quota / hata durumunda otomatik sıradakine pas atar. Tüm provider'lar artık <strong>wired</strong> — Gemini, OpenAI, Anthropic, DeepL, xAI, DeepSeek, Mistral, OpenRouter, Cloudflare, Google Translate (unofficial).
+          </div>
+          <div id="translationProviders"></div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- Languages -->
+  <div class="card" data-card="languages">
+    <div class="card-header" data-toggle>
+      <div class="card-icon">🌐</div>
+      <div class="card-titles">
+        <h2 class="card-title">Languages</h2>
+        <div class="card-desc">Kaynak ve hedef dilleri seç</div>
+      </div>
+      <div class="chevron">▼</div>
+    </div>
+    <div class="card-body">
+      <div class="preset-row">
+        <button type="button" class="preset-btn" data-preset="anime">🍙 Anime preset</button>
+        <button type="button" class="preset-btn" data-preset="series">📺 Diziler preset</button>
+        <button type="button" class="preset-btn" data-preset="movie">🎬 Filmler preset</button>
+      </div>
+      <div class="hint" style="margin-bottom: 14px;">Preset'ler: anime → Source=Japanese + Jimaku + Wyzie açık; diziler → English + OpenSubtitles V3; filmler → English + tüm stable provider'lar.</div>
+
+      <div class="row grid-2">
+        <div>
+          <label class="label">Source Language</label>
+          <select class="input" id="sourceLang">
+            <option value="en">English</option>
+            <option value="ja">Japanese (anime için)</option>
+            <option value="ko">Korean</option>
+            <option value="es">Spanish</option>
+            <option value="fr">French</option>
+            <option value="de">German</option>
+            <option value="it">Italian</option>
+            <option value="pt">Portuguese</option>
+            <option value="ru">Russian</option>
+            <option value="zh">Chinese</option>
+            <option value="ar">Arabic</option>
+          </select>
+        </div>
+        <div>
+          <label class="label">Target Language</label>
+          <select class="input" id="targetLang">
+            <option value="tr">Türkçe (TR)</option>
+            <option value="en">English</option>
+            <option value="es">Spanish</option>
+            <option value="fr">French</option>
+            <option value="de">German</option>
+            <option value="it">Italian</option>
+            <option value="ar">Arabic</option>
+          </select>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings -->
+  <div class="card" data-card="settings">
+    <div class="card-header" data-toggle>
+      <div class="card-icon">⚙</div>
+      <div class="card-titles">
+        <h2 class="card-title">Settings</h2>
+        <div class="card-desc">Performans ve davranış ayarları</div>
+      </div>
+      <div class="chevron">▼</div>
+    </div>
+    <div class="card-body">
+
+      <div class="switch-row">
+        <div class="switch-text" id="lbl-hideSDH">
+          <div class="label">Hide SDH/HI subtitles</div>
+          <div class="hint">İşitme engellilere yönelik altyazıları gizle (önerilen: AÇIK)</div>
+        </div>
+        <button type="button" class="switch on" role="switch" aria-checked="true" aria-labelledby="lbl-hideSDH" data-pref="hideSDH"></button>
+      </div>
+
+      <div class="switch-row">
+        <div class="switch-text" id="lbl-forceSrt">
+          <div class="label">Force SRT output</div>
+          <div class="hint">ASS/SSA stilleri dönüştürülsün, maksimum uyumluluk</div>
+        </div>
+        <button type="button" class="switch on" role="switch" aria-checked="true" aria-labelledby="lbl-forceSrt" data-pref="forceSrtOutput"></button>
+      </div>
+
+      <div class="row grid-2">
+        <div>
+          <label class="label">Batch Size</label>
+          <input class="input" type="number" id="batchSize" min="10" max="200" value="50">
+          <div class="hint">Her batch'de kaç altyazı satırı çevrilecek (10–200)</div>
+        </div>
+        <div>
+          <label class="label">Parallel Batches</label>
+          <input class="input" type="number" id="maxParallelBatches" min="1" max="10" value="5">
+          <div class="hint">Aynı anda kaç paralel istek (1–10, free tier için 5 önerilir)</div>
+        </div>
+      </div>
+
+      <div class="switch-row" style="margin-top: 18px;">
+        <div class="switch-text" id="lbl-token">
+          <div class="label">🔒 Şifreli URL (önerilen)</div>
+          <div class="hint">API key'ler URL'de görünmez; sunucuda şifreli saklanır, URL'de sadece opaque token. KAPATIRSAN: keys URL'de base64'le geçer (logs/history sızıntısına açık).</div>
+        </div>
+        <button type="button" class="switch on" role="switch" aria-checked="true" aria-labelledby="lbl-token" data-pref="useTokenMode"></button>
+      </div>
+
+      <div class="switch-row">
+        <div class="switch-text" id="lbl-dual">
+          <div class="label">📚 Dual-language mode (Learn)</div>
+          <div class="hint">Çeviri ile birlikte orijinal satırı küçük renkle gösterir — dil öğrenmek için. SubMaker'daki "Learn Mode" benzeri.</div>
+        </div>
+        <button type="button" class="switch" role="switch" aria-checked="false" aria-labelledby="lbl-dual" data-pref="dualLanguageMode"></button>
+      </div>
+
+      <div class="switch-row">
+        <div class="switch-text" id="lbl-honorifics">
+          <div class="label">🍙 Honorifics koru (anime/Japonca)</div>
+          <div class="hint">"-san", "-kun", "-chan", "senpai", "sensei" çevrilmez, olduğu gibi kalır.</div>
+        </div>
+        <button type="button" class="switch" role="switch" aria-checked="false" aria-labelledby="lbl-honorifics" data-pref="preserveHonorifics"></button>
+      </div>
+
+      <!-- Cache management — lets the user nuke a bad translation without
+           SSH'ing into the cache/ directory. -->
+      <div class="row" style="margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--border);">
+        <label class="label">Çeviri Cache</label>
+        <div class="hint" style="margin-bottom: 10px;">
+          Çevrilmiş altyazılar 24 saat cache'lenir. Çeviri kötüyse aşağıdan ilgili dosyayı sil veya hepsini temizle — bir sonraki istekte yeniden çevrilir.
+        </div>
+        <div id="cacheList" style="background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; min-height: 40px; font-size: 11.5px; color: var(--text-2); margin-bottom: 8px;">
+          Yükleniyor...
+        </div>
+        <div style="display: flex; gap: 8px;">
+          <button type="button" class="btn btn-secondary btn-secondary-sm" id="cacheRefresh">⟳ Yenile</button>
+          <button type="button" class="btn-danger" id="cacheClearAll" style="flex: 1;">🗑 Tüm cache'i temizle</button>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- Action bar -->
+  <div class="action-bar">
+    <button type="button" class="btn btn-primary" id="installBtn">⚡ Install in Stremio</button>
+    <button type="button" class="btn btn-secondary" id="copyBtn">⧉ Copy Manifest URL</button>
+  </div>
+
+  <div class="status" id="status" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div class="url-box" id="urlBox" style="display: none;"></div>
+
+  <div class="reset-card">
+    <div class="text">Tüm ayarları silmek ister misin?</div>
+    <button type="button" class="btn-danger" id="resetBtn">Reset</button>
+  </div>
+
+  <div class="footer">
+    Made with care · <span style="color: var(--text-2);">v1.0.0 · self-hosted</span>
+  </div>
+
+</div>
+
+<script>
+'use strict';
+
+// ===========================================================================
+// PROVIDER REGISTRY — all subtitle + translation providers in one place.
+// `status` controls UI: 'stable' = wired up, 'beta' = UI shown but backend
+// fetcher not yet implemented, 'soon' = roadmap, not toggleable.
+// ===========================================================================
+
+const SUBTITLE_PROVIDERS = [
+  {
+    id: 'opensubtitles',
+    name: 'OpenSubtitles',
+    icon: '🎬',
+    desc: 'En büyük topluluk veritabanı. ~6M+ altyazı.',
+    keyUrl: 'https://opensubtitles.com/consumers',
+    keyUrlLabel: 'opensubtitles.com/consumers',
+    status: 'stable',
+    defaultEnabled: true,
+    impl: {
+      label: 'Implementation Type',
+      options: [
+        { id: 'v3', name: 'V3 (Default)', desc: 'Stremio\'nun resmi OpenSubtitlesV3 proxy\'sini kullanır. Anahtar gerekmez, basit kurulum.' },
+        { id: 'apikey', name: 'API Key (Recommended)', desc: 'Kendi consumer key\'in. Daha yüksek limit ve hız.' },
+      ],
+      default: 'v3',
+    },
+    needsKey: true,
+    needsUserAgent: true,
+    showKeyWhen: (s) => s.impl === 'apikey',
+    testable: true,
+  },
+  {
+    id: 'subdl',
+    name: 'SubDL',
+    icon: '📺',
+    desc: 'Hızlı, geniş arşiv, modern REST API.',
+    keyUrl: 'https://subdl.com/panel/api',
+    keyUrlLabel: 'subdl.com/panel/api',
+    status: 'stable',
+    defaultEnabled: false,
+    needsKey: true,
+    testable: true,
+  },
+  {
+    id: 'subsource',
+    name: 'SubSource',
+    icon: '🎞️',
+    desc: 'SubScene halefi. Sinema-kalite release\'ler için iyi.',
+    keyUrl: 'https://subsource.net/account',
+    keyUrlLabel: 'subsource.net/account',
+    status: 'beta',
+    defaultEnabled: false,
+    needsKey: true,
+    testable: true,
+  },
+  {
+    id: 'wyzie',
+    name: 'Wyzie Subs',
+    icon: '🗂️',
+    desc: 'Aggregator — OpenSubtitles, Subf2m, SubDL, Podnapisi, Gestdown, Animetosho, Kitsunekko, Jimaku, YIFY hepsi bir arada.',
+    keyUrl: 'https://store.wyzie.io/redeem',
+    keyUrlLabel: 'store.wyzie.io/redeem',
+    keyNote: '1000 istek/gün ücretsiz · Gmail doğrulama',
+    status: 'stable',
+    defaultEnabled: false,
+    needsKey: true,
+    testable: true,
+  },
+  {
+    id: 'scs',
+    name: 'Stremio Community Subtitles',
+    icon: '🌐',
+    desc: 'Topluluk küratörlü. Bazı dosyalar için tek seçenek.',
+    keyUrl: 'https://stremio-community-subtitles.top/',
+    keyUrlLabel: 'stremio-community-subtitles.top',
+    status: 'beta',
+    defaultEnabled: false,
+    needsKey: true,
+    keyLabel: 'SCS Auth Key',
+    keyPlaceholder: 'Enter SCS auth key',
+    keyHint: 'SCS hesabından al: stremio-community-subtitles.top',
+    impl: {
+      label: 'Implementation Type',
+      options: [
+        { id: 'community', name: 'Community (Default)', desc: 'Paylaşılan SCS token. Anahtar gerekmez.' },
+        { id: 'auth', name: 'Auth (Recommended)', desc: 'Kendi SCS auth key\'in. Daha güvenilir, sadece seçtiğin dilleri gönderir.' },
+      ],
+      default: 'community',
+    },
+    // Key input only appears in Auth mode
+    showKeyWhen: (s) => s.impl === 'auth',
+    testable: false, // SCS auth verification not publicly documented
+  },
+  {
+    id: 'jimaku',
+    name: 'Jimaku (Anime)',
+    icon: '🍙',
+    desc: 'Japonca anime altyazıları. Kitsunekko\'nun halefi. Test çalışır, full anime fetch Phase 2\'de (Kitsu→AniList mapping).',
+    keyUrl: 'https://jimaku.cc/profile',
+    keyUrlLabel: 'jimaku.cc/profile',
+    status: 'beta',
+    defaultEnabled: false,
+    needsKey: true,
+    testable: true,
+  },
+  {
+    id: 'subsro',
+    name: 'Subs.ro',
+    icon: '📚',
+    desc: 'Romanya merkezli, Avrupa içeriği için iyi.',
+    keyUrl: 'https://subs.ro',
+    keyUrlLabel: 'subs.ro',
+    status: 'soon',
+    defaultEnabled: false,
+    needsKey: true,
+  },
+  {
+    id: 'altyazidb',
+    name: 'AltyaziDB',
+    icon: '🇹🇷',
+    desc: 'Türkçe altyazı veritabanı. Erişim için email başvuru gerekiyor.',
+    keyUrl: 'mailto:eyup.elitass@gmail.com',
+    keyUrlLabel: 'eyup.elitass@gmail.com',
+    status: 'soon',
+    defaultEnabled: false,
+    needsKey: true,
+  },
+  // NOTE: Podnapisi, Subf2m, Gestdown, Kitsunekko, YIFY, Animetosho hepsi
+  // Wyzie Subs aggregator'ı içinde — ayrı liste tutmak kafa karıştırıcı.
+  // Bu siteleri kullanmak istiyorsan Wyzie'yi aç, hepsi gelir.
+]
+
+const TRANSLATION_PROVIDERS = [
+  {
+    id: 'gemini',
+    name: 'Google Gemini',
+    icon: '✨',
+    desc: 'Ücretsiz tier mevcut (1500 RPD), hızlı, kaliteli.',
+    keyUrl: 'https://aistudio.google.com/apikey',
+    keyUrlLabel: 'aistudio.google.com/apikey',
+    status: 'stable',
+    defaultEnabled: true,
+    multiKey: true,
+    testable: true,
+    keyPattern: /^AIza[A-Za-z0-9_-]{20,}$/,
+    models: [
+      { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash Lite (önerilen · hızlı · ucuz)' },
+      { id: 'gemini-3.1-flash', label: 'Gemini 3.1 Flash (daha kaliteli)' },
+      { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash Lite (en ucuz · eski)' },
+      { id: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro (en kaliteli · paid only)' },
+    ],
+    defaultModel: 'gemini-3.1-flash-lite',
+  },
+  {
+    id: 'openai',
+    name: 'OpenAI (GPT)',
+    icon: '🤖',
+    desc: 'GPT-5.4 ailesi. Yüksek kalite, paid.',
+    keyUrl: 'https://platform.openai.com/api-keys',
+    keyUrlLabel: 'platform.openai.com/api-keys',
+    status: 'stable',
+    defaultEnabled: false,
+    testable: true,
+    models: [
+      { id: 'gpt-5.4-mini', label: 'GPT-5.4 Mini (önerilen)' },
+      { id: 'gpt-5.4', label: 'GPT-5.4 (kaliteli)' },
+      { id: 'gpt-4o-mini', label: 'GPT-4o Mini (eski)' },
+    ],
+    defaultModel: 'gpt-5.4-mini',
+  },
+  {
+    id: 'anthropic',
+    name: 'Anthropic (Claude)',
+    icon: '🎯',
+    desc: 'Claude 4.x ailesi. En kaliteli çeviri, paid.',
+    keyUrl: 'https://console.anthropic.com/settings/keys',
+    keyUrlLabel: 'console.anthropic.com/settings/keys',
+    status: 'stable',
+    defaultEnabled: false,
+    testable: true,
+    models: [
+      { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5 (hızlı + ucuz)' },
+      { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (kaliteli)' },
+      { id: 'claude-opus-4-7', label: 'Claude Opus 4.7 (en iyi)' },
+    ],
+    defaultModel: 'claude-haiku-4-5',
+  },
+  {
+    id: 'deepl',
+    name: 'DeepL',
+    icon: '🇪🇺',
+    desc: 'Avrupa dilleri için en doğal çeviri. Ücretsiz tier var.',
+    keyUrl: 'https://www.deepl.com/your-account/keys',
+    keyUrlLabel: 'deepl.com/your-account/keys',
+    status: 'stable',
+    defaultEnabled: false,
+    testable: true,
+  },
+  {
+    id: 'xai',
+    name: 'xAI (Grok)',
+    icon: '🚀',
+    desc: 'Grok modeli. Argo ve toplum diline iyi.',
+    keyUrl: 'https://console.x.ai/',
+    keyUrlLabel: 'console.x.ai',
+    status: 'stable',
+    defaultEnabled: false,
+    testable: true,
+  },
+  {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    icon: '🔍',
+    desc: 'Çok ucuz, asya dilleri için iyi.',
+    keyUrl: 'https://platform.deepseek.com/api_keys',
+    keyUrlLabel: 'platform.deepseek.com/api_keys',
+    status: 'stable',
+    defaultEnabled: false,
+    testable: true,
+  },
+  {
+    id: 'mistral',
+    name: 'Mistral',
+    icon: '🌬️',
+    desc: 'Open-weights modeller, ucuz, Avrupa hostlu.',
+    keyUrl: 'https://console.mistral.ai/api-keys/',
+    keyUrlLabel: 'console.mistral.ai/api-keys',
+    status: 'stable',
+    defaultEnabled: false,
+    testable: true,
+  },
+  {
+    id: 'cloudflare',
+    name: 'Cloudflare Workers AI',
+    icon: '☁️',
+    desc: 'Workers limiti dahilinde ücretsiz. Account ID + API token gerekir.',
+    keyUrl: 'https://dash.cloudflare.com/profile/api-tokens',
+    keyUrlLabel: 'dash.cloudflare.com/profile/api-tokens',
+    status: 'beta',
+    defaultEnabled: false,
+    testable: true,
+  },
+  {
+    id: 'openrouter',
+    name: 'OpenRouter',
+    icon: '🔀',
+    desc: 'Tek key ile 100+ LLM\'e erişim.',
+    keyUrl: 'https://openrouter.ai/keys',
+    keyUrlLabel: 'openrouter.ai/keys',
+    status: 'stable',
+    defaultEnabled: false,
+    testable: true,
+  },
+  {
+    id: 'gtranslate',
+    name: 'Google Translate (unofficial)',
+    icon: '🌍',
+    desc: 'Resmi olmayan endpoint, anahtar gerekmez. Kalite düşük ama tamamen ücretsiz, fallback için ideal.',
+    keyUrl: null,
+    status: 'stable',
+    defaultEnabled: false,
+    needsKey: false,
+    testable: true,
+  },
+]
+
+const LS_KEY = 'smartsubs.tr.config.v2';
+const LS_KEY_V3 = 'smartsubs.tr.config.v3';    // AES-GCM encrypted blob
+const LS_DEVICE_KEY = 'smartsubs.tr.device.k'; // base64 AES-256 key, per-browser
+
+// ============================================================================
+// LocalStorage encryption — Hakan's finding #5
+// API keys never sit in plain localStorage; they're AES-GCM encrypted with
+// a per-browser key generated on first run. The key itself stays in
+// localStorage too (browser sandbox makes cross-site reads impossible), but
+// this prevents casual `localStorage.getItem` snooping by extensions and
+// makes a stolen disk image less catastrophic.
+// ============================================================================
+
+async function getDeviceKey() {
+  let stored = localStorage.getItem(LS_DEVICE_KEY)
+  if (stored) {
+    const raw = Uint8Array.from(atob(stored), c => c.charCodeAt(0))
+    return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
+  }
+  const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt'])
+  const raw = await crypto.subtle.exportKey('raw', key)
+  const b64 = btoa(String.fromCharCode.apply(null, new Uint8Array(raw)))
+  localStorage.setItem(LS_DEVICE_KEY, b64)
+  return key
+}
+
+async function encryptToLocalStorage(plaintextObj) {
+  try {
+    const key = await getDeviceKey()
+    const iv = crypto.getRandomValues(new Uint8Array(12))
+    const pt = new TextEncoder().encode(JSON.stringify(plaintextObj))
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, pt)
+    const ctB64 = btoa(String.fromCharCode.apply(null, new Uint8Array(ct)))
+    const ivB64 = btoa(String.fromCharCode.apply(null, iv))
+    localStorage.setItem(LS_KEY_V3, JSON.stringify({ iv: ivB64, ct: ctB64 }))
+  } catch (err) {
+    // Fall back to plain — crypto.subtle is missing in some embedded webviews.
+    localStorage.setItem(LS_KEY, JSON.stringify(plaintextObj))
+  }
+}
+
+async function decryptFromLocalStorage() {
+  try {
+    const raw = localStorage.getItem(LS_KEY_V3)
+    if (!raw) return null
+    const { iv, ct } = JSON.parse(raw)
+    const key = await getDeviceKey()
+    const ivBytes = Uint8Array.from(atob(iv), c => c.charCodeAt(0))
+    const ctBytes = Uint8Array.from(atob(ct), c => c.charCodeAt(0))
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: ivBytes }, key, ctBytes)
+    return JSON.parse(new TextDecoder().decode(pt))
+  } catch (_) { return null }
+}
+
+// ===========================================================================
+// STATE
+// ===========================================================================
+
+function defaultState() {
+  const state = {
+    _schema: 2,
+    subtitleProviders: {},
+    translationProviders: {},
+    // User-defined priority order for translation providers. Empty means
+    // "use the registry default (TRANSLATION_PROVIDERS array order)".
+    translationOrder: [],
+    sourceLang: 'en',
+    targetLang: 'tr',
+    hideSDH: true,
+    forceSrtOutput: true,
+    batchSize: 50,
+    maxParallelBatches: 5,
+    // Faz 2.E — store config as opaque token (recommended). When false
+    // we fall back to legacy base64 URL (stateless but keys in URL).
+    useTokenMode: true,
+    // Research-driven additions (SubMaker-inspired)
+    dualLanguageMode: false,     // EN | TR side-by-side output
+    preserveHonorifics: false,   // Auto-on when sourceLang=ja
+  }
+  for (const p of SUBTITLE_PROVIDERS) {
+    state.subtitleProviders[p.id] = {
+      enabled: !!p.defaultEnabled,
+      apiKey: '',
+      userAgent: '',
+      authKey: '',
+      impl: p.impl?.default || null,
+    }
+  }
+  for (const p of TRANSLATION_PROVIDERS) {
+    state.translationProviders[p.id] = {
+      enabled: !!p.defaultEnabled,
+      apiKey: '',
+      apiKeys: p.multiKey ? [''] : undefined,
+      accountId: '',
+      model: p.defaultModel || null,
+    }
+  }
+  return state
+}
+
+// Async migration loader runs after defaults — see below.
+function loadStateSync() {
+  // Tries plain LS_KEY first (legacy v2). v3 encrypted is loaded async after
+  // boot; until then we render with whatever sync data is available.
+  try {
+    const raw = localStorage.getItem(LS_KEY)
+    if (!raw) return defaultState()
+    const parsed = JSON.parse(raw)
+    if (parsed._schema !== 2) return defaultState()
+    const fresh = defaultState()
+    // Merge — keep user values, fill in any missing keys from defaults
+    fresh.sourceLang = parsed.sourceLang ?? fresh.sourceLang
+    fresh.targetLang = parsed.targetLang ?? fresh.targetLang
+    fresh.hideSDH = parsed.hideSDH ?? fresh.hideSDH
+    fresh.forceSrtOutput = parsed.forceSrtOutput ?? fresh.forceSrtOutput
+    fresh.useTokenMode = parsed.useTokenMode ?? fresh.useTokenMode
+    fresh.dualLanguageMode = parsed.dualLanguageMode ?? fresh.dualLanguageMode
+    fresh.preserveHonorifics = parsed.preserveHonorifics ?? fresh.preserveHonorifics
+    fresh.batchSize = parsed.batchSize ?? fresh.batchSize
+    fresh.maxParallelBatches = parsed.maxParallelBatches ?? fresh.maxParallelBatches
+    if (Array.isArray(parsed.translationOrder)) fresh.translationOrder = parsed.translationOrder.filter(id => typeof id === 'string')
+    for (const p of SUBTITLE_PROVIDERS) {
+      Object.assign(fresh.subtitleProviders[p.id], parsed.subtitleProviders?.[p.id] || {})
+    }
+    for (const p of TRANSLATION_PROVIDERS) {
+      Object.assign(fresh.translationProviders[p.id], parsed.translationProviders?.[p.id] || {})
+      // Ensure multi-key array
+      if (p.multiKey) {
+        const arr = fresh.translationProviders[p.id].apiKeys
+        if (!Array.isArray(arr) || arr.length === 0) fresh.translationProviders[p.id].apiKeys = ['']
+      }
+    }
+    return fresh
+  } catch (_) {
+    return defaultState()
+  }
+}
+const state = loadStateSync()
+
+// After boot, try to upgrade from encrypted v3 store. If we find data there
+// (and it's newer or v2 is empty), apply it and re-render.
+async function hydrateFromEncrypted() {
+  const encrypted = await decryptFromLocalStorage()
+  if (!encrypted || encrypted._schema !== 2) return false
+  Object.assign(state, encrypted)
+  return true
+}
+
+let saveTimer = null
+function saveState() {
+  // Mirror to both stores during transition. v3 is the canonical home; v2
+  // remains as legacy fallback (and lets older builds keep reading the same
+  // data). Debounce so rapid-fire input events don't crypto-spam.
+  try { localStorage.setItem(LS_KEY, JSON.stringify(state)) } catch (_) {}
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => { encryptToLocalStorage(state) }, 250)
+}
+
+// ===========================================================================
+// RENDERING
+// ===========================================================================
+
+function escapeHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+}
+
+function statusBadge(status) {
+  if (status === 'stable') return '<span class="badge-tag stable">stable</span>'
+  if (status === 'beta') return '<span class="badge-tag beta">beta</span>'
+  if (status === 'soon') return '<span class="badge-tag soon">coming soon</span>'
+  return ''
+}
+
+function renderSubtitleProvider(p) {
+  const s = state.subtitleProviders[p.id]
+  const disabled = p.status === 'soon'
+  const root = document.createElement('div')
+  root.className = 'provider' + (disabled ? ' disabled-row' : '') + (s.enabled ? ' open' : '')
+  root.dataset.providerId = p.id
+
+  const head = document.createElement('div')
+  head.className = 'provider-head'
+  head.innerHTML = `
+    <div class="provider-icon-wrap">${p.icon}</div>
+    <div class="provider-info">
+      <div class="provider-name">${escapeHtml(p.name)} ${statusBadge(p.status)} ${p.via ? `<span class="badge-tag soon">via ${p.via}</span>` : ''}</div>
+      <div class="provider-desc">${escapeHtml(p.desc)}</div>
+    </div>
+    <button type="button" class="switch ${s.enabled ? 'on' : ''}${disabled ? ' disabled' : ''}" role="switch" aria-checked="${s.enabled ? 'true' : 'false'}" aria-label="${escapeHtml(p.name)} - ${s.enabled ? 'aktif' : 'pasif'}" data-action="toggle"></button>
+  `
+  root.appendChild(head)
+
+  const body = document.createElement('div')
+  body.className = 'provider-body'
+
+  // Implementation type radio (e.g. V3/Auth)
+  if (p.impl) {
+    body.innerHTML += `<div class="provider-field">
+      <label class="provider-field-label">${escapeHtml(p.impl.label)}</label>
+      <div class="impl-options">${p.impl.options.map(opt => `
+        <div class="impl-option ${s.impl === opt.id ? 'active' : ''}" data-impl="${opt.id}">
+          <div class="impl-option-head">
+            <div class="impl-option-radio"></div>
+            <div class="impl-option-name">${escapeHtml(opt.name)}</div>
+          </div>
+          <div class="impl-option-desc">${escapeHtml(opt.desc)}</div>
+        </div>
+      `).join('')}</div>
+    </div>`
+  }
+
+  // API key field
+  const showKey = p.needsKey && (!p.showKeyWhen || p.showKeyWhen(s))
+  if (showKey) {
+    const label = p.keyLabel || 'API Key'
+    const placeholder = p.keyPlaceholder || 'api key...'
+    body.innerHTML += `<div class="provider-field">
+      <label class="provider-field-label">${escapeHtml(label)}</label>
+      <div class="key-row">
+        <input class="input mono" type="password" placeholder="${escapeHtml(placeholder)}" value="${escapeHtml(s.apiKey)}" data-input="apiKey" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+        <button type="button" class="btn-icon" data-action="toggle-key" title="Show/Hide">👁</button>
+        ${p.testable ? '<button type="button" class="btn-icon" data-action="test" title="Test">⚡</button>' : ''}
+      </div>
+      ${p.keyHint ? `<div class="provider-field-hint">${escapeHtml(p.keyHint)}</div>` : (p.keyUrl ? `
+        <a class="get-key-btn" href="${escapeHtml(p.keyUrl)}" target="_blank" rel="noopener">🔑 Get key</a>
+        <div class="provider-field-hint">${escapeHtml(p.keyUrlLabel || p.keyUrl)}${p.keyNote ? ' · ' + escapeHtml(p.keyNote) : ''}</div>
+      ` : '')}
+    </div>`
+  }
+
+  // User-Agent only applies in API Key mode (V3 proxy doesn't use it).
+  if (p.needsUserAgent && (!p.showKeyWhen || p.showKeyWhen(s))) {
+    body.innerHTML += `<div class="provider-field">
+      <label class="provider-field-label">User-Agent <span style="color: var(--text-2); font-weight: 400;">(opsiyonel)</span></label>
+      <input class="input mono" type="text" placeholder="SmartSubsTR v1.0.0" value="${escapeHtml(s.userAgent)}" data-input="userAgent">
+      <div class="provider-field-hint">OpenSubtitles consumer'ında belirttiğin User-Agent. Boş ise default kullanılır.</div>
+    </div>`
+  }
+
+  if (p.via) {
+    body.innerHTML += `<div class="provider-field-hint" style="padding: 8px 10px; background: rgba(251, 191, 36, 0.06); border: 1px solid rgba(251, 191, 36, 0.18); border-radius: 6px;">⚠ Bu provider doğrudan API'ye sahip değil. Wyzie Subs aggregator üzerinden erişiliyor.</div>`
+  }
+
+  root.appendChild(body)
+  return root
+}
+
+// User-defined priority order is stored in state.translationOrder. If the
+// user hasn't reordered, we fall back to the registry's PROVIDER order.
+function getTranslationOrder() {
+  const stored = state.translationOrder || []
+  const registryIds = TRANSLATION_PROVIDERS.map(p => p.id)
+  // Stored ids in stored order, then any registry ids the user hasn't seen yet
+  const seen = new Set()
+  const out = []
+  for (const id of stored) if (registryIds.includes(id) && !seen.has(id)) { out.push(id); seen.add(id) }
+  for (const id of registryIds) if (!seen.has(id)) out.push(id)
+  return out
+}
+
+function computePriorityBadge(providerId) {
+  const order = getTranslationOrder()
+  const enabledIds = order.filter(id => state.translationProviders[id]?.enabled)
+  const idx = enabledIds.indexOf(providerId)
+  if (idx < 0) return ''
+  if (idx === 0) return '<span class="badge-tag recommended">PRIMARY</span>'
+  return `<span class="badge-tag beta">FALLBACK ${idx}</span>`
+}
+
+function moveTranslationProvider(id, direction /* -1 up, +1 down */) {
+  const order = getTranslationOrder()
+  // Only enabled providers are reorderable in the priority chain
+  const enabledOrder = order.filter(pid => state.translationProviders[pid]?.enabled)
+  const idx = enabledOrder.indexOf(id)
+  if (idx < 0) return
+  const newIdx = idx + direction
+  if (newIdx < 0 || newIdx >= enabledOrder.length) return
+  ;[enabledOrder[idx], enabledOrder[newIdx]] = [enabledOrder[newIdx], enabledOrder[idx]]
+  // Rebuild full order: enabled in new order, then disabled in original order
+  const disabled = order.filter(pid => !state.translationProviders[pid]?.enabled)
+  state.translationOrder = [...enabledOrder, ...disabled]
+  saveState()
+  // Full re-render: badges and DOM order both need updating
+  rebuildTranslationList()
+}
+
+function rebuildTranslationList() {
+  const root = document.getElementById('translationProviders')
+  root.innerHTML = ''
+  const order = getTranslationOrder()
+  for (const id of order) {
+    const p = TRANSLATION_PROVIDERS.find(x => x.id === id)
+    if (!p) continue
+    const newNode = renderTranslationProvider(p)
+    root.appendChild(newNode)
+    attachHandlersForNode('translation', newNode)
+  }
+}
+
+function renderTranslationProvider(p) {
+  const s = state.translationProviders[p.id]
+  const disabled = p.status === 'soon' || p.status === 'beta'
+  const fullyDisabled = p.status === 'soon'
+  const root = document.createElement('div')
+  root.className = 'provider' + (fullyDisabled ? ' disabled-row' : '') + (s.enabled ? ' open' : '')
+  root.dataset.providerId = p.id
+
+  // Up/down arrows show ONLY when this provider is enabled and there are
+  // other enabled providers to swap with.
+  const order = getTranslationOrder()
+  const enabledOrder = order.filter(id => state.translationProviders[id]?.enabled)
+  const myIdxInEnabled = enabledOrder.indexOf(p.id)
+  const canMoveUp = s.enabled && myIdxInEnabled > 0
+  const canMoveDown = s.enabled && myIdxInEnabled >= 0 && myIdxInEnabled < enabledOrder.length - 1
+
+  const head = document.createElement('div')
+  head.className = 'provider-head'
+  head.innerHTML = `
+    <div class="provider-icon-wrap">${p.icon}</div>
+    <div class="provider-info">
+      <div class="provider-name">${escapeHtml(p.name)} ${statusBadge(p.status)} ${computePriorityBadge(p.id)}</div>
+      <div class="provider-desc">${escapeHtml(p.desc)}</div>
+    </div>
+    ${(canMoveUp || canMoveDown) ? `
+      <div class="reorder-arrows" onclick="event.stopPropagation()">
+        <button type="button" class="reorder-btn" data-action="move-up" ${canMoveUp ? '' : 'disabled'} title="Yukarı taşı">▲</button>
+        <button type="button" class="reorder-btn" data-action="move-down" ${canMoveDown ? '' : 'disabled'} title="Aşağı taşı">▼</button>
+      </div>
+    ` : ''}
+    <button type="button" class="switch ${s.enabled ? 'on' : ''}${fullyDisabled ? ' disabled' : ''}" role="switch" aria-checked="${s.enabled ? 'true' : 'false'}" aria-label="${escapeHtml(p.name)} - ${s.enabled ? 'aktif' : 'pasif'}" data-action="toggle"></button>
+  `
+  root.appendChild(head)
+
+  const body = document.createElement('div')
+  body.className = 'provider-body'
+
+  // API key(s)
+  if (p.multiKey) {
+    const arr = s.apiKeys || ['']
+    body.innerHTML += `<div class="provider-field">
+      <label class="provider-field-label">API Key <span style="color: var(--text-2); font-weight: 400;">(1 tane yeter · birden fazla eklersen otomatik rotation)</span></label>
+      <div data-keys-list>
+        ${arr.map((k, i) => `
+          <div class="key-row" data-key-idx="${i}">
+            <input class="input mono" type="password" placeholder="AIzaSy..." value="${escapeHtml(k)}" data-input="apiKey-${i}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+            <button type="button" class="btn-icon" data-action="toggle-multikey" data-key-idx="${i}" title="Show/Hide">👁</button>
+            ${p.testable ? `<button type="button" class="btn-icon" data-action="test-multikey" data-key-idx="${i}" title="Test">⚡</button>` : ''}
+            ${arr.length > 1 ? `<button type="button" class="btn-icon danger" data-action="remove-key" data-key-idx="${i}" title="Remove">✕</button>` : ''}
+          </div>
+        `).join('')}
+      </div>
+      <button type="button" class="btn btn-secondary btn-secondary-sm" style="margin-top: 8px;" data-action="add-key">＋ Add Key</button>
+      ${p.keyUrl ? `
+        <div style="margin-top: 8px;"><a class="get-key-btn" href="${escapeHtml(p.keyUrl)}" target="_blank" rel="noopener">🔑 Get key</a></div>
+        <div class="provider-field-hint">${escapeHtml(p.keyUrlLabel || p.keyUrl)}</div>
+      ` : ''}
+    </div>`
+  } else if (p.keyUrl || p.needsKey !== false) {
+    body.innerHTML += `<div class="provider-field">
+      <label class="provider-field-label">API Key</label>
+      <div class="key-row">
+        <input class="input mono" type="password" placeholder="api key..." value="${escapeHtml(s.apiKey)}" data-input="apiKey">
+        <button type="button" class="btn-icon" data-action="toggle-key" title="Show/Hide">👁</button>
+        ${p.testable ? '<button type="button" class="btn-icon" data-action="test" title="Test">⚡</button>' : ''}
+      </div>
+      ${p.id === 'cloudflare' ? `
+        <label class="provider-field-label" style="margin-top: 12px;">Account ID</label>
+        <input class="input mono" type="text" placeholder="dashboard URL'sindeki account_id" value="${escapeHtml(s.accountId || '')}" data-input="accountId">
+        <label class="provider-field-label" style="margin-top: 12px;">Model</label>
+        <select class="input" data-input="model">
+          <option value="@cf/meta/llama-3.1-70b-instruct" ${(s.model || '@cf/meta/llama-3.1-70b-instruct') === '@cf/meta/llama-3.1-70b-instruct' ? 'selected' : ''}>Llama 3.1 70B Instruct (önerilen)</option>
+          <option value="@cf/meta/llama-3.1-8b-instruct" ${s.model === '@cf/meta/llama-3.1-8b-instruct' ? 'selected' : ''}>Llama 3.1 8B Instruct (hızlı)</option>
+          <option value="@cf/qwen/qwen1.5-14b-chat-awq" ${s.model === '@cf/qwen/qwen1.5-14b-chat-awq' ? 'selected' : ''}>Qwen 1.5 14B Chat</option>
+          <option value="@cf/mistral/mistral-7b-instruct-v0.2" ${s.model === '@cf/mistral/mistral-7b-instruct-v0.2' ? 'selected' : ''}>Mistral 7B Instruct</option>
+        </select>
+      ` : ''}
+      ${p.keyUrl ? `
+        <div style="margin-top: 10px;"><a class="get-key-btn" href="${escapeHtml(p.keyUrl)}" target="_blank" rel="noopener">🔑 Get key</a></div>
+        <div class="provider-field-hint">${escapeHtml(p.keyUrlLabel || p.keyUrl)}</div>
+      ` : ''}
+    </div>`
+  } else if (p.testable && p.needsKey === false) {
+    // No-key providers (e.g. Google Translate unofficial) still get a test button
+    body.innerHTML += `<div class="provider-field">
+      <div class="key-row">
+        <button type="button" class="btn btn-secondary btn-secondary-sm" data-action="test" style="flex: 1;">⚡ Test connection</button>
+      </div>
+      <div class="provider-field-hint">Anahtar gerekmez. Test ile endpoint çalışıyor mu doğrula.</div>
+    </div>`
+  }
+
+  if (p.models && p.models.length) {
+    body.innerHTML += `<div class="provider-field">
+      <label class="provider-field-label">Model</label>
+      <select class="input" data-input="model">
+        ${p.models.map(m => `<option value="${escapeHtml(m.id)}" ${s.model === m.id ? 'selected' : ''}>${escapeHtml(m.label)}</option>`).join('')}
+      </select>
+    </div>`
+  }
+
+  // (beta warning removed — all listed translation providers now have real
+  // implementations; "beta" status now means "may have edge cases", not
+  // "UI-only".)
+
+  root.appendChild(body)
+  return root
+}
+
+function renderAll() {
+  const subRoot = document.getElementById('subtitleProviders')
+  subRoot.innerHTML = ''
+  for (const p of SUBTITLE_PROVIDERS) subRoot.appendChild(renderSubtitleProvider(p))
+
+  const trRoot = document.getElementById('translationProviders')
+  trRoot.innerHTML = ''
+  const order = getTranslationOrder()
+  for (const id of order) {
+    const p = TRANSLATION_PROVIDERS.find(x => x.id === id)
+    if (p) trRoot.appendChild(renderTranslationProvider(p))
+  }
+
+  document.getElementById('sourceLang').value = state.sourceLang
+  document.getElementById('targetLang').value = state.targetLang
+  document.getElementById('batchSize').value = state.batchSize
+  document.getElementById('maxParallelBatches').value = state.maxParallelBatches
+  document.querySelectorAll('[data-pref]').forEach(s => {
+    const k = s.dataset.pref
+    s.classList.toggle('on', !!state[k])
+  })
+
+  attachProviderHandlers()
+}
+
+// ===========================================================================
+// EVENT HANDLERS (delegated)
+// ===========================================================================
+
+function findProvider(kind, id) {
+  if (kind === 'subtitle') return SUBTITLE_PROVIDERS.find(p => p.id === id)
+  return TRANSLATION_PROVIDERS.find(p => p.id === id)
+}
+
+// Per-node handler attachment. CRITICAL: we attach handlers ONCE per node.
+// When a provider is re-rendered, its old DOM node is discarded (and its
+// handlers with it) — we then call this on the NEW node. Calling a global
+// "attach to everything" function on every re-render would stack duplicate
+// listeners on unchanged providers, which is exactly the bug that made the
+// 👁 show/hide button toggle then immediately untoggle.
+function attachHandlersForNode(kind, node) {
+  const id = node.dataset.providerId
+  const p = findProvider(kind, id)
+  const s = (kind === 'subtitle' ? state.subtitleProviders : state.translationProviders)[id]
+
+  const reRender = () => {
+    const fn = kind === 'subtitle' ? renderSubtitleProvider : renderTranslationProvider
+    const fresh = fn(p)
+    node.replaceWith(fresh)
+    attachHandlersForNode(kind, fresh)
+    // If this is a translation provider, the PRIMARY/FALLBACK badges on
+    // OTHER providers may need to update too. Re-render the whole list.
+    if (kind === 'translation') refreshTranslationPriorityBadges()
+  }
+
+  // Toggle enable
+  const toggle = node.querySelector('[data-action="toggle"]')
+  toggle.addEventListener('click', e => {
+    e.stopPropagation()
+    if (toggle.classList.contains('disabled')) {
+      setStatus(`${p.name} henüz hazır değil — coming soon.`, 'info')
+      return
+    }
+    s.enabled = !s.enabled
+    saveState()
+    reRender()
+  })
+
+  // Header click also toggles expand (without toggling enable)
+  const head = node.querySelector('.provider-head')
+  head.addEventListener('click', e => {
+    if (e.target.closest('[data-action="toggle"]')) return
+    node.classList.toggle('open')
+  })
+
+  // Inputs
+  node.querySelectorAll('[data-input]').forEach(inp => {
+    inp.addEventListener('input', e => {
+      const field = e.target.dataset.input
+      if (field.startsWith('apiKey-')) {
+        const idx = +field.split('-')[1]
+        s.apiKeys[idx] = e.target.value.trim()
+      } else {
+        s[field] = e.target.value.trim()
+      }
+      saveState()
+    })
+    inp.addEventListener('change', e => {
+      if (e.target.tagName === 'SELECT') {
+        s[e.target.dataset.input] = e.target.value
+        saveState()
+      }
+    })
+  })
+
+  // Show/hide key buttons
+  node.querySelectorAll('[data-action="toggle-key"]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const input = btn.closest('.key-row')?.querySelector('input')
+      if (input) input.type = input.type === 'password' ? 'text' : 'password'
+    })
+  })
+  node.querySelectorAll('[data-action="toggle-multikey"]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = btn.dataset.keyIdx
+      const input = node.querySelector(`input[data-input="apiKey-${idx}"]`)
+      if (input) input.type = input.type === 'password' ? 'text' : 'password'
+    })
+  })
+
+  // Test buttons — route through backend proxy. Pass `kind` so the server
+  // dispatcher knows which provider registry to look in.
+  node.querySelectorAll('[data-action="test"]').forEach(btn => {
+    btn.addEventListener('click', () => testProviderViaServer(p, s, btn, kind))
+  })
+  node.querySelectorAll('[data-action="test-multikey"]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = +btn.dataset.keyIdx
+      const k = s.apiKeys?.[idx]
+      // Multi-key tests reuse the same backend endpoint with a synthetic state.
+      testProviderViaServer(p, { ...s, apiKey: k }, btn, kind)
+    })
+  })
+
+  // Multi-key add/remove
+  const addBtn = node.querySelector('[data-action="add-key"]')
+  if (addBtn) {
+    addBtn.addEventListener('click', () => {
+      s.apiKeys.push('')
+      saveState()
+      reRender()
+    })
+  }
+  node.querySelectorAll('[data-action="remove-key"]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = +btn.dataset.keyIdx
+      s.apiKeys.splice(idx, 1)
+      if (s.apiKeys.length === 0) s.apiKeys = ['']
+      saveState()
+      reRender()
+    })
+  })
+
+  // Implementation type radios (e.g. V3/Auth)
+  node.querySelectorAll('[data-impl]').forEach(el => {
+    el.addEventListener('click', () => {
+      s.impl = el.dataset.impl
+      saveState()
+      reRender()
+    })
+  })
+
+  // Reorder buttons (translation providers only)
+  const upBtn = node.querySelector('[data-action="move-up"]')
+  const downBtn = node.querySelector('[data-action="move-down"]')
+  if (upBtn) upBtn.addEventListener('click', e => { e.stopPropagation(); moveTranslationProvider(p.id, -1) })
+  if (downBtn) downBtn.addEventListener('click', e => { e.stopPropagation(); moveTranslationProvider(p.id, +1) })
+}
+
+function refreshTranslationPriorityBadges() {
+  rebuildTranslationList()
+}
+
+function attachProviderHandlers() {
+  document.querySelectorAll('#subtitleProviders .provider').forEach(node => attachHandlersForNode('subtitle', node))
+  document.querySelectorAll('#translationProviders .provider').forEach(node => attachHandlersForNode('translation', node))
+}
+
+// ===========================================================================
+// LIVE KEY TESTS
+// ===========================================================================
+
+function findInputForBtn(btn) {
+  // Look in the same key-row first; fall back to any sibling input in the provider body.
+  return btn.closest('.key-row')?.querySelector('input.input') ||
+    btn.closest('.provider-field')?.querySelector('input.input') || null
+}
+
+function applyTestFeedback(btn, input, ok, durationMs) {
+  const cls = ok ? 'test-success' : 'test-error'
+  const btnCls = ok ? 'success' : 'error'
+  if (input) input.classList.add(cls)
+  btn.classList.add(btnCls)
+  btn.textContent = ok ? '✓' : '✕'
+  setTimeout(() => {
+    if (input) input.classList.remove(cls)
+    btn.classList.remove(btnCls)
+  }, durationMs)
+}
+
+async function testGeminiKey(key, btn) {
+  const input = findInputForBtn(btn)
+  if (!key) return setStatus('Önce bir Gemini API key gir.', 'error')
+  btn.disabled = true
+  const origText = btn.textContent
+  btn.textContent = '…'
+  try {
+    if (!/^AIza[A-Za-z0-9_-]{20,}$/.test(key)) throw new Error('Key format Gemini key gibi durmuyor (AIza ile başlamalı)')
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`)
+    if (!res.ok) {
+      const body = await res.text()
+      throw new Error(`HTTP ${res.status}: ${body.slice(0, 100)}`)
+    }
+    const json = await res.json()
+    applyTestFeedback(btn, input, true, 3000)
+    setStatus(`Gemini key geçerli. ${(json.models || []).length} model erişilebilir.`, 'success')
+    setTimeout(() => { btn.textContent = origText; btn.disabled = false }, 3000)
+  } catch (err) {
+    applyTestFeedback(btn, input, false, 3500)
+    setStatus(`Gemini key test başarısız: ${err.message}`, 'error')
+    setTimeout(() => { btn.textContent = origText; btn.disabled = false }, 3500)
+  }
+}
+
+async function testProviderViaServer(p, s, btn, kind) {
+  const input = findInputForBtn(btn)
+  if (p.needsKey !== false && !s.apiKey) return setStatus(`Önce ${p.name} için bir key gir.`, 'error')
+  btn.disabled = true
+  const orig = btn.textContent
+  btn.textContent = '…'
+  try {
+    const res = await fetch('/api/test-provider', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: p.id, kind,
+        apiKey: s.apiKey, userAgent: s.userAgent, accountId: s.accountId,
+      }),
+    })
+    const json = await res.json()
+    applyTestFeedback(btn, input, !!json.ok, 3500)
+    setStatus(`${p.name}: ${json.message}`, json.ok ? 'success' : 'error')
+    setTimeout(() => { btn.textContent = orig; btn.disabled = false }, 3500)
+  } catch (err) {
+    applyTestFeedback(btn, input, false, 3500)
+    setStatus(`${p.name} test isteği başarısız: ${err.message}`, 'error')
+    setTimeout(() => { btn.textContent = orig; btn.disabled = false }, 3500)
+  }
+}
+
+// (Removed unused testSubtitleProvider / testTranslationProvider aliases —
+// Selin's finding #5. Direct callers use testProviderViaServer.)
+
+// ===========================================================================
+// GLOBAL EVENTS (card toggle, settings, install)
+// ===========================================================================
+
+document.querySelectorAll('[data-toggle]').forEach(h => {
+  h.addEventListener('click', () => h.closest('.card').classList.toggle('open'))
+})
+
+document.querySelectorAll('[data-toggle-sub]').forEach(h => {
+  h.addEventListener('click', () => {
+    const sub = h.closest('.subsection')
+    sub.dataset.open = sub.dataset.open === 'true' ? 'false' : 'true'
+  })
+})
+
+document.querySelectorAll('[data-pref]').forEach(s => {
+  const togglePref = () => {
+    const k = s.dataset.pref
+    state[k] = !state[k]
+    s.classList.toggle('on', state[k])
+    s.setAttribute('aria-checked', state[k] ? 'true' : 'false')
+    saveState()
+  }
+  s.addEventListener('click', togglePref)
+  // Buttons get Space/Enter for free, but explicit keydown is safer in case
+  // the element is ever swapped back to a div.
+  s.addEventListener('keydown', e => {
+    if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); togglePref() }
+  })
+})
+
+document.getElementById('sourceLang').addEventListener('change', e => { state.sourceLang = e.target.value; saveState() })
+document.getElementById('targetLang').addEventListener('change', e => { state.targetLang = e.target.value; saveState() })
+
+// Preset buttons — one-click configuration for common use cases. Hira's
+// finding #4 (anime preset). Each preset toggles relevant providers and
+// sets the source language; preserves user's API keys.
+const PRESETS = {
+  anime: {
+    sourceLang: 'ja',
+    subtitle: { opensubtitles: true, wyzie: true, jimaku: true },
+    note: 'Source = Japanese, Jimaku + Wyzie aktif. Jimaku key gerekir, Wyzie key Gmail ile ücretsiz.',
+  },
+  series: {
+    sourceLang: 'en',
+    subtitle: { opensubtitles: true, subdl: false, wyzie: false },
+    note: 'Source = English, OpenSubtitles V3 default. Yeterli olmazsa SubDL aç.',
+  },
+  movie: {
+    sourceLang: 'en',
+    subtitle: { opensubtitles: true, subdl: true, wyzie: true, subsource: true },
+    note: 'Source = English, tüm major provider\'lar açık (en geniş kapsam).',
+  },
+}
+document.querySelectorAll('.preset-btn').forEach(b => {
+  b.addEventListener('click', () => {
+    const preset = PRESETS[b.dataset.preset]
+    if (!preset) return
+    state.sourceLang = preset.sourceLang
+    // First: turn off any subtitle provider that the preset doesn't mention,
+    // so a previous preset's lingering toggles don't bleed into this one.
+    for (const id of Object.keys(state.subtitleProviders)) {
+      const want = preset.subtitle?.[id]
+      state.subtitleProviders[id].enabled = want === true
+    }
+    saveState()
+    renderAll()
+    setStatus(`${b.textContent} uygulandı. ${preset.note}`, 'success')
+  })
+})
+// Clamp number inputs to their declared min/max on blur — `input` lets the
+// user type freely (deletion mid-edit etc.) but on blur we snap to bounds.
+function clampNumberInput(el, defaultValue) {
+  const min = Number(el.min)
+  const max = Number(el.max)
+  let v = Number(el.value)
+  if (!Number.isFinite(v)) v = defaultValue
+  if (Number.isFinite(min) && v < min) v = min
+  if (Number.isFinite(max) && v > max) v = max
+  el.value = String(v)
+  return v
+}
+const bsInput = document.getElementById('batchSize')
+const mpbInput = document.getElementById('maxParallelBatches')
+bsInput.addEventListener('input', e => { state.batchSize = +e.target.value || 50; saveState() })
+bsInput.addEventListener('blur', e => { state.batchSize = clampNumberInput(e.target, 50); saveState() })
+mpbInput.addEventListener('input', e => { state.maxParallelBatches = +e.target.value || 5; saveState() })
+mpbInput.addEventListener('blur', e => { state.maxParallelBatches = clampNumberInput(e.target, 5); saveState() })
+
+document.getElementById('resetBtn').addEventListener('click', () => {
+  if (!confirm('Tüm ayarlar silinecek, devam edilsin mi?')) return
+  localStorage.removeItem(LS_KEY)
+  localStorage.removeItem(LS_KEY_V3)
+  // Keep the device key so re-saved configs are still encrypted; only wipe
+  // it if the user wants a "full forget" — uncomment if a separate button
+  // is added later.
+  // localStorage.removeItem(LS_DEVICE_KEY)
+  location.reload()
+})
+
+// ===========================================================================
+// CACHE MANAGEMENT
+// ===========================================================================
+
+async function refreshCacheList() {
+  const root = document.getElementById('cacheList')
+  if (!root) return
+  root.textContent = 'Yükleniyor...'
+  try {
+    const res = await fetch('/api/cache/list')
+    const json = await res.json()
+    if (!json.ok || json.fileCount === 0) {
+      root.innerHTML = '<span style="color: var(--text-2);">Cache boş.</span>'
+      return
+    }
+    const rows = json.files.slice(0, 20).map(f => {
+      const ago = ((Date.now() - f.mtime) / 1000 / 60).toFixed(0)
+      const kb = (f.size / 1024).toFixed(1)
+      return `
+        <div style="display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border); font-family: ui-monospace, monospace; font-size: 11px;">
+          <span style="flex: 1; color: var(--text-1); word-break: break-all;">${escapeHtml(f.file)}</span>
+          <span style="color: var(--text-2);">${kb} KB</span>
+          <span style="color: var(--text-2);">${ago} dk</span>
+          <button type="button" class="btn-icon danger" data-cache-delete="${escapeHtml(f.file)}" title="Sil" style="width: 26px; height: 26px;">✕</button>
+        </div>
+      `
+    }).join('')
+    const summary = `<div style="margin-bottom: 6px; color: var(--text-1);"><strong>${json.fileCount}</strong> altyazı · <strong>${json.totalKB} KB</strong> toplam${json.fileCount > 20 ? ` (ilk 20 gösteriliyor)` : ''}</div>`
+    root.innerHTML = summary + rows
+    root.querySelectorAll('[data-cache-delete]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const file = btn.dataset.cacheDelete
+        const r = await fetch('/api/cache/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ file }),
+        })
+        const j = await r.json()
+        setStatus(j.message, j.ok ? 'success' : 'error')
+        refreshCacheList()
+      })
+    })
+  } catch (err) {
+    root.innerHTML = `<span style="color: var(--danger);">Yüklenemedi: ${escapeHtml(err.message)}</span>`
+  }
+}
+
+document.getElementById('cacheRefresh').addEventListener('click', refreshCacheList)
+document.getElementById('cacheClearAll').addEventListener('click', async () => {
+  if (!confirm('Tüm cache silinecek. Eklenti çevirileri sıfırdan yapacak (ilk istek için ~20sn). Devam?')) return
+  const r = await fetch('/api/cache/clear', { method: 'POST' })
+  const j = await r.json()
+  setStatus(j.message, j.ok ? 'success' : 'error')
+  refreshCacheList()
+})
+
+// Auto-load when Settings card is first opened
+const settingsCard = document.querySelector('.card[data-card="settings"]')
+let cacheLoadedOnce = false
+settingsCard.querySelector('.card-header').addEventListener('click', () => {
+  if (settingsCard.classList.contains('open') && !cacheLoadedOnce) {
+    cacheLoadedOnce = true
+    refreshCacheList()
+  }
+})
+
+// ===========================================================================
+// BUILD INSTALL URL — sends a backwards-compatible flat config to /api/encode
+// (the backend still expects `geminiKeys`, `opensubtitlesKey`, etc.).
+// As more providers are wired up server-side this projection can grow.
+// ===========================================================================
+
+function projectStateToBackend() {
+  const t = state.translationProviders.gemini
+  const os = state.subtitleProviders.opensubtitles
+  return {
+    // Back-compat flat translation fields (legacy clients)
+    geminiKeys: (t.apiKeys || []).filter(Boolean),
+    geminiModel: t.model || 'gemini-3.1-flash-lite',
+    // Back-compat flat subtitle fields (legacy clients)
+    opensubtitlesKey: os.impl === 'apikey' ? (os.apiKey || '') : '',
+    opensubtitlesUserAgent: os.userAgent || '',
+    opensubtitlesV3: os.impl === 'v3',
+    // Languages
+    sourceLang: state.sourceLang,
+    targetLang: state.targetLang,
+    // Settings
+    hideSDH: state.hideSDH,
+    forceSrtOutput: state.forceSrtOutput,
+    batchSize: state.batchSize,
+    maxParallelBatches: state.maxParallelBatches,
+    // Full provider state — this is the canonical config now; flat fields
+    // above are legacy fallback for older builds.
+    _providers: {
+      subtitle: state.subtitleProviders,
+      translation: state.translationProviders,
+    },
+    translationOrder: getTranslationOrder().filter(id => state.translationProviders[id]?.enabled),
+    // Server-side decides whether to store as opaque token or fall through
+    // to legacy base64 URL based on this flag.
+    useTokenMode: state.useTokenMode !== false,
+    // Output behavior toggles (research-driven)
+    dualLanguageMode: !!state.dualLanguageMode,
+    preserveHonorifics: !!state.preserveHonorifics,
+  }
+}
+
+function hasAnyConfiguredTranslation() {
+  for (const p of TRANSLATION_PROVIDERS) {
+    const s = state.translationProviders[p.id]
+    if (!s?.enabled) continue
+    if (p.needsKey === false) return true            // gtranslate
+    if (p.multiKey && (s.apiKeys || []).some(Boolean)) return true
+    if (s.apiKey) return true
+  }
+  return false
+}
+
+async function buildInstall() {
+  const projected = projectStateToBackend()
+  if (!hasAnyConfiguredTranslation()) {
+    setStatus('En az bir çeviri sağlayıcısı açılıp API key girilmeli (Google Translate hariç, hepsi key ister).', 'error')
+    document.querySelector('[data-card="apis"]').classList.add('open')
+    document.querySelector('.subsection[data-subsection="translation"]').dataset.open = 'true'
+    return null
+  }
+  const res = await fetch('/api/encode', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(projected),
+  })
+  const data = await res.json()
+  if (!data.ok) {
+    setStatus('Geçersiz config: ' + (data.errors || []).join(', '), 'error')
+    return null
+  }
+  document.getElementById('urlBox').style.display = 'block'
+  document.getElementById('urlBox').textContent = data.manifestUrl
+  return data
+}
+
+// Deniz #3: stremio:// deeplink crashes Safari on iOS if Stremio app isn't
+// installed. On iOS we show a fallback message + auto-copy URL so user can
+// paste into Stremio app's "Add addon" manually.
+const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream
+
+document.getElementById('installBtn').addEventListener('click', async () => {
+  const d = await buildInstall()
+  if (!d) return
+  if (IS_IOS) {
+    // Auto-copy manifest URL + show iOS-specific guidance
+    try { await navigator.clipboard.writeText(d.manifestUrl) } catch (_) {}
+    document.getElementById('urlBox').style.display = 'block'
+    document.getElementById('urlBox').textContent = d.manifestUrl
+    setStatus('iOS: Manifest URL kopyalandı. Stremio app → My Add-ons → ⊕ → paste. (iOS Safari\'de stremio:// deeplink çalışmıyor.)', 'info')
+    return
+  }
+  setStatus('Stremio açılıyor — pop-up\'ta "Install" butonuna bas. Sonra dizini aç → altyazı menüsünde "TR · SmartSubs" göreceksin.', 'success')
+  setTimeout(() => setStatus('Stremio açılıyor — pop-up\'ta "Install" butonuna bas. Sonra dizini aç → altyazı menüsünde "TR · SmartSubs" göreceksin.', 'success'), 4500)
+  window.location.href = d.stremioUrl
+})
+
+document.getElementById('copyBtn').addEventListener('click', async () => {
+  const d = await buildInstall()
+  if (!d) return
+  try {
+    await navigator.clipboard.writeText(d.manifestUrl)
+    setStatus('Manifest URL kopyalandı. Stremio → Add-ons → ⊕ → yapıştır.', 'success')
+  } catch (_) {
+    setStatus('Kopyalama desteklenmiyor — URL aşağıda manuel kopyalayabilirsin.', 'info')
+  }
+})
+
+let statusTimer = null
+function setStatus(msg, kind) {
+  const el = document.getElementById('status')
+  el.textContent = msg
+  el.className = `status show ${kind || 'info'}`
+  if (statusTimer) clearTimeout(statusTimer)
+  statusTimer = setTimeout(() => { el.className = `status ${kind || 'info'}` }, 5000)
+}
+
+// ===========================================================================
+// BOOT
+// ===========================================================================
+
+renderAll()
+
+// Pull encrypted state if present (async, so initial render uses sync v2).
+// If encrypted data wins, re-render once it lands.
+hydrateFromEncrypted().then(updated => { if (updated) renderAll() })
+
+// Deniz #5: detect iOS Private Browsing / Safari quota=0 situation. In
+// Private Mode, localStorage.setItem throws QuotaExceededError — our save
+// catches it silently, so the user loses config on every reload without
+// knowing why. Probe at boot and warn them explicitly.
+;(function detectStorageBlocked() {
+  try {
+    localStorage.setItem('_probe', '1')
+    localStorage.removeItem('_probe')
+  } catch (_) {
+    setTimeout(() => setStatus(
+      '⚠ localStorage erişilemiyor (Private Browsing?). Ayarlarınız sayfayı yenileyince silinir. Normal sekme açın.',
+      'error',
+    ), 800)
+  }
+})()
+</script>
+</body>
+</html>

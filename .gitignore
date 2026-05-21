@@ -1,0 +1,61 @@
+# Node
+node_modules/
+dist/
+build/
+.next/
+.cache/
+
+# Env / secrets — ASLA COMMIT ETME
+.env
+.env.local
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+credentials.json
+secrets.json
+tokens.json
+*_secret*
+*_token*
+
+# Server runtime data (encrypted user configs, master key)
+data/
+!data/.gitkeep
+
+# Translation cache (rebuilt on demand, bloat)
+cache/
+!cache/.gitkeep
+
+# Logs
+*.log
+logs/
+log/
+
+# Test artifacts
+test-output*.srt
+cache-test-*/
+data-test-*/
+
+# Backups
+*.bak
+*.bak.*
+*~
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon?
+._*
+
+# Editor / IDE
+.vscode/
+.idea/
+.cursor/
+*.swp
+*.swo
+
+# Stale tmp files from atomic writes
+*.tmp.*

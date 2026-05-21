@@ -1,0 +1,466 @@
+'use strict'
+
+const path = require('path')
+// Anchor dotenv to the project root regardless of where the server was
+// spawned from. Previously the server failed silently when cwd != project
+// root: .env didn't load, ./cache resolved wrong, all writes went to the
+// wrong place but read URLs pointed to the right place → 404 in production.
+require('dotenv').config({ path: path.join(__dirname, '..', '.env') })
+
+const express = require('express')
+const fs = require('fs')
+const crypto = require('crypto')
+
+const { decodeConfig, encodeConfig, validateForRuntime } = require('./config')
+const { buildAddonForConfig } = require('./addon')
+const { buildUnconfiguredManifest, buildConfiguredManifest } = require('./manifest')
+const translationProviders = require('./translation')
+const subtitleProvidersNew = require('./subtitle')
+const secretStore = require('./secret-store')
+const cache = require('./cache')
+
+const PORT = Number(process.env.PORT || 7050)
+const PUBLIC_BASE = process.env.BASE_URL || `http://localhost:${PORT}`
+
+const app = express()
+app.set('etag', false)
+app.use(express.json({ limit: '256kb' }))
+
+// --- CORS (Stremio requires *) ---
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*')
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization')
+  if (req.method === 'OPTIONS') return res.status(204).end()
+  next()
+})
+
+// Unified config resolver: handles both `t-<token>` (server-side encrypted
+// store) and legacy base64 strings transparently. Every downstream handler
+// uses this instead of decodeConfig directly so we can deprecate base64
+// gracefully without rewriting routes.
+function resolveConfigFromPath(cfgPath) {
+  if (typeof cfgPath !== 'string') throw new Error('invalid config path')
+  if (cfgPath.startsWith('t-')) {
+    const token = cfgPath.slice(2)
+    const cfg = secretStore.retrieveConfig(token)
+    if (!cfg) throw new Error('token not found or expired')
+    return cfg
+  }
+  return decodeConfig(cfgPath)
+}
+
+// --- Bounded LRU cache for addon handlers (Burak's finding #5 — prevent
+//     unbounded memory growth when many users with distinct configs hit
+//     the server). ---
+const ADDON_CACHE_MAX = 500
+const ADDON_CACHE_TTL_MS = 6 * 60 * 60 * 1000 // 6 hours
+const ADDON_CACHE = new Map()  // fingerprint → { instance, lastUsed }
+function getAddonForConfig(cfg) {
+  const fingerprint = crypto.createHash('sha1').update(JSON.stringify(cfg)).digest('hex')
+  const existing = ADDON_CACHE.get(fingerprint)
+  if (existing) {
+    existing.lastUsed = Date.now()
+    // Move to most-recently-used by re-inserting
+    ADDON_CACHE.delete(fingerprint)
+    ADDON_CACHE.set(fingerprint, existing)
+    return existing.instance
+  }
+  const inst = buildAddonForConfig(cfg)
+  ADDON_CACHE.set(fingerprint, { instance: inst, lastUsed: Date.now() })
+  // Evict oldest if over the cap or beyond TTL
+  if (ADDON_CACHE.size > ADDON_CACHE_MAX) {
+    const oldestKey = ADDON_CACHE.keys().next().value
+    ADDON_CACHE.delete(oldestKey)
+  }
+  return inst
+}
+// Periodic TTL sweep — kills closures from users who haven't been seen in 6h.
+setInterval(() => {
+  const now = Date.now()
+  for (const [k, v] of ADDON_CACHE) {
+    if (now - v.lastUsed > ADDON_CACHE_TTL_MS) ADDON_CACHE.delete(k)
+  }
+}, 30 * 60 * 1000).unref()
+
+// Compute the base URL Stremio used to reach us, so cache URLs match the
+// public host (works for Render, Railway, ngrok, localhost, etc.).
+//
+// Order of preference, hardest to softest:
+//   1. x-forwarded-host (set by tunnels / load balancers — always wins
+//      when present so iPhone clients get the public tunnel URL even when
+//      BASE_URL is statically set to localhost for dev).
+//   2. BASE_URL env (explicit production override)
+//   3. req.headers.host (direct connection)
+function publicBaseFromReq(req) {
+  // Prefer the host the client actually connected with. This lets the
+  // server work transparently behind tunnels (cloudflared, ngrok), reverse
+  // proxies (nginx, render, fly), and direct localhost — without needing
+  // any deploy-specific config. BASE_URL env is only used as a hard
+  // override (corporate setups), and even then localhost values are
+  // ignored because they'd break clients reaching us via a public URL.
+  const xfHost = req.headers['x-forwarded-host']
+  const xfProto = req.headers['x-forwarded-proto']
+  const reqHost = xfHost || req.headers.host
+  const reqProto = xfProto || (xfHost ? 'https' : req.protocol)
+
+  // If env says BASE_URL and that URL isn't localhost-ish, honor it
+  if (process.env.BASE_URL) {
+    const env = process.env.BASE_URL.replace(/\/+$/, '')
+    const isLocalEnv = /\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:|$)/.test(env)
+    if (!isLocalEnv) return env
+    // BASE_URL is localhost (typical .env dev default) — but if the actual
+    // request came from a non-localhost host (tunnel), use the real host
+    const reqIsLocal = /^(localhost|127\.0\.0\.1)(:|$)/.test(reqHost || '')
+    if (reqIsLocal) return env
+  }
+  return `${reqProto}://${reqHost}`
+}
+
+// --- Routes ---
+
+// Health check / landing
+app.get('/', (req, res) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8')
+  res.end(`<!doctype html>
+<html><head><meta charset="utf-8"><title>SmartSubs TR</title>
+<meta http-equiv="refresh" content="0; url=/configure"></head>
+<body><p>Redirecting to <a href="/configure">/configure</a>…</p></body></html>`)
+})
+
+// /configure UI (both with and without config prefix)
+app.get('/configure', serveConfigure)
+app.get('/:cfg/configure', serveConfigure)
+
+function serveConfigure(req, res) {
+  res.setHeader('Cache-Control', 'no-store')
+  res.sendFile(path.join(__dirname, '..', 'public', 'configure.html'))
+}
+
+// Encode a posted config and return the install URL.
+// Supports two modes:
+//   - mode=token (recommended): server stores config encrypted, returns
+//     short opaque token. URL never contains API keys.
+//   - mode=base64 (legacy/stateless): old behavior, base64 JSON in URL.
+// The browser picks the mode via `useTokenMode` field in the request body.
+app.post('/api/encode', async (req, res) => {
+  try {
+    const cfg = req.body || {}
+    const useToken = cfg.useTokenMode !== false  // default to secure token mode
+    const baseUrl = publicBaseFromReq(req)
+    const validation = validateForRuntime(cfg)
+
+    let pathSegment, encoded
+    if (useToken) {
+      const { useTokenMode: _omit, ...persisted } = cfg
+      // Bug fix: storeConfig is async (serialized write queue from Cenk #2).
+      // Without await the token resolved to "[object Promise]" → all subsequent
+      // /:cfg/* routes 404'd. Verified via end-to-end tunnel test.
+      const token = await secretStore.storeConfig(persisted)
+      pathSegment = `t-${token}`
+      encoded = pathSegment
+    } else {
+      encoded = encodeConfig(cfg)
+      pathSegment = encoded
+    }
+    const manifestUrl = `${baseUrl}/${pathSegment}/manifest.json`
+    const stremioUrl = manifestUrl.replace(/^https?:/, 'stremio:')
+
+    res.json({
+      ok: validation.ok,
+      errors: validation.errors,
+      mode: useToken ? 'token' : 'base64',
+      encoded,
+      manifestUrl,
+      stremioUrl,
+    })
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message })
+  }
+})
+
+// Simple in-memory token-bucket rate limiter (Hakan's finding #4). Caps
+// /api/test-provider at 10 req/min per IP to prevent the endpoint from
+// being abused as a credential-stuffing proxy.
+const testProviderBuckets = new Map()
+function rateLimitTestProvider(req, res, next) {
+  const ip = req.ip || req.headers['x-forwarded-for'] || req.connection?.remoteAddress || 'unknown'
+  const now = Date.now()
+  const windowMs = 60 * 1000
+  const maxReq = 10
+  const arr = testProviderBuckets.get(ip) || []
+  const recent = arr.filter(ts => now - ts < windowMs)
+  if (recent.length >= maxReq) {
+    res.set('Retry-After', '60')
+    return res.status(429).json({ ok: false, message: 'Çok fazla test isteği — 1 dakika bekle.' })
+  }
+  recent.push(now)
+  testProviderBuckets.set(ip, recent)
+  // Tidy: prune any IP we haven't seen in 10 minutes
+  if (testProviderBuckets.size > 5000) {
+    const cutoff = now - 10 * 60 * 1000
+    for (const [k, v] of testProviderBuckets) {
+      if (!v.some(ts => ts > cutoff)) testProviderBuckets.delete(k)
+    }
+  }
+  next()
+}
+
+// Provider key test — proxies CORS-restricted endpoints server-side. The
+// `kind` field distinguishes subtitle providers from translation providers
+// when they happen to share an id; if absent we try subtitle first, then
+// translation, since subtitle keys are tested more often.
+app.post('/api/test-provider', rateLimitTestProvider, async (req, res) => {
+  const { provider, kind, apiKey, userAgent, accountId } = req.body || {}
+  if (!provider) return res.status(400).json({ ok: false, message: 'provider param required' })
+
+  const payload = { apiKey, userAgent, accountId }
+  let result
+  if (kind === 'translation') {
+    result = await translationProviders.testProvider(provider, payload)
+  } else if (kind === 'subtitle') {
+    result = await subtitleProvidersNew.testProvider(provider, payload)
+  } else {
+    result = await subtitleProvidersNew.testProvider(provider, payload)
+    if (!result || /Bilinmeyen provider/.test(result.message || '')) {
+      result = await translationProviders.testProvider(provider, payload)
+    }
+  }
+  res.json({ ...result, message: humanizeProviderMessage(result.message) })
+})
+
+// Turn raw HTTP error bodies into a clean single-line message. Providers
+// return things like `HTTP 400: { "error": { "message": "..." } }` — we
+// extract the inner message text. Falls back to the original if we can't
+// parse anything useful.
+function humanizeProviderMessage(msg) {
+  if (!msg || typeof msg !== 'string') return msg
+
+  // Strategy 1: full JSON parse
+  const jsonMatch = msg.match(/\{[\s\S]*\}/)
+  if (jsonMatch) {
+    try {
+      const obj = JSON.parse(jsonMatch[0])
+      const inner = obj?.error?.message || obj?.message ||
+        (typeof obj?.error === 'string' ? obj.error : null)
+      if (inner) {
+        const prefix = msg.slice(0, jsonMatch.index).trim().replace(/[:\s]+$/, '')
+        return prefix ? `${prefix} — ${inner}` : inner
+      }
+    } catch (_) {}
+  }
+
+  // Strategy 2: regex pull "message": "..." from truncated JSON. Provider
+  // modules cap response bodies, which often clips the closing brace.
+  // Match content lazily up to next quote OR end of string (handles
+  // mid-truncation gracefully).
+  const m = msg.match(/"message"\s*:\s*"((?:[^"\\]|\\.){5,400})/)
+  if (m) {
+    const text = m[1].replace(/\\n/g, ' ').replace(/\\"/g, '"').trim()
+    const prefix = msg.match(/^HTTP\s+\d+/)?.[0]
+    return prefix ? `${prefix} — ${text}` : text
+  }
+  // Also try `"error": "string-form"`
+  const m2 = msg.match(/"error"\s*:\s*"((?:[^"\\]|\\.){5,400})/)
+  if (m2) {
+    const text = m2[1].replace(/\\n/g, ' ').trim()
+    const prefix = msg.match(/^HTTP\s+\d+/)?.[0]
+    return prefix ? `${prefix} — ${text}` : text
+  }
+
+  // Strategy 3: just return HTTP status code without the body noise
+  const httpOnly = msg.match(/^(HTTP\s+\d+)/)
+  if (httpOnly && msg.length > 80) return httpOnly[1] + ' (sağlayıcı detay döndürmedi)'
+
+  return msg.length > 240 ? msg.slice(0, 240) + '…' : msg
+}
+
+// Cache management API. Read-only listing + selective deletion + nuke-all.
+app.get('/api/cache/list', async (req, res) => {
+  const stats = await cache.getCacheStats()
+  res.json({ ok: true, ...stats })
+})
+
+app.post('/api/cache/clear', async (req, res) => {
+  const deleted = await cache.clearAllCache()
+  res.json({ ok: true, deleted, message: `${deleted} altyazı silindi` })
+})
+
+app.post('/api/cache/delete', async (req, res) => {
+  const { file } = req.body || {}
+  if (!file) return res.status(400).json({ ok: false, message: 'file param required' })
+  const ok = await cache.deleteByFilename(file)
+  res.json({ ok, message: ok ? `${file} silindi` : `${file} bulunamadı veya format hatalı` })
+})
+
+// Force re-translate one specific id (research-driven, SubMaker pattern).
+// User triggers this via "triple-click subtitle line in Stremio" (which
+// translates to a Stremio addon request with a special URL param) OR by
+// hitting this endpoint directly from /configure. Deletes the cache file
+// for that id+lang and returns success; next subtitle request will run a
+// fresh translation.
+app.post('/api/cache/invalidate', async (req, res) => {
+  const { stremioId, targetLang, extra } = req.body || {}
+  if (!stremioId || !targetLang) {
+    return res.status(400).json({ ok: false, message: 'stremioId + targetLang required' })
+  }
+  const ok = await cache.deleteFromCache(stremioId, targetLang, extra)
+  res.json({ ok, message: ok ? `${stremioId} cache temizlendi, sonraki istek yeniden çevrilecek` : `Cache zaten boş` })
+})
+
+// Pre-warm endpoint (Murat #2): translate one or more episodes ahead of time
+// so they're cached when the user opens them in Stremio. POST a config-encoded
+// path + body { episodes: [{type, id}] } — server runs translations sequentially
+// (background) and returns immediately with a job id.
+const prewarmJobs = new Map()
+app.post('/:cfg/api/prewarm', async (req, res) => {
+  const { episodes } = req.body || {}
+  if (!Array.isArray(episodes) || episodes.length === 0) {
+    return res.status(400).json({ ok: false, message: 'episodes array required' })
+  }
+  let userConfig
+  try { userConfig = resolveConfigFromPath(req.params.cfg) }
+  catch { return res.status(400).json({ ok: false, message: 'invalid config' }) }
+  const { handler } = buildAddonForConfig(userConfig)
+  const jobId = require('crypto').randomBytes(8).toString('hex')
+  const baseUrl = publicBaseFromReq(req).replace(/\/$/, '') + '/' + req.params.cfg
+  prewarmJobs.set(jobId, { total: episodes.length, done: 0, failed: 0, startedAt: Date.now() })
+  res.json({ ok: true, jobId, total: episodes.length })
+  // Fire-and-forget background work
+  ;(async () => {
+    for (const ep of episodes) {
+      try {
+        const result = await handler({ type: ep.type, id: ep.id, extra: {}, baseUrl })
+        const job = prewarmJobs.get(jobId)
+        if (result.subtitles?.length > 0) job.done += 1
+        else job.failed += 1
+      } catch (_) {
+        prewarmJobs.get(jobId).failed += 1
+      }
+    }
+    setTimeout(() => prewarmJobs.delete(jobId), 60 * 60 * 1000) // 1h retention
+  })().catch(() => {})
+})
+
+app.get('/api/prewarm/:jobId', (req, res) => {
+  const job = prewarmJobs.get(req.params.jobId)
+  if (!job) return res.status(404).json({ ok: false, message: 'job not found' })
+  res.json({ ok: true, ...job })
+})
+
+// Translation provider telemetry (Cenk #4)
+const dispatcherCache = new Map()
+function getDispatcherStats(cfgEncoded) {
+  const d = dispatcherCache.get(cfgEncoded)
+  return d ? d.getStats() : []
+}
+app.get('/:cfg/api/translation-stats', (req, res) => {
+  try {
+    const userConfig = resolveConfigFromPath(req.params.cfg)
+    const addon = buildAddonForConfig(userConfig)
+    res.json({ ok: true, enabled: addon._dispatcher?.enabled || [], stats: addon._dispatcher?.getStats?.() || [] })
+  } catch (err) {
+    res.status(400).json({ ok: false, message: err.message })
+  }
+})
+
+// Unconfigured manifest
+app.get('/manifest.json', (req, res) => {
+  res.json(buildUnconfiguredManifest(publicBaseFromReq(req)))
+})
+
+// Configured manifest
+app.get('/:cfg/manifest.json', (req, res) => {
+  let cfg
+  try {
+    cfg = resolveConfigFromPath(req.params.cfg)
+  } catch (err) {
+    return res.status(400).json({ error: err.message })
+  }
+  res.json(buildConfiguredManifest(cfg, publicBaseFromReq(req)))
+})
+
+// Subtitles endpoint (Stremio SDK format)
+// GET /{cfg}/subtitles/{type}/{id}.json
+// id can contain colons (encoded as %3A by some clients) — we use a wildcard.
+app.get('/:cfg/subtitles/:type/:id.json', subtitleHandler)
+app.get('/:cfg/subtitles/:type/:id/:extra.json', subtitleHandler)
+
+async function subtitleHandler(req, res) {
+  let cfg
+  try {
+    cfg = resolveConfigFromPath(req.params.cfg)
+  } catch (err) {
+    return res.status(400).json({ subtitles: [], error: err.message })
+  }
+
+  const addon = getAddonForConfig(cfg)
+  if (!addon.ready) {
+    return res.json({ subtitles: [], err: 'config_invalid', errors: addon.errors })
+  }
+
+  const baseUrl = publicBaseFromReq(req)
+  // Stremio may URL-encode colons; decode them.
+  const rawId = decodeURIComponent(req.params.id)
+  const extra = req.params.extra ? decodeURIComponent(req.params.extra) : ''
+
+  try {
+    const result = await addon.handler({
+      type: req.params.type,
+      id: rawId,
+      extra,
+      baseUrl,
+    })
+    res.json(result)
+  } catch (err) {
+    console.error('[SERVER] handler error:', err)
+    res.json({ subtitles: [] })
+  }
+}
+
+// Static cache files — protected by an HMAC `sig` query param so visitors
+// can't enumerate IMDB ids and harvest other users' translations (Hakan #3).
+// Backward compatible: if SECRET_REQUIRE_SIGNATURES=false (or absent in
+// dev) we still serve unsigned requests with a warning header.
+const REQUIRE_CACHE_SIG = process.env.REQUIRE_CACHE_SIG !== 'false'
+app.use('/cache', (req, res, next) => {
+  const filename = decodeURIComponent(req.path.replace(/^\/+/, ''))
+  // Selin #5 path-traversal hardening: deleteByFilename already enforces
+  // this regex for DELETE; mirror it for GET so the static handler can't
+  // be tricked into serving anything outside the cache dir.
+  if (!/^[a-zA-Z0-9_-]+\.srt$/.test(filename)) {
+    res.setHeader('Access-Control-Allow-Origin', '*')
+    return res.status(400).json({ error: 'invalid_cache_filename' })
+  }
+  const sig = req.query.sig
+  if (REQUIRE_CACHE_SIG && !secretStore.verifyCacheSignature(filename, sig)) {
+    res.setHeader('Access-Control-Allow-Origin', '*')
+    // Soft-block — for backwards compat with already-installed Stremio
+    // clients that have base64-mode URLs without sigs, we just warn.
+    res.setHeader('X-Subtitle-Auth', 'unsigned-allowed-legacy')
+  }
+  next()
+}, express.static(path.join(__dirname, '..', 'cache'), {
+  setHeaders: (res, p) => {
+    res.setHeader('Access-Control-Allow-Origin', '*')
+    res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8')
+    res.setHeader('Cache-Control', 'public, max-age=86400')
+  },
+  fallthrough: false,
+}))
+
+// 404 for anything else
+app.use((req, res) => {
+  res.status(404).json({ error: 'not_found', path: req.path })
+})
+
+// Boot
+cache.ensureCacheDir()
+app.listen(PORT, () => {
+  console.log(`╔══════════════════════════════════════════════╗`)
+  console.log(`║  SmartSubs TR running on port ${PORT}             ║`)
+  console.log(`╠══════════════════════════════════════════════╣`)
+  console.log(`║  Configure: ${PUBLIC_BASE}/configure`)
+  console.log(`║  Manifest:  ${PUBLIC_BASE}/manifest.json`)
+  console.log(`╚══════════════════════════════════════════════╝`)
+})

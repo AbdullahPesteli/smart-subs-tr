@@ -1,0 +1,201 @@
+'use strict'
+
+// Translation provider registry + fallback dispatcher.
+// `buildDispatcher(cfg)` reads cfg._providers.translation and builds a chain
+// where the first enabled provider is PRIMARY and the rest are FALLBACK 1, 2, ...
+// On batch failure (rate limit / quota / network), the dispatcher tries
+// the next provider until one succeeds or all fail.
+
+const PROVIDERS = {
+  gemini: require('./gemini'),
+  openai: require('./openai'),
+  anthropic: require('./anthropic'),
+  deepl: require('./deepl'),
+  xai: require('./xai'),
+  deepseek: require('./deepseek'),
+  mistral: require('./mistral'),
+  openrouter: require('./openrouter'),
+  cloudflare: require('./cloudflare'),
+  gtranslate: require('./google-translate'),
+}
+
+// Priority order matches public/configure.html's TRANSLATION_PROVIDERS array.
+// First enabled = primary; subsequent enabled = fallback in this order.
+const PRIORITY_ORDER = [
+  'gemini', 'openai', 'anthropic', 'deepl',
+  'xai', 'deepseek', 'mistral', 'openrouter',
+  'cloudflare', 'gtranslate',
+]
+
+function buildDispatcher(cfg) {
+  const txCfg = cfg._providers?.translation || {}
+  // Honor user-defined order from configure.html. Fallback to registry
+  // default (PRIORITY_ORDER). This is Cenk's finding #1 fix — translationOrder
+  // is now actually wired from frontend to backend.
+  const userOrder = Array.isArray(cfg.translationOrder) ? cfg.translationOrder.filter(id => PROVIDERS[id]) : []
+  const order = userOrder.length > 0
+    ? [...userOrder, ...PRIORITY_ORDER.filter(id => !userOrder.includes(id))]
+    : PRIORITY_ORDER
+  const enabled = order
+    .filter(id => txCfg[id]?.enabled && PROVIDERS[id])
+    .map(id => ({ id, module: PROVIDERS[id], state: txCfg[id] }))
+
+  // Back-compat: if no _providers structure, fall back to flat geminiKeys
+  if (enabled.length === 0 && Array.isArray(cfg.geminiKeys) && cfg.geminiKeys.length > 0) {
+    enabled.push({
+      id: 'gemini',
+      module: PROVIDERS.gemini,
+      state: { apiKeys: cfg.geminiKeys, model: cfg.geminiModel, enabled: true },
+    })
+  }
+
+  if (enabled.length === 0) {
+    return {
+      ready: false,
+      errors: ['Hiç translation provider enable değil'],
+      async translateBlocks() { return [] },
+      getStats: () => [],
+    }
+  }
+
+  // Telemetry: track per-provider stats over the dispatcher lifetime
+  // (Cenk's finding #4). Exposed via dispatcher.getStats() and the
+  // /api/translation-stats endpoint.
+  const stats = new Map()
+  function recordStats(id, delta) {
+    if (!stats.has(id)) stats.set(id, { calls: 0, batches: 0, successes: 0, failures: 0, lastErr: null, lastUsedAt: 0 })
+    const s = stats.get(id)
+    s.calls += 1
+    s.batches += delta.batches || 0
+    s.successes += delta.successes || 0
+    s.failures += delta.failures || 0
+    if (delta.lastErr) s.lastErr = delta.lastErr
+    s.lastUsedAt = Date.now()
+  }
+
+  const instances = enabled.map(p => ({
+    id: p.id,
+    name: p.module.name,
+    instance: null,
+    state: p.state,
+    module: p.module,
+  }))
+
+  function getInstance(slot) {
+    if (slot.instance) return slot.instance
+    const fullCfg = {
+      ...slot.state,
+      sourceLang: cfg.sourceLang,
+      targetLang: cfg.targetLang,
+      batchSize: cfg.batchSize,
+      maxParallelBatches: cfg.maxParallelBatches,
+    }
+    try {
+      slot.instance = slot.module.build(fullCfg)
+      return slot.instance
+    } catch (err) {
+      console.error(`[TX] Failed to build ${slot.id}: ${err.message}`)
+      recordStats(slot.id, { lastErr: err.message })
+      return null
+    }
+  }
+
+  // Per-batch fallback (Cenk's finding #2). Primary provider tries all
+  // batches; whatever it fails on goes to FALLBACK 1; whatever THAT fails
+  // on goes to FALLBACK 2; and so on. The pipeline only stops when every
+  // batch has a successful result, OR every provider has been tried.
+  async function translateBlocks(blocks, onProgress) {
+    if (!blocks || blocks.length === 0) return []
+
+    // Stage 0: primary attempts everything
+    const primary = instances[0]
+    const primaryInst = getInstance(primary)
+    if (!primaryInst) throw new Error(`Primary provider ${primary.id} could not be built`)
+
+    console.log(`[TX] ${primary.id} (PRIMARY) translating ${blocks.length} blocks`)
+    const first = await primaryInst.translateBlocks(blocks, onProgress)
+    recordStats(primary.id, first.stats)
+
+    let resultBlocks = first.blocks
+    let chunks = first.chunks
+    let remainingFailed = first.failedIndices || []
+
+    if (remainingFailed.length === 0) {
+      console.log(`[TX] ${primary.id} succeeded fully (${first.stats.successes}/${first.stats.batches} batches)`)
+      return resultBlocks.map(stripOkFlag)
+    }
+
+    console.warn(`[TX] ${primary.id} had ${remainingFailed.length} failed batch(es). Trying fallbacks...`)
+
+    // Stage 1..N: try each fallback only on the still-failed indices
+    for (let i = 1; i < instances.length && remainingFailed.length > 0; i++) {
+      const slot = instances[i]
+      const inst = getInstance(slot)
+      if (!inst) continue
+      const role = `FALLBACK ${i}`
+      console.log(`[TX] ${slot.id} (${role}) retrying ${remainingFailed.length} batch(es)`)
+      try {
+        const retry = await inst.translateChunks(chunks, remainingFailed, onProgress)
+        recordStats(slot.id, retry.stats)
+        // Merge: for each successful retry, overwrite blocks in resultBlocks
+        // at the right offset; rebuild remainingFailed from anything still
+        // marked failed.
+        const newlyFailed = []
+        for (const r of retry.results) {
+          // Compute the block offset of this chunk in resultBlocks
+          let offset = 0
+          for (let c = 0; c < r.chunkIndex; c++) offset += chunks[c].length
+          for (let j = 0; j < r.blocks.length; j++) resultBlocks[offset + j] = r.blocks[j]
+          if (r.failed) newlyFailed.push(r.chunkIndex)
+        }
+        remainingFailed = newlyFailed
+      } catch (err) {
+        recordStats(slot.id, { lastErr: err.message })
+        console.warn(`[TX] ${slot.id} (${role}) threw: ${err.message}`)
+      }
+    }
+
+    // Cenk-rerun #2 fix: when EVERY fallback exhausted and some batches
+    // still failed, surface the partial failure so the caller can decide
+    // (currently addon.js will let the source text through, but at least
+    // we tag the result and emit a clear log so it's diagnosable).
+    if (remainingFailed.length > 0) {
+      const failedLineCount = remainingFailed.reduce((sum, idx) => sum + chunks[idx].length, 0)
+      console.error(`[TX] PARTIAL FAILURE: ${remainingFailed.length} batch(es) (~${failedLineCount} lines) un-translated after exhausting all ${instances.length} provider(s); source text retained for those lines`)
+      // Strip the failure marker so the SRT still renders cleanly; mark on
+      // the result array so the caller can surface a warning to the user.
+      resultBlocks._partialFailure = {
+        failedBatches: remainingFailed.length,
+        failedLines: failedLineCount,
+        totalBatches: chunks.length,
+      }
+    }
+
+    const out = resultBlocks.map(stripOkFlag)
+    // Preserve the partial-failure metadata on the returned array
+    if (resultBlocks._partialFailure) out._partialFailure = resultBlocks._partialFailure
+    return out
+  }
+
+  function stripOkFlag(b) {
+    const { _ok, _err, ...rest } = b
+    return rest
+  }
+
+  return {
+    ready: true,
+    errors: [],
+    enabled: instances.map(s => ({ id: s.id, name: s.name })),
+    translateBlocks,
+    getStats: () => Array.from(stats.entries()).map(([id, s]) => ({ id, ...s })),
+  }
+}
+
+async function testProvider(id, payload) {
+  const mod = PROVIDERS[id]
+  if (!mod) return { ok: false, message: `Bilinmeyen provider: ${id}` }
+  try { return await mod.testKey(payload || {}) }
+  catch (err) { return { ok: false, message: `Hata: ${err.message}` } }
+}
+
+module.exports = { PROVIDERS, PRIORITY_ORDER, buildDispatcher, testProvider }

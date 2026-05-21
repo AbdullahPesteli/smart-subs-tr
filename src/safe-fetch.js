@@ -1,0 +1,99 @@
+'use strict'
+
+// Hardened fetch wrapper for upstream subtitle/translation URLs.
+// Mitigations:
+//   - URL parsing + protocol allowlist (https only, except localhost dev)
+//   - Hostname allowlist per provider (Hakan's finding #2 — SSRF)
+//   - Block private/loopback IPs entirely (RFC1918, link-local, localhost)
+//   - Hard timeout via AbortController (Burak's finding #3)
+//   - Max response size guard
+
+const fetch = require('node-fetch')
+const dns = require('dns/promises')
+
+const DEFAULT_TIMEOUT_MS = 20_000
+const MAX_RESPONSE_BYTES = 10 * 1024 * 1024 // 10 MB
+
+// Per-provider allowlist of host suffixes. The empty string is reserved for
+// "anywhere" (used only by AI providers where upstream URLs are the user's
+// chosen LLM endpoint, e.g. openai.com / generativelanguage.googleapis.com).
+const HOST_ALLOWLISTS = {
+  opensubtitles: [
+    'opensubtitles.com', 'api.opensubtitles.com',
+    'opensubtitles-v3.strem.io',
+    'dl.opensubtitles.org', 'dl.opensubtitles.com',
+  ],
+  subdl: ['subdl.com', 'api.subdl.com', 'dl.subdl.com'],
+  subsource: ['subsource.net', 'api.subsource.net'],
+  wyzie: ['wyzie.io', 'sub.wyzie.io', 'store.wyzie.io', 'docs.wyzie.io'],
+  jimaku: ['jimaku.cc'],
+  kitsu: ['kitsu.io'],
+  imdb: ['v3.sg.media-imdb.com', 'imdb.com'],
+}
+
+function hostMatches(host, allowSuffixes) {
+  const h = host.toLowerCase()
+  return allowSuffixes.some(suffix => h === suffix || h.endsWith('.' + suffix))
+}
+
+// Private IP / loopback / link-local block. Hosts that resolve into these
+// ranges are rejected to mitigate metadata-service style SSRF.
+function isPrivateIP(ip) {
+  // IPv4 patterns
+  if (/^(127\.|10\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|0\.0\.0\.0)/.test(ip)) return true
+  // IPv6 patterns
+  if (/^(::1|fc|fd|fe80)/.test(ip.toLowerCase())) return true
+  return false
+}
+
+async function assertSafeUrl(rawUrl, provider, { allowAnyPublicHost = false } = {}) {
+  let url
+  try { url = new URL(rawUrl) } catch { throw new Error(`safe-fetch: invalid URL: ${rawUrl}`) }
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && url.hostname === 'localhost')) {
+    throw new Error(`safe-fetch: refusing non-https URL: ${url.protocol}//${url.hostname}`)
+  }
+  // Strict host allowlist applies ONLY for the initial API endpoint call,
+  // not for download URLs that come back from the API. Provider responses
+  // often return CDN hosts on different domains (e.g. files.opensubtitles.com,
+  // various Subf2m mirrors via Wyzie). We trust those URLs because the user
+  // already trusts the provider — `allowAnyPublicHost` lets the download
+  // path through while keeping the private-IP block (the real SSRF defense).
+  if (provider && HOST_ALLOWLISTS[provider] && !allowAnyPublicHost) {
+    if (!hostMatches(url.hostname, HOST_ALLOWLISTS[provider])) {
+      throw new Error(`safe-fetch: host "${url.hostname}" not in ${provider} allowlist`)
+    }
+  }
+  // Resolve once and confirm no private-IP target. This is the actual SSRF
+  // defense — even with allowAnyPublicHost, we never let internal services
+  // (169.254.169.254 metadata, 127.0.0.1 admin panels, RFC1918) get hit.
+  try {
+    const records = await dns.lookup(url.hostname, { all: true })
+    for (const r of records) {
+      if (isPrivateIP(r.address)) {
+        throw new Error(`safe-fetch: host "${url.hostname}" resolves to private IP ${r.address}`)
+      }
+    }
+  } catch (err) {
+    if (err.message?.includes('safe-fetch:')) throw err
+  }
+  return url
+}
+
+async function safeFetch(rawUrl, options = {}, { provider, timeoutMs = DEFAULT_TIMEOUT_MS, maxBytes = MAX_RESPONSE_BYTES, allowAnyPublicHost = false } = {}) {
+  await assertSafeUrl(rawUrl, provider, { allowAnyPublicHost })
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(rawUrl, { ...options, signal: controller.signal })
+    // Enforce content-length guard. node-fetch lets us peek the header.
+    const cl = parseInt(res.headers.get('content-length') || '0', 10)
+    if (cl && cl > maxBytes) {
+      throw new Error(`safe-fetch: response too large (${cl} > ${maxBytes})`)
+    }
+    return res
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+module.exports = { safeFetch, assertSafeUrl, HOST_ALLOWLISTS, isPrivateIP }

@@ -1,0 +1,253 @@
+'use strict'
+
+// Shared utilities for translation providers. All providers use the same
+// batched-numbered-line protocol so swapping providers is a one-line config
+// change in addon.js.
+
+const LINE_SEP = '\n###\n'
+
+const SYSTEM_INSTRUCTION = (sourceLang, targetLang) =>
+  `You translate ${sourceLang} subtitle dialogue into natural, fluent ${targetLang}.
+
+CRITICAL RULES:
+1. Translate each line independently. NEVER merge or split lines.
+2. Keep the EXACT same number of lines, in the same order, with the same [N] index.
+3. Preserve formatting tags like <i>, <b>, <font ...>, {\\an8}, {\\pos(...)}, line breaks inside a line.
+4. Keep proper nouns (people, places, brands) in their original form. Do NOT translate names.
+5. Match register: casual source → casual target, formal source → formal target. Translate slang to natural ${targetLang} equivalents, not literally.
+6. Do NOT explain, do NOT add notes, do NOT add numbering beyond the given [N] prefix.
+7. Output ONLY the translated lines, each prefixed with its [N] index, separated by the same delimiter shown in the input.
+
+If a line is just music notation (♪), an action (*sighs*), or noise — translate naturally for ${targetLang}.`
+
+const USER_PROMPT = (block) =>
+  `Translate the following subtitle lines. Return ONLY the translated lines with the same [N] indices and ${LINE_SEP.trim()} separators.\n\n${block}`
+
+function chunkArray(arr, size) {
+  const out = []
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size))
+  return out
+}
+
+function buildBatchInput(lines) {
+  return lines.map((text, i) => `[${i + 1}] ${text}`).join(LINE_SEP)
+}
+
+function parseBatchOutput(text, expectedCount) {
+  if (!text) return null
+  let parts = text.split(LINE_SEP).map(s => s.trim()).filter(Boolean)
+  if (parts.length !== expectedCount) {
+    const recovered = []
+    const rx = /\[(\d+)\]\s*([\s\S]*?)(?=\n+\[\d+\]|$)/g
+    let m
+    while ((m = rx.exec(text)) !== null) {
+      const idx = parseInt(m[1], 10)
+      const txt = m[2].trim()
+      if (idx >= 1 && idx <= expectedCount) recovered[idx - 1] = txt
+    }
+    if (recovered.filter(Boolean).length === expectedCount) return recovered.map(scrubArtifacts)
+    if (parts.length === expectedCount) return parts.map(stripIndex).map(scrubArtifacts)
+    return null
+  }
+  return parts.map(stripIndex).map(scrubArtifacts)
+}
+
+function stripIndex(line) {
+  return line.replace(/^\[\d+\]\s*/, '')
+}
+
+// Belt-and-suspenders cleanup: catch any leaked batch-protocol markers
+// (LEADING [N], ###) without destroying legitimate bracketed content the
+// dialogue might contain — e.g. "[1971] He was born then" or citation
+// markers like "[3]". This was Aslı/Cenk-rerun joint finding: a greedy
+// global [N] regex would shred real subtitle content.
+function scrubArtifacts(line) {
+  if (typeof line !== 'string') return line
+  return line
+    .replace(/^\s*\[\s*\d+\s*\]\s*/, '')   // strip ONLY leading [N] marker
+    .replace(/\n\s*\[\s*\d+\s*\]\s*/g, '\n')  // also strip mid-text [N] when on its own line
+    .replace(/###+/g, '')                   // ### separator (no false positives — never used in dialogue)
+    .replace(/[ \t]{2,}/g, ' ')             // collapse runs of whitespace
+    .replace(/^\s+|\s+$/gm, '')             // trim each line
+    .replace(/\n{3,}/g, '\n\n')             // cap blank-line runs
+    .trim()
+}
+
+async function withRetry(fn, { attempts = 3, baseDelayMs = 500, label = 'op' } = {}) {
+  let lastErr
+  for (let i = 0; i < attempts; i++) {
+    try { return await fn(i) } catch (err) {
+      lastErr = err
+      if (i === attempts - 1) break
+      const delay = baseDelayMs * Math.pow(2, i)
+      console.warn(`[TX] ${label} attempt ${i + 1}/${attempts} failed: ${err.message}. Retrying in ${delay}ms`)
+      await new Promise(r => setTimeout(r, delay))
+    }
+  }
+  throw lastErr
+}
+
+// Expanded language registry (Aslı's finding #3) with RTL marker for
+// providers/prompts that need it.
+const LANG_NAMES = {
+  en: 'English', tr: 'Turkish', es: 'Spanish', fr: 'French', de: 'German',
+  it: 'Italian', pt: 'Portuguese', ru: 'Russian', ja: 'Japanese', ko: 'Korean',
+  zh: 'Chinese', ar: 'Arabic', nl: 'Dutch', pl: 'Polish', sv: 'Swedish',
+  // Newly added
+  he: 'Hebrew', fa: 'Persian (Farsi)', ku: 'Kurdish (Kurmanji)',
+  ckb: 'Kurdish (Sorani)', az: 'Azerbaijani', ur: 'Urdu', hi: 'Hindi',
+  vi: 'Vietnamese', th: 'Thai', id: 'Indonesian', ro: 'Romanian',
+  el: 'Greek', cs: 'Czech', sk: 'Slovak', hu: 'Hungarian', fi: 'Finnish',
+  no: 'Norwegian', da: 'Danish', bg: 'Bulgarian', hr: 'Croatian',
+  sr: 'Serbian', sl: 'Slovenian', uk: 'Ukrainian', bn: 'Bengali',
+  ta: 'Tamil', te: 'Telugu',
+}
+const RTL_LANGS = new Set(['ar', 'he', 'fa', 'ur', 'ckb', 'ps', 'yi'])
+function languageName(code) { return LANG_NAMES[code] || code }
+function isRTL(code) { return RTL_LANGS.has(code) }
+
+// Common runner. Two distinct paths now:
+//   - translateBlocks(blocks)             — full episode, returns {blocks, failedIndices}
+//   - translateSelectedChunks(chunks, ids) — only those batches, used by the
+//     dispatcher's per-batch fallback so failed batches from provider A can
+//     be retried on provider B without re-translating successful ones.
+function buildBatchedTranslator({ callModel, providerName, cfg }) {
+  const batchSize = Math.max(1, cfg.batchSize || 50)
+  const maxParallel = Math.max(1, cfg.maxParallelBatches || 5)
+  const sourceLangName = languageName(cfg.sourceLang || 'en')
+  const targetLangName = languageName(cfg.targetLang || 'tr')
+  let system = SYSTEM_INSTRUCTION(sourceLangName, targetLangName)
+  // Anime honorific preservation (Hira's finding #5)
+  if ((cfg.sourceLang === 'ja' || cfg.preserveHonorifics) && !cfg.skipHonorificHint) {
+    system += '\n\nBONUS: Preserve Japanese honorifics verbatim (-san, -kun, -chan, senpai, sensei). Do NOT translate them to Turkish equivalents.'
+  }
+  // RTL target hint (Aslı's finding #4) — model should preserve directional
+  // marks and not mirror Latin proper nouns inside RTL text.
+  if (isRTL(cfg.targetLang)) {
+    system += `\n\nIMPORTANT: Target language ${targetLangName} is right-to-left. Preserve directional marks; do not mirror or reorder Latin proper nouns embedded in RTL text.`
+  }
+
+  async function translateOneBatch(lines, label) {
+    return withRetry(async () => {
+      const input = buildBatchInput(lines)
+      const text = await callModel({ system, prompt: USER_PROMPT(input) })
+      const out = parseBatchOutput(text, lines.length)
+      if (!out) throw new Error(`Line count mismatch (expected ${lines.length})`)
+      for (let i = 0; i < out.length; i++) {
+        const t = out[i]
+        if (/^(i cannot|i can't|i'm sorry|sorry,? i)/i.test(t)) throw new Error('Model refused to translate')
+        // Per-line bloat guard: a model that "merged" two source lines into
+        // one output would produce a translation way longer than its source.
+        // We flag it so the dispatcher can route to a fallback provider for
+        // this batch instead of corrupting the timecode (Hira's concern:
+        // translation overflowing past its allotted time slot).
+        const srcLen = lines[i]?.length || 0
+        if (srcLen > 10 && t.length > srcLen * 5) {
+          throw new Error(`Line ${i + 1} translation bloated ${srcLen}→${t.length} chars (probable merge — provider misbehaving)`)
+        }
+      }
+      return out
+    }, { attempts: 2, label })  // Reduced from 3→2 so dispatcher can fall back faster (Cenk #5)
+  }
+
+  // chunkArray is exported and used in translateBlocks; reuse it for splits.
+  function makeChunks(blocks) { return chunkArray(blocks, batchSize) }
+
+  // Original entrypoint — full translation, returns blocks + telemetry.
+  async function translateBlocks(blocks, onProgress) {
+    if (!blocks || blocks.length === 0) {
+      return { blocks: [], failedIndices: [], stats: { batches: 0, successes: 0, failures: 0 } }
+    }
+    const chunks = makeChunks(blocks)
+    const results = new Array(chunks.length)
+    const failedIndices = []
+    let nextIdx = 0
+    let completed = 0
+    let successes = 0
+    let failures = 0
+
+    async function worker() {
+      while (true) {
+        const i = nextIdx++
+        if (i >= chunks.length) return
+        const lines = chunks[i].map(b => b.text)
+        const label = `${providerName} batch ${i + 1}/${chunks.length} (${lines.length} lines)`
+        try {
+          const translated = await translateOneBatch(lines, label)
+          results[i] = chunks[i].map((b, j) => ({ ...b, text: translated[j] || b.text, _ok: true }))
+          successes += 1
+        } catch (err) {
+          // CRITICAL: do NOT silently substitute source. Mark this batch as
+          // failed so the dispatcher can give it to the next provider
+          // (Cenk's finding #2).
+          results[i] = chunks[i].map(b => ({ ...b, _ok: false, _err: err.message }))
+          failedIndices.push(i)
+          failures += 1
+          console.warn(`[TX] ${label} failed: ${err.message}`)
+        }
+        completed += 1
+        if (onProgress) onProgress(completed, chunks.length)
+      }
+    }
+
+    const workerCount = Math.min(maxParallel, chunks.length)
+    await Promise.all(Array.from({ length: workerCount }, () => worker()))
+    return {
+      blocks: results.flat(),
+      failedIndices,
+      chunks,
+      stats: { batches: chunks.length, successes, failures, provider: providerName },
+    }
+  }
+
+  // Retry ONLY the specified chunk indices. Used by the dispatcher to give
+  // a fallback provider the batches the primary couldn't translate.
+  async function translateChunks(chunks, indices, onProgress) {
+    const results = []
+    let nextIdx = 0
+    let completed = 0
+    let successes = 0
+    let failures = 0
+    async function worker() {
+      while (true) {
+        const k = nextIdx++
+        if (k >= indices.length) return
+        const i = indices[k]
+        const chunk = chunks[i]
+        const lines = chunk.map(b => b.text)
+        const label = `${providerName} retry batch ${i + 1} (${lines.length} lines)`
+        try {
+          const translated = await translateOneBatch(lines, label)
+          results.push({ chunkIndex: i, blocks: chunk.map((b, j) => ({ ...b, text: translated[j] || b.text, _ok: true })) })
+          successes += 1
+        } catch (err) {
+          results.push({ chunkIndex: i, blocks: chunk.map(b => ({ ...b, _ok: false, _err: err.message })), failed: true })
+          failures += 1
+        }
+        completed += 1
+        if (onProgress) onProgress(completed, indices.length)
+      }
+    }
+    const workerCount = Math.min(maxParallel, indices.length)
+    await Promise.all(Array.from({ length: workerCount }, () => worker()))
+    return { results, stats: { batches: indices.length, successes, failures, provider: providerName } }
+  }
+
+  return { translateBlocks, translateOneBatch, translateChunks, makeChunks }
+}
+
+module.exports = {
+  LINE_SEP,
+  SYSTEM_INSTRUCTION,
+  USER_PROMPT,
+  chunkArray,
+  buildBatchInput,
+  parseBatchOutput,
+  stripIndex,
+  withRetry,
+  languageName,
+  isRTL,
+  LANG_NAMES,
+  RTL_LANGS,
+  buildBatchedTranslator,
+}

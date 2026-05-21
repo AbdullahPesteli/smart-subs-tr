@@ -1,0 +1,30 @@
+{
+  "name": "smart-subs-tr",
+  "version": "1.0.0",
+  "description": "AI-translated Turkish subtitles for Stremio. Mobile-first, single-request, fully translated response.",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "nodemon src/server.js",
+    "test:srt": "node src/test/test-srt-parser.js",
+    "test:cache": "node src/test/test-cache.js",
+    "test:config": "node src/test/test-config.js",
+    "test:gemini": "node src/test/test-gemini.js",
+    "test:opensub": "node src/test/test-opensubtitles.js",
+    "test:e2e": "node src/test/test-e2e.js"
+  },
+  "dependencies": {
+    "@google/generative-ai": "^0.21.0",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.1",
+    "iconv-lite": "^0.7.2",
+    "node-fetch": "^2.7.0",
+    "stremio-addon-sdk": "^1.6.10"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.7"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

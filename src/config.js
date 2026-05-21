@@ -1,0 +1,122 @@
+'use strict'
+
+// User config is base64url-encoded JSON in the manifest URL path:
+//   https://addon.com/{config}/manifest.json
+// This keeps the server stateless — each user's API keys travel with their
+// install URL, never persisted on our side.
+
+const DEFAULTS = Object.freeze({
+  // Translation (Gemini is the only one wired up — see TRANSLATION_PROVIDERS
+  // in public/configure.html for the planned roadmap).
+  geminiKeys: [],
+  geminiModel: 'gemini-3.1-flash-lite',
+
+  // Subtitle source: OpenSubtitles
+  // - V3: use Stremio's official proxy (no key required)
+  // - apikey: use the user's own consumer key
+  opensubtitlesV3: true,
+  opensubtitlesKey: '',
+  opensubtitlesUserAgent: '',
+  opensubtitlesAuth: null,
+
+  // Languages
+  targetLang: 'tr',
+  sourceLang: 'en',
+
+  // Performance
+  batchSize: 50,
+  maxParallelBatches: 5,
+
+  // Output behavior
+  hideSDH: true,
+  forceSrtOutput: true,
+
+  // Full provider state from the configure UI (Phase 2 wiring will read
+  // from here). For V1 we only consume the flat keys above.
+  _providers: null,
+})
+
+const SCHEMA_VERSION = 1
+
+function applyDefaults(partial) {
+  return { ...DEFAULTS, ...(partial || {}), _v: SCHEMA_VERSION }
+}
+
+function base64UrlEncode(buf) {
+  return Buffer.from(buf).toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
+}
+
+function base64UrlDecode(s) {
+  const pad = s.length % 4 === 0 ? '' : '='.repeat(4 - (s.length % 4))
+  const b64 = s.replace(/-/g, '+').replace(/_/g, '/') + pad
+  return Buffer.from(b64, 'base64').toString('utf8')
+}
+
+function encodeConfig(cfg) {
+  const full = applyDefaults(cfg)
+  return base64UrlEncode(JSON.stringify(full))
+}
+
+function decodeConfig(encoded) {
+  if (!encoded || typeof encoded !== 'string') return applyDefaults({})
+  try {
+    const json = base64UrlDecode(encoded)
+    const parsed = JSON.parse(json)
+    return applyDefaults(parsed)
+  } catch (err) {
+    const wrapped = new Error('Invalid config: ' + err.message)
+    wrapped.code = 'CONFIG_INVALID'
+    throw wrapped
+  }
+}
+
+function validateForRuntime(cfg) {
+  const errors = []
+
+  // New-style: read _providers.translation; valid if ANY translation
+  // provider is enabled and has the credentials it needs.
+  const tx = cfg._providers?.translation || {}
+  const hasAnyEnabledTx = Object.entries(tx).some(([id, slot]) => {
+    if (!slot?.enabled) return false
+    if (id === 'gtranslate') return true // no key required
+    if (id === 'gemini') return (slot.apiKeys || []).some(Boolean)
+    if (id === 'cloudflare') return !!slot.apiKey && !!slot.accountId
+    return !!slot.apiKey
+  })
+
+  // Legacy: flat geminiKeys still counts as a valid configuration.
+  const legacyGeminiKeys = Array.isArray(cfg.geminiKeys) ? cfg.geminiKeys.filter(Boolean) : []
+  if (!hasAnyEnabledTx && legacyGeminiKeys.length === 0) {
+    errors.push('Hiç translation provider configured edilmemiş')
+  }
+
+  if (!cfg.targetLang) errors.push('No target language configured')
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    normalizedKeys: legacyGeminiKeys,
+  }
+}
+
+// Mask a key for logging — keep first 6 + last 4
+function maskKey(k) {
+  if (!k || typeof k !== 'string') return '(empty)'
+  if (k.length <= 10) return k.slice(0, 2) + '***'
+  return `${k.slice(0, 6)}…${k.slice(-4)}`
+}
+
+module.exports = {
+  DEFAULTS,
+  SCHEMA_VERSION,
+  applyDefaults,
+  encodeConfig,
+  decodeConfig,
+  validateForRuntime,
+  maskKey,
+  base64UrlEncode,
+  base64UrlDecode,
+}

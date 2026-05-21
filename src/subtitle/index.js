@@ -1,0 +1,80 @@
+'use strict'
+
+// Subtitle provider registry + sequential dispatcher. Unlike translation
+// (which has true fallback), subtitle providers usually return the same
+// content from different mirrors — we try them in order and stop on the
+// first one that returns a non-null result.
+
+const PROVIDERS = {
+  opensubtitles: require('./opensubtitles'),
+  subdl: require('./subdl'),
+  wyzie: require('./wyzie'),
+  jimaku: require('./jimaku'),
+  subsource: require('./subsource'),
+  scs: require('./scs'),
+}
+
+const PRIORITY_ORDER = ['opensubtitles', 'subdl', 'subsource', 'wyzie', 'scs', 'jimaku']
+
+function buildDispatcher(cfg) {
+  const subCfg = cfg._providers?.subtitle || {}
+
+  const enabled = PRIORITY_ORDER
+    .filter(id => subCfg[id]?.enabled && PROVIDERS[id])
+    .map(id => ({ id, module: PROVIDERS[id], state: subCfg[id] }))
+
+  // Back-compat: if no _providers, fall back to flat opensubtitles config
+  if (enabled.length === 0) {
+    enabled.push({
+      id: 'opensubtitles',
+      module: PROVIDERS.opensubtitles,
+      state: {
+        enabled: true,
+        impl: cfg.opensubtitlesV3 === false ? 'apikey' : (cfg.opensubtitlesKey ? 'apikey' : 'v3'),
+        apiKey: cfg.opensubtitlesKey || '',
+        userAgent: cfg.opensubtitlesUserAgent || '',
+      },
+    })
+  }
+
+  async function fetchAny(opts) {
+    const { type, imdbId, season, episode, hideSDH, sourceLang } = opts
+    let lastErr
+    for (const slot of enabled) {
+      try {
+        console.log(`[SUB] Trying ${slot.id} for ${type} ${imdbId} (sourceLang=${sourceLang || 'en'})`)
+        const result = await slot.module.fetchSubtitle({
+          state: slot.state,
+          type, imdbId, season, episode, hideSDH,
+          // Pass sourceLang so providers can request the right language
+          // (Hira's finding #2 — Japanese setting was a lie before).
+          sourceLang: sourceLang || 'en',
+        })
+        if (result?.srtText) {
+          console.log(`[SUB] ${slot.id} returned ${result.srtText.length} chars (lang=${result.language || '?'})`)
+          return result
+        }
+        console.log(`[SUB] ${slot.id} returned null; trying next`)
+      } catch (err) {
+        lastErr = err
+        console.warn(`[SUB] ${slot.id} threw: ${err.message}; trying next`)
+      }
+    }
+    if (lastErr) console.error(`[SUB] All sources exhausted, last error: ${lastErr.message}`)
+    return null
+  }
+
+  return {
+    enabled: enabled.map(s => ({ id: s.id, name: s.module.name })),
+    fetchSubtitle: fetchAny,
+  }
+}
+
+async function testProvider(id, payload) {
+  const mod = PROVIDERS[id]
+  if (!mod) return { ok: false, message: `Bilinmeyen provider: ${id}` }
+  try { return await mod.testKey(payload || {}) }
+  catch (err) { return { ok: false, message: `Hata: ${err.message}` } }
+}
+
+module.exports = { PROVIDERS, PRIORITY_ORDER, buildDispatcher, testProvider }

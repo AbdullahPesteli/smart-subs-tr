@@ -1,0 +1,177 @@
+'use strict'
+
+// OpenSubtitles V1 (with API key) — the existing implementation, just moved
+// into the new providers tree. Also supports V3 fallback (Stremio's official
+// OpenSubtitlesV3 proxy, no auth required).
+
+const fetch = require('node-fetch')
+const { safeFetch } = require('../safe-fetch')
+const { maskKey } = require('../config')
+
+const API_BASE = 'https://api.opensubtitles.com/api/v1'
+const V3_BASE = 'https://opensubtitles-v3.strem.io'
+
+function stripTtPrefix(id) { return String(id).replace(/^tt/i, '') }
+
+async function fetchWithRetry(url, options, { attempts = 3, baseDelayMs = 500 } = {}) {
+  let lastErr
+  for (let i = 0; i < attempts; i++) {
+    try {
+      // safeFetch enforces HTTPS, host allowlist, private-IP block, timeout, size cap.
+      const res = await safeFetch(url, options, { provider: 'opensubtitles' })
+      if (res.status === 429) {
+        const ra = parseInt(res.headers.get('retry-after') || '5', 10)
+        await new Promise(r => setTimeout(r, Math.max(ra * 1000, baseDelayMs * Math.pow(2, i))))
+        continue
+      }
+      return res
+    } catch (err) {
+      lastErr = err
+      if (i === attempts - 1) break
+      await new Promise(r => setTimeout(r, baseDelayMs * Math.pow(2, i)))
+    }
+  }
+  throw lastErr || new Error('All retry attempts exhausted')
+}
+
+// Re-use the shared decoder (handles UTF-8/UTF-16 BOM, fallback heuristics
+// for Windows-1254 Turkish / Windows-1256 Arabic) — Aslı's findings #1 + #2.
+const { decodeSubtitleBuffer } = require('./decode')
+function decodeBufferToUtf8(buf) { return decodeSubtitleBuffer(buf) }
+
+// V1 (API key) path
+async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode, hideSDH, sourceLang }) {
+  const numericId = stripTtPrefix(imdbId)
+  const lang = (sourceLang || 'en').toLowerCase()
+  const params = new URLSearchParams({
+    imdb_id: numericId,
+    languages: lang,
+    order_by: 'download_count',
+    order_direction: 'desc',
+  })
+  if (type === 'series') {
+    if (season != null) params.set('season_number', String(season))
+    if (episode != null) params.set('episode_number', String(episode))
+  }
+  const ua = userAgent || 'SmartSubsTR v1.0.0'
+  const headers = { 'Api-Key': apiKey, 'User-Agent': ua, 'Accept': 'application/json' }
+  const searchRes = await fetchWithRetry(`${API_BASE}/subtitles?${params}`, { headers })
+  if (!searchRes.ok) {
+    const body = await searchRes.text()
+    throw new Error(`OS search failed (${searchRes.status}): ${body.slice(0, 200)}`)
+  }
+  const json = await searchRes.json()
+  let data = json.data || []
+  if (hideSDH !== false) {
+    data = data.filter(r => !(r.attributes && (r.attributes.hearing_impaired || r.attributes.foreign_parts_only)))
+  }
+  const withSrt = data.find(r => r.attributes?.files?.[0]?.file_name?.toLowerCase().endsWith('.srt'))
+  const best = withSrt || data[0]
+  if (!best) return null
+  const fileId = best.attributes?.files?.[0]?.file_id
+  if (!fileId) return null
+  const dlRes = await fetchWithRetry(`${API_BASE}/download`, {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ file_id: fileId }),
+  })
+  if (!dlRes.ok) {
+    const text = await dlRes.text()
+    throw new Error(`OS download request failed (${dlRes.status}): ${text.slice(0, 200)}`)
+  }
+  const dl = await dlRes.json()
+  if (!dl.link) throw new Error('OS: no download link in response')
+  // OS serves the actual SRT file from files.opensubtitles.com or other
+  // CDN subdomains we can't enumerate up-front. Allow any public host but
+  // still block private IPs.
+  const fileRes = await safeFetch(dl.link, {}, { provider: 'opensubtitles', allowAnyPublicHost: true })
+  if (!fileRes.ok) throw new Error(`OS file fetch failed (${fileRes.status})`)
+  const buf = await fileRes.buffer()
+  return {
+    srtText: decodeBufferToUtf8(buf),
+    language: lang,
+    source: 'opensubtitles',
+    meta: { file_id: fileId, release: best.attributes?.release, downloads: best.attributes?.download_count },
+  }
+}
+
+// 2-letter → 3-letter ISO code map for V3 (which uses ISO 639-2 codes)
+const ISO_3_MAP = {
+  en: 'eng', tr: 'tur', ja: 'jpn', ko: 'kor', es: 'spa', fr: 'fre', de: 'ger',
+  it: 'ita', pt: 'por', ru: 'rus', zh: 'chi', ar: 'ara', nl: 'dut', pl: 'pol',
+  sv: 'swe', he: 'heb', fa: 'per', hi: 'hin', vi: 'vie', th: 'tha',
+}
+
+// V3 path (no auth — uses Stremio's official OpenSubtitlesV3 proxy)
+async function fetchViaV3({ type, imdbId, season, episode, sourceLang }) {
+  const id = type === 'series' && season != null && episode != null
+    ? `${imdbId}:${season}:${episode}`
+    : imdbId
+  const url = `${V3_BASE}/subtitles/${type}/${id}.json`
+  const res = await fetchWithRetry(url, { headers: { 'Accept': 'application/json' } })
+  if (!res.ok) {
+    throw new Error(`OS V3 search failed (${res.status})`)
+  }
+  const json = await res.json()
+  const langCode = (sourceLang || 'en').toLowerCase()
+  const lang3 = ISO_3_MAP[langCode] || langCode
+  const subs = (json.subtitles || []).filter(s => s.lang === lang3 || s.lang === langCode)
+  if (subs.length === 0) return null
+  const best = subs[0]
+  // V3 returns upstream subtitle URLs that may point to various CDNs.
+  const fileRes = await safeFetch(best.url, {}, { provider: 'opensubtitles', allowAnyPublicHost: true })
+  if (!fileRes.ok) throw new Error(`OS V3 file fetch failed (${fileRes.status})`)
+  const buf = await fileRes.buffer()
+  return {
+    srtText: decodeBufferToUtf8(buf),
+    language: langCode,
+    source: 'opensubtitles-v3',
+    meta: { url: best.url, id: best.id },
+  }
+}
+
+async function fetchSubtitle(opts) {
+  const { state, type, imdbId, season, episode, hideSDH, sourceLang } = opts
+  if (!state) return null
+  const impl = state.impl || (state.apiKey ? 'apikey' : 'v3')
+  try {
+    if (impl === 'apikey' && state.apiKey) {
+      return await fetchViaApiKey({
+        apiKey: state.apiKey, userAgent: state.userAgent,
+        type, imdbId, season, episode, hideSDH, sourceLang,
+      })
+    }
+    return await fetchViaV3({ type, imdbId, season, episode, sourceLang })
+  } catch (err) {
+    console.error(`[OS] fetch failed: ${err.message}`)
+    return null
+  }
+}
+
+async function testKey({ apiKey, userAgent }) {
+  if (!apiKey) {
+    // V3 mode — try a known IMDB id (Inception)
+    try {
+      const out = await fetchViaV3({ type: 'movie', imdbId: 'tt1375666' })
+      return out ? { ok: true, message: 'V3 proxy çalışıyor. Anahtarsız mod kullanılabilir.' } : { ok: false, message: 'V3 proxy boş yanıt döndü' }
+    } catch (err) {
+      return { ok: false, message: `V3 testi başarısız: ${err.message}` }
+    }
+  }
+  const res = await fetch(`${API_BASE}/infos/user`, {
+    headers: { 'Api-Key': apiKey, 'User-Agent': userAgent || 'SmartSubsTR v1.0.0', 'Accept': 'application/json' },
+  })
+  if (!res.ok) {
+    const body = await res.text()
+    return { ok: false, message: `HTTP ${res.status}: ${body.slice(0, 120)}` }
+  }
+  const json = await res.json()
+  const u = json?.data || {}
+  return {
+    ok: true,
+    message: `OK. user_id: ${u.user_id ?? '?'}, kalan günlük indirme: ${u.remaining_downloads ?? '?'}`,
+    meta: u,
+  }
+}
+
+module.exports = { fetchSubtitle, testKey, id: 'opensubtitles', name: 'OpenSubtitles' }

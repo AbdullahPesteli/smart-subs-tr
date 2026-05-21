@@ -1,0 +1,282 @@
+'use strict'
+
+const crypto = require('crypto')
+const { parseSrt, rebuildSrt } = require('./srt-parser')
+const translationDispatcher = require('./translation')
+const subtitleDispatcher = require('./subtitle')
+const cache = require('./cache')
+const { validateForRuntime } = require('./config')
+
+function parseStremioId(rawId) {
+  if (!rawId || typeof rawId !== 'string') return null
+  if (rawId.startsWith('kitsu:')) {
+    const parts = rawId.split(':')
+    return {
+      kind: 'kitsu',
+      kitsuId: parts[2],
+      episode: parts[3] != null ? Number(parts[3]) : null,
+      raw: rawId,
+    }
+  }
+  const parts = rawId.split(':')
+  const imdbId = parts[0]
+  if (!/^tt\d+$/i.test(imdbId)) return null
+  if (parts.length === 1) return { kind: 'movie', imdbId, raw: rawId }
+  return {
+    kind: 'series',
+    imdbId,
+    season: Number(parts[1]),
+    episode: Number(parts[2]),
+    raw: rawId,
+  }
+}
+
+function ts() { return new Date().toISOString().replace('T', ' ').slice(0, 19) }
+function log(tag, msg) { console.log(`[${ts()}] [${tag}] ${msg}`) }
+
+// Kitsu → IMDB mapping via the kitsu.io API.
+// Anime addons (Torrentio, etc.) emit ids like "kitsu:anime:12345:3".
+// Two-tier cache (Selin #2 fix): successful mappings stay forever; null
+// (failed) mappings TTL out in 5 minutes so a transient kitsu.io outage
+// doesn't poison the cache permanently.
+const KITSU_CACHE = new Map() // kitsuId → { imdbId, type, negativeUntil? }
+const KITSU_NEGATIVE_TTL_MS = 5 * 60 * 1000
+
+async function mapKitsuToImdb(parsed) {
+  const cacheKey = `${parsed.kitsuId}::${parsed.episode ?? ''}`
+  const cached = KITSU_CACHE.get(cacheKey)
+  if (cached) {
+    if (cached.imdbId) {
+      return { kind: 'series', imdbId: cached.imdbId, season: 1, episode: parsed.episode || 1, raw: parsed.raw }
+    }
+    // Negative cache — but only honored within the TTL window
+    if (cached.negativeUntil && Date.now() < cached.negativeUntil) return null
+    KITSU_CACHE.delete(cacheKey)  // stale negative; re-fetch
+  }
+  try {
+    const { safeFetch } = require('./safe-fetch')
+    const res = await safeFetch(`https://kitsu.io/api/edge/anime/${parsed.kitsuId}/mappings`, {
+      headers: { 'Accept': 'application/vnd.api+json' },
+    }, { provider: 'kitsu', timeoutMs: 8000 })
+    if (!res.ok) {
+      KITSU_CACHE.set(cacheKey, { negativeUntil: Date.now() + KITSU_NEGATIVE_TTL_MS })
+      return null
+    }
+    const json = await res.json()
+    const imdb = (json.data || []).find(m => m.attributes?.externalSite === 'imdb' || /imdb/i.test(m.attributes?.externalSite || ''))
+    if (!imdb) {
+      KITSU_CACHE.set(cacheKey, { negativeUntil: Date.now() + KITSU_NEGATIVE_TTL_MS })
+      return null
+    }
+    const imdbRaw = imdb.attributes.externalId
+    const imdbId = imdbRaw.startsWith('tt') ? imdbRaw : `tt${imdbRaw}`
+    KITSU_CACHE.set(cacheKey, { imdbId, type: 'series' })
+    return {
+      kind: 'series',
+      imdbId,
+      season: 1,
+      episode: parsed.episode || 1,
+      raw: parsed.raw,
+    }
+  } catch (err) {
+    log('KITSU_MAP_ERR', `${parsed.kitsuId}: ${err.message}`)
+    KITSU_CACHE.set(cacheKey, { negativeUntil: Date.now() + KITSU_NEGATIVE_TTL_MS })
+    return null
+  }
+}
+
+function buildAddonForConfig(userConfig) {
+  const v = validateForRuntime(userConfig)
+  const targetLang = userConfig.targetLang || 'tr'
+  const sourceLang = userConfig.sourceLang || 'en'
+
+  // Per-config in-flight de-dupe. Lives in the closure so two users with
+  // DIFFERENT credentials hitting the same imdb id don't accidentally share
+  // a translation (Selin's finding #3 — cross-user leak fix).
+  const inflight = new Map()
+
+  // Cache fingerprint: when the user changes provider/model, old translations
+  // become stale (Murat's finding #1). Embed the primary provider+model in
+  // the cache key so model upgrades invalidate automatically.
+  const cacheTag = (() => {
+    const tx = userConfig._providers?.translation || {}
+    for (const id of ['gemini', 'openai', 'anthropic', 'deepl', 'xai', 'deepseek', 'mistral', 'openrouter', 'cloudflare', 'gtranslate']) {
+      if (tx[id]?.enabled) return `${id}_${(tx[id].model || '').replace(/[^a-zA-Z0-9]/g, '')}`
+    }
+    return 'gemini_' + (userConfig.geminiModel || 'default').replace(/[^a-zA-Z0-9]/g, '')
+  })()
+
+  // Build dispatchers lazily but ONCE. Single-source-of-truth for `ready`
+  // (Selin's finding #1 — kill double-build).
+  let tx = null
+  function getTranslation() {
+    if (!tx) tx = translationDispatcher.buildDispatcher(userConfig)
+    return tx
+  }
+  let sub = null
+  function getSubtitle() {
+    if (!sub) sub = subtitleDispatcher.buildDispatcher(userConfig)
+    return sub
+  }
+
+  const ready = v.ok && getTranslation().ready
+  const errors = []
+  if (!v.ok) errors.push(...v.errors)
+  if (!getTranslation().ready) errors.push('Hiçbir translation provider enable/configured değil')
+
+  async function handler({ type, id, extra, baseUrl }) {
+    log('REQ', `${type} ${id} (target=${targetLang})`)
+
+    if (!ready) {
+      log('SKIP', `config invalid: ${errors.join(', ')}`)
+      return { subtitles: [] }
+    }
+
+    let parsed = parseStremioId(id)
+    if (!parsed) {
+      log('SKIP', `unrecognized id format: ${id}`)
+      return { subtitles: [] }
+    }
+
+    // Kitsu support: map kitsu anime id → IMDB via the kitsu.io public API
+    // (Hira's finding #1 — anime workflow). If mapping fails we still try
+    // the original id; some subtitle providers might index by kitsu id.
+    if (parsed.kind === 'kitsu') {
+      const mapped = await mapKitsuToImdb(parsed)
+      if (!mapped) {
+        log('SKIP', `kitsu mapping failed for ${id}`)
+        return { subtitles: [] }
+      }
+      parsed = mapped
+      log('KITSU_MAPPED', `${id} → ${parsed.imdbId} S${parsed.season || '-'}E${parsed.episode || '-'}`)
+    }
+
+    // Selin #1 fix: build a canonical cache id from the resolved parsed
+    // shape, NOT the raw Stremio id. This way, a user requesting
+    // "kitsu:anime:12345:3" and the same content via "tt5363088:1:3" share
+    // the same cache entry. Cache/inflight keys both use this canonical id.
+    const canonicalId = parsed.kind === 'series'
+      ? `${parsed.imdbId}:${parsed.season ?? 1}:${parsed.episode ?? 1}`
+      : parsed.imdbId
+
+    // 1. Cache check (now keyed by canonical id + provider+model)
+    if (await cache.existsInCache(canonicalId, targetLang, cacheTag)) {
+      log('CACHE_HIT', canonicalId)
+      return {
+        subtitles: [{
+          id: `smartsubs-${targetLang}-${canonicalId}`,
+          url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag),
+          lang: targetLang,
+        }],
+        cacheMaxAge: 86400,
+      }
+    }
+
+    // 2. De-dupe concurrent requests within THIS user's config closure.
+    const inflightKey = `${canonicalId}::${targetLang}::${cacheTag}`
+    if (inflight.has(inflightKey)) {
+      log('DEDUP', `joining in-flight translation for ${inflightKey}`)
+      try {
+        const url = await inflight.get(inflightKey)
+        return {
+          subtitles: [{
+            id: `smartsubs-${targetLang}-${canonicalId}`,
+            url,
+            lang: targetLang,
+          }],
+          cacheMaxAge: 86400,
+        }
+      } catch (_) {
+        return { subtitles: [] }
+      }
+    }
+
+    const promise = (async () => {
+      // 3. Fetch source subtitle from configured providers (in order, first
+      //    one that returns content wins). Pass sourceLang so providers can
+      //    request the right language (Hira's finding #2).
+      log('FETCH', `${parsed.kind} ${parsed.imdbId} S${parsed.season || '-'}E${parsed.episode || '-'} sourceLang=${sourceLang}`)
+      const enSrt = await getSubtitle().fetchSubtitle({
+        type: parsed.kind,
+        imdbId: parsed.imdbId,
+        season: parsed.season,
+        episode: parsed.episode,
+        hideSDH: userConfig.hideSDH !== false,
+        sourceLang,
+      })
+      if (!enSrt) throw new Error('no_source')
+
+      // 4. Parse → translate → rebuild
+      const blocks = parseSrt(enSrt.srtText)
+      log('PARSED', `${blocks.length} blocks from ${enSrt.source}`)
+      if (blocks.length === 0) throw new Error('empty_source')
+
+      const t0 = Date.now()
+      const translatedRaw = await getTranslation().translateBlocks(blocks, (done, total) => {
+        if (done === total || done % 5 === 0) log('TRANSLATING', `${done}/${total} batches`)
+      })
+
+      // Dual-language mode (research-driven, SubMaker "Learn Mode" pattern):
+      // append the original line below the translation in <font size="70%">.
+      const translated = userConfig.dualLanguageMode
+        ? translatedRaw.map((b, i) => {
+            const original = blocks[i]?.text
+            if (!original || original === b.text) return b
+            return { ...b, text: `${b.text}\n<font size="70%" color="#888888">${original}</font>` }
+          })
+        : translatedRaw
+      const dt = ((Date.now() - t0) / 1000).toFixed(1)
+      log('TRANSLATED', `${translated.length} blocks in ${dt}s`)
+
+      const outSrt = rebuildSrt(translated)
+      await cache.writeToCache(canonicalId, targetLang, outSrt, cacheTag)
+      log('CACHE_WRITE', cache.getCachePath(canonicalId, targetLang, cacheTag))
+
+      // Cenk-rerun #2: surface partial-failure metadata for diagnostics
+      if (translated._partialFailure) {
+        log('PARTIAL_FAILURE', `${translated._partialFailure.failedLines} lines stayed in source — all providers exhausted`)
+      }
+
+      return cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag)
+    })()
+    inflight.set(inflightKey, promise)
+
+    try {
+      const url = await promise
+      log('DONE', `${canonicalId} → ${url}`)
+      return {
+        subtitles: [{
+          id: `smartsubs-${targetLang}-${canonicalId}`,
+          url,
+          lang: targetLang,
+        }],
+        cacheMaxAge: 86400,
+      }
+    } catch (err) {
+      if (err.message === 'no_source') log('NO_SOURCE', id)
+      else if (err.message === 'empty_source') log('EMPTY_SOURCE', id)
+      else log('ERROR', `${id}: ${err.message}`)
+      return { subtitles: [] }
+    } finally {
+      inflight.delete(inflightKey)
+    }
+  }
+
+  return {
+    handler,
+    ready,
+    errors,
+    targetLang,
+    sourceLang,
+    // Expose the dispatcher so server.js can surface telemetry through
+    // /api/translation-stats (Cenk's finding #4 — observability).
+    get _dispatcher() { return getTranslation() },
+  }
+}
+
+module.exports = {
+  buildAddonForConfig,
+  parseStremioId,
+  mapKitsuToImdb,
+  _internal: { KITSU_CACHE },
+}

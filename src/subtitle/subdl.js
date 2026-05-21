@@ -1,0 +1,120 @@
+'use strict'
+
+// SubDL — https://subdl.com/api-doc
+// Search returns matches; each match has a `url` to a .zip containing the
+// .srt file. We download the zip and extract.
+
+const fetch = require('node-fetch')
+const { safeFetch } = require('../safe-fetch')
+
+const BASE = 'https://api.subdl.com/api/v1'
+const CDN_BASE = 'https://dl.subdl.com'
+
+// Minimal in-memory ZIP reader. Sufficient for the small .srt-only archives
+// that SubDL ships. Not a full implementation — supports stored + deflated
+// entries only.
+async function unzipFirstSrt(buf) {
+  const zlib = require('zlib')
+  // Find End of Central Directory record (EOCD)
+  let eocdOffset = -1
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocdOffset = i; break }
+  }
+  if (eocdOffset < 0) throw new Error('ZIP: EOCD not found')
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16)
+  let p = cdOffset
+  while (p < buf.length && buf.readUInt32LE(p) === 0x02014b50) {
+    const compMethod = buf.readUInt16LE(p + 10)
+    const compSize = buf.readUInt32LE(p + 20)
+    const nameLen = buf.readUInt16LE(p + 28)
+    const extraLen = buf.readUInt16LE(p + 30)
+    const commentLen = buf.readUInt16LE(p + 32)
+    const localOffset = buf.readUInt32LE(p + 42)
+    const name = buf.slice(p + 46, p + 46 + nameLen).toString('utf8')
+    if (name.toLowerCase().endsWith('.srt')) {
+      // Read local file header
+      const lfh = localOffset
+      const lfhNameLen = buf.readUInt16LE(lfh + 26)
+      const lfhExtraLen = buf.readUInt16LE(lfh + 28)
+      const dataStart = lfh + 30 + lfhNameLen + lfhExtraLen
+      const compressedData = buf.slice(dataStart, dataStart + compSize)
+      if (compMethod === 0) return compressedData
+      if (compMethod === 8) return zlib.inflateRawSync(compressedData)
+      throw new Error(`ZIP: unsupported compression method ${compMethod}`)
+    }
+    p += 46 + nameLen + extraLen + commentLen
+  }
+  throw new Error('ZIP: no .srt entry found')
+}
+
+const { decodeSubtitleBuffer: decodeBufferToUtf8 } = require('./decode')
+
+async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang }) {
+  const apiKey = state?.apiKey
+  if (!apiKey) return null
+
+  // SubDL uses 2-letter uppercase language codes
+  const langCode = (sourceLang || 'en').toUpperCase()
+  const params = new URLSearchParams({
+    api_key: apiKey,
+    imdb_id: imdbId,
+    languages: langCode,
+    subs_per_page: '5',
+  })
+  if (type === 'series') {
+    if (season != null) params.set('season_number', String(season))
+    if (episode != null) params.set('episode_number', String(episode))
+    params.set('type', 'tv')
+  } else {
+    params.set('type', 'movie')
+  }
+  const searchRes = await safeFetch(`${BASE}/subtitles?${params}`, {}, { provider: 'subdl' })
+  if (!searchRes.ok) {
+    const text = await searchRes.text()
+    throw new Error(`SubDL search failed (${searchRes.status}): ${text.slice(0, 200)}`)
+  }
+  const json = await searchRes.json()
+  if (json?.status === false) throw new Error(`SubDL: ${json?.error || json?.message || 'rejected'}`)
+  const subs = json?.subtitles || []
+  if (subs.length === 0) return null
+  // Pick first English sub
+  const pick = subs.find(s => /\.srt$/i.test(s?.url || '')) || subs[0]
+  if (!pick?.url) return null
+  const downloadUrl = pick.url.startsWith('http') ? pick.url : `${CDN_BASE}${pick.url}`
+  // SubDL serves ZIP files from various CDNs (uploader-region dependent).
+  // Allow any public host; SSRF still mitigated by private-IP block + HTTPS.
+  const fileRes = await safeFetch(downloadUrl, {}, { provider: 'subdl', allowAnyPublicHost: true })
+  if (!fileRes.ok) throw new Error(`SubDL download failed (${fileRes.status})`)
+  const buf = await fileRes.buffer()
+  // SubDL serves .zip files; extract the .srt entry
+  let srtBuf
+  try { srtBuf = await unzipFirstSrt(buf) }
+  catch (err) {
+    // If it's not a zip, treat the buffer as the raw SRT
+    if (/EOCD/i.test(err.message)) srtBuf = buf
+    else throw err
+  }
+  return {
+    srtText: decodeBufferToUtf8(srtBuf),
+    language: langCode.toLowerCase(),
+    source: 'subdl',
+    meta: { release: pick.release_name, url: downloadUrl },
+  }
+}
+
+async function testKey({ apiKey }) {
+  if (!apiKey) return { ok: false, message: 'API key gerekli' }
+  const url = `${BASE}/subtitles?api_key=${encodeURIComponent(apiKey)}&imdb_id=tt1375666&languages=EN&subs_per_page=1&type=movie`
+  const res = await fetch(url)
+  if (!res.ok) {
+    const text = await res.text()
+    return { ok: false, message: `HTTP ${res.status}: ${text.slice(0, 120)}` }
+  }
+  const json = await res.json()
+  if (json?.status === false) {
+    return { ok: false, message: json?.error || json?.message || 'API rejected the key' }
+  }
+  return { ok: true, message: `OK. Inception için ${(json?.subtitles || []).length} altyazı bulundu.` }
+}
+
+module.exports = { fetchSubtitle, testKey, id: 'subdl', name: 'SubDL' }

@@ -1,0 +1,75 @@
+'use strict'
+
+const assert = require('assert')
+const { parseStremioId, buildAddonForConfig } = require('../addon')
+
+function test_parse_movie_id() {
+  const r = parseStremioId('tt1375666')
+  assert.deepStrictEqual(r, { kind: 'movie', imdbId: 'tt1375666', raw: 'tt1375666' })
+  console.log('  ✓ parses movie id')
+}
+
+function test_parse_series_id() {
+  const r = parseStremioId('tt0903747:5:14')
+  assert.strictEqual(r.kind, 'series')
+  assert.strictEqual(r.imdbId, 'tt0903747')
+  assert.strictEqual(r.season, 5)
+  assert.strictEqual(r.episode, 14)
+  console.log('  ✓ parses series id')
+}
+
+function test_parse_kitsu_id() {
+  const r = parseStremioId('kitsu:anime:42:8')
+  assert.strictEqual(r.kind, 'kitsu')
+  assert.strictEqual(r.kitsuId, '42')
+  assert.strictEqual(r.episode, 8)
+  console.log('  ✓ parses kitsu id')
+}
+
+function test_parse_rejects_garbage() {
+  assert.strictEqual(parseStremioId(''), null)
+  assert.strictEqual(parseStremioId(null), null)
+  assert.strictEqual(parseStremioId('garbage'), null)
+  assert.strictEqual(parseStremioId('movie/tt123'), null)
+  console.log('  ✓ rejects garbage ids')
+}
+
+function test_build_addon_without_keys_returns_empty() {
+  const addon = buildAddonForConfig({ geminiKeys: [], targetLang: 'tr' })
+  assert.strictEqual(addon.ready, false)
+  assert.ok(addon.errors.length > 0)
+  return addon.handler({ type: 'movie', id: 'tt1234567', extra: {} }).then(res => {
+    assert.deepStrictEqual(res, { subtitles: [] })
+    console.log('  ✓ addon with no keys returns empty subtitles array')
+  })
+}
+
+function test_build_addon_with_unknown_id_returns_empty() {
+  const addon = buildAddonForConfig({ geminiKeys: ['fake-key'], targetLang: 'tr' })
+  return addon.handler({ type: 'movie', id: 'garbage', extra: {} }).then(res => {
+    assert.deepStrictEqual(res, { subtitles: [] })
+    console.log('  ✓ addon with garbage id returns empty subtitles array')
+  })
+}
+
+function test_build_addon_with_kitsu_returns_empty() {
+  const addon = buildAddonForConfig({ geminiKeys: ['fake-key'], targetLang: 'tr' })
+  return addon.handler({ type: 'series', id: 'kitsu:anime:1:1', extra: {} }).then(res => {
+    assert.deepStrictEqual(res, { subtitles: [] })
+    console.log('  ✓ kitsu id returns empty (not yet supported)')
+  })
+}
+
+async function run() {
+  console.log('Running addon tests...')
+  test_parse_movie_id()
+  test_parse_series_id()
+  test_parse_kitsu_id()
+  test_parse_rejects_garbage()
+  await test_build_addon_without_keys_returns_empty()
+  await test_build_addon_with_unknown_id_returns_empty()
+  await test_build_addon_with_kitsu_returns_empty()
+  console.log('All addon tests passed.')
+}
+
+run().catch(err => { console.error(err); process.exit(1) })
