@@ -13,7 +13,7 @@ const crypto = require('crypto')
 
 const { decodeConfig, encodeConfig, validateForRuntime } = require('./config')
 const { buildAddonForConfig } = require('./addon')
-const { buildUnconfiguredManifest, buildConfiguredManifest } = require('./manifest')
+const { VERSION, buildUnconfiguredManifest, buildConfiguredManifest } = require('./manifest')
 const translationProviders = require('./translation')
 const subtitleProvidersNew = require('./subtitle')
 const secretStore = require('./secret-store')
@@ -136,6 +136,26 @@ function serveConfigure(req, res) {
   res.setHeader('Cache-Control', 'no-store')
   res.sendFile(path.join(__dirname, '..', 'public', 'configure.html'))
 }
+
+// Build / version info. Populated once at boot — for Render free tier the
+// container restarts on each deploy, so SERVER_START is a reasonable proxy
+// for "when was this deployed". RENDER_GIT_COMMIT is auto-set by Render;
+// self-hosted users can pass GIT_SHA at docker build time.
+const BUILD_INFO = Object.freeze({
+  version: VERSION,
+  commit: (process.env.RENDER_GIT_COMMIT || process.env.GIT_SHA || 'dev').slice(0, 7),
+  commitFull: process.env.RENDER_GIT_COMMIT || process.env.GIT_SHA || 'dev',
+  bootTime: new Date().toISOString(),
+  repo: 'https://github.com/AbdullahPesteli/smart-subs-tr',
+})
+
+// Lightweight build-info endpoint. Configure UI fetches this on load to
+// display the live commit + boot time in the footer, so users can tell at
+// a glance whether their cached configure HTML matches the running server.
+app.get('/api/version', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.json(BUILD_INFO)
+})
 
 // Encode a posted config and return the install URL.
 // Supports two modes:

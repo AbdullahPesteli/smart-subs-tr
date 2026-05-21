@@ -645,7 +645,7 @@
   <div class="header">
     <div class="logo-wrap"><h1 class="logo">SmartSubs TR</h1></div>
     <div class="subtitle">AI-translated Turkish subtitles for Stremio · Mobile-first</div>
-    <div class="version-pill">v1.0.0</div>
+    <div class="version-pill" id="versionPill">v…</div>
   </div>
 
   <div class="quickstart">
@@ -868,7 +868,7 @@
   </div>
 
   <div class="footer">
-    Made with care · <span style="color: var(--text-2);">v1.0.0 · self-hosted</span>
+    Made with care · <span style="color: var(--text-2);" id="buildFooter">loading…</span>
   </div>
 
 </div>
@@ -2131,6 +2131,40 @@ renderAll()
 // Pull encrypted state if present (async, so initial render uses sync v2).
 // If encrypted data wins, re-render once it lands.
 hydrateFromEncrypted().then(updated => { if (updated) renderAll() })
+
+// Fetch live build info so the user can verify the configure UI matches
+// the running server. Updates the header pill and footer; falls back to
+// "v?.?" placeholders if the endpoint is unreachable (older deploy / dev).
+;(async function loadBuildInfo() {
+  try {
+    const r = await fetch('/api/version', { cache: 'no-store' })
+    if (!r.ok) throw new Error('http ' + r.status)
+    const b = await r.json()
+    const pill = document.getElementById('versionPill')
+    if (pill) pill.textContent = 'v' + (b.version || '?')
+    const footer = document.getElementById('buildFooter')
+    if (footer) {
+      const dateStr = b.bootTime ? new Date(b.bootTime).toLocaleString('tr-TR', {
+        day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'
+      }) : '?'
+      const sha = b.commit && b.commit !== 'dev' ? ` · ${b.commit}` : ''
+      footer.textContent = `v${b.version || '?'}${sha} · deploy ${dateStr}`
+      if (b.repo) {
+        const a = document.createElement('a')
+        a.href = b.repo; a.target = '_blank'; a.rel = 'noopener'
+        a.style.color = 'inherit'; a.style.textDecoration = 'underline'
+        a.textContent = footer.textContent
+        footer.textContent = ''
+        footer.appendChild(a)
+      }
+    }
+  } catch (_) {
+    const pill = document.getElementById('versionPill')
+    if (pill) pill.textContent = 'v?'
+    const footer = document.getElementById('buildFooter')
+    if (footer) footer.textContent = 'offline'
+  }
+})()
 
 // Deniz #5: detect iOS Private Browsing / Safari quota=0 situation. In
 // Private Mode, localStorage.setItem throws QuotaExceededError — our save

@@ -8,9 +8,15 @@
 //   - configured: served at GET /{encodedConfig}/manifest.json. Includes
 //     subtitles resource and a per-user description suffix.
 
+// Bump this with every meaningful change. Stremio uses the version field
+// to detect "addon updated"; bumping forces a manifest refresh on clients.
+// Bumping rules: PATCH for bug fixes, MINOR for new features/UI changes,
+// MAJOR for breaking config-schema changes.
+const VERSION = '1.1.0'
+
 const BASE_MANIFEST = Object.freeze({
   id: 'com.smartsubs.tr',
-  version: '1.0.0',
+  version: VERSION,
   name: 'SmartSubs TR',
   description: 'AI-translated Turkish subtitles. Mobile-first, single-request, fully translated response.',
   logo: null, // filled per-request from BASE_URL
@@ -49,6 +55,7 @@ function buildConfiguredManifest(cfg, baseUrl) {
 }
 
 module.exports = {
+  VERSION,
   BASE_MANIFEST,
   buildUnconfiguredManifest,
   buildConfiguredManifest,
