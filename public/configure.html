@@ -812,10 +812,10 @@
 
       <div class="switch-row" style="margin-top: 18px;">
         <div class="switch-text" id="lbl-token">
-          <div class="label">🔒 Şifreli URL (önerilen)</div>
-          <div class="hint">API key'ler URL'de görünmez; sunucuda şifreli saklanır, URL'de sadece opaque token. KAPATIRSAN: keys URL'de base64'le geçer (logs/history sızıntısına açık).</div>
+          <div class="label">🔒 Token mode (server-side state)</div>
+          <div class="hint">AÇIK: API key'ler URL'de değil sunucuda şifreli. KAPALI (önerilen — free-tier deploy): config URL'e gömülü, sunucu stateless — Render/Fly free tier yeniden başlatınca install URL'in çalışmaya devam eder. Stremio install URL'i cihazda kalır, başkasına gönderilmediği sürece risk yok.</div>
         </div>
-        <button type="button" class="switch on" role="switch" aria-checked="true" aria-labelledby="lbl-token" data-pref="useTokenMode"></button>
+        <button type="button" class="switch" role="switch" aria-checked="false" aria-labelledby="lbl-token" data-pref="useTokenMode"></button>
       </div>
 
       <div class="switch-row">
@@ -1212,9 +1212,12 @@ function defaultState() {
     forceSrtOutput: true,
     batchSize: 50,
     maxParallelBatches: 5,
-    // Faz 2.E — store config as opaque token (recommended). When false
-    // we fall back to legacy base64 URL (stateless but keys in URL).
-    useTokenMode: true,
+    // Default: base64 mode (stateless). Render/Fly free tiers wipe the
+    // filesystem on every cold start, which would orphan server-side
+    // tokens; embedding the config in the URL survives restarts. Token
+    // mode is still available as an opt-in for self-host deploys with
+    // persistent storage.
+    useTokenMode: false,
     // Research-driven additions (SubMaker-inspired)
     dualLanguageMode: false,     // EN | TR side-by-side output
     preserveHonorifics: false,   // Auto-on when sourceLang=ja
