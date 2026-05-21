@@ -1243,42 +1243,88 @@ function defaultState() {
   return state
 }
 
+// Try to decode an existing config from the URL path (`/<cfg>/configure`).
+// This makes the "Configure" button on installed Stremio addons hydrate the
+// form across browsers — without it, opening configure in a fresh browser
+// would show a blank form even though the addon URL contains the full
+// config. We only handle base64 mode here (`t-` token mode requires server
+// roundtrip + master key, which we skip for opt-in token deploys).
+function decodeConfigFromUrl() {
+  try {
+    const m = window.location.pathname.match(/^\/([^/]+)\/configure\/?$/)
+    if (!m) return null
+    const cfg = m[1]
+    if (cfg.startsWith('t-')) return null  // token mode — skip (needs server roundtrip)
+    // base64url → base64 → atob → JSON. Match server-side base64UrlDecode:
+    // replace url-safe chars and re-pad to a multiple of 4 (atob requires =).
+    const b64raw = cfg.replace(/-/g, '+').replace(/_/g, '/')
+    const pad = b64raw.length % 4 === 0 ? '' : '='.repeat(4 - (b64raw.length % 4))
+    const json = atob(b64raw + pad)
+    const obj = JSON.parse(json)
+    return obj && typeof obj === 'object' ? obj : null
+  } catch (_) { return null }
+}
+
 // Async migration loader runs after defaults — see below.
 function loadStateSync() {
-  // Tries plain LS_KEY first (legacy v2). v3 encrypted is loaded async after
-  // boot; until then we render with whatever sync data is available.
+  // Hydration priority (each falls back to the next):
+  //   1. LocalStorage v2 (last-form-in-this-browser)
+  //   2. URL-embedded config (`/<base64-cfg>/configure` — survives browser swap)
+  //   3. defaults (truly fresh install)
   try {
     const raw = localStorage.getItem(LS_KEY)
-    if (!raw) return defaultState()
+    if (!raw) {
+      // No LocalStorage yet — try URL config (Stremio Configure button case)
+      const urlCfg = decodeConfigFromUrl()
+      if (urlCfg) {
+        const fresh = defaultState()
+        mergeConfigInto(fresh, urlCfg)
+        return fresh
+      }
+      return defaultState()
+    }
     const parsed = JSON.parse(raw)
     if (parsed._schema !== 2) return defaultState()
     const fresh = defaultState()
-    // Merge — keep user values, fill in any missing keys from defaults
-    fresh.sourceLang = parsed.sourceLang ?? fresh.sourceLang
-    fresh.targetLang = parsed.targetLang ?? fresh.targetLang
-    fresh.hideSDH = parsed.hideSDH ?? fresh.hideSDH
-    fresh.forceSrtOutput = parsed.forceSrtOutput ?? fresh.forceSrtOutput
-    fresh.useTokenMode = parsed.useTokenMode ?? fresh.useTokenMode
-    fresh.dualLanguageMode = parsed.dualLanguageMode ?? fresh.dualLanguageMode
-    fresh.preserveHonorifics = parsed.preserveHonorifics ?? fresh.preserveHonorifics
-    fresh.batchSize = parsed.batchSize ?? fresh.batchSize
-    fresh.maxParallelBatches = parsed.maxParallelBatches ?? fresh.maxParallelBatches
-    if (Array.isArray(parsed.translationOrder)) fresh.translationOrder = parsed.translationOrder.filter(id => typeof id === 'string')
-    for (const p of SUBTITLE_PROVIDERS) {
-      Object.assign(fresh.subtitleProviders[p.id], parsed.subtitleProviders?.[p.id] || {})
-    }
-    for (const p of TRANSLATION_PROVIDERS) {
-      Object.assign(fresh.translationProviders[p.id], parsed.translationProviders?.[p.id] || {})
-      // Ensure multi-key array
-      if (p.multiKey) {
-        const arr = fresh.translationProviders[p.id].apiKeys
-        if (!Array.isArray(arr) || arr.length === 0) fresh.translationProviders[p.id].apiKeys = ['']
-      }
-    }
+    mergeConfigInto(fresh, parsed)
     return fresh
   } catch (_) {
     return defaultState()
   }
+}
+
+// Shared merge — used for both LocalStorage v2 hydration and URL-embedded
+// config hydration. Source can be either the form-internal state shape
+// (subtitleProviders / translationProviders) or the wire shape
+// (_providers.subtitle / _providers.translation), depending on origin.
+function mergeConfigInto(fresh, src) {
+  if (!src || typeof src !== 'object') return fresh
+  fresh.sourceLang = src.sourceLang ?? fresh.sourceLang
+  fresh.targetLang = src.targetLang ?? fresh.targetLang
+  fresh.hideSDH = src.hideSDH ?? fresh.hideSDH
+  fresh.forceSrtOutput = src.forceSrtOutput ?? fresh.forceSrtOutput
+  fresh.useTokenMode = src.useTokenMode ?? fresh.useTokenMode
+  fresh.dualLanguageMode = src.dualLanguageMode ?? fresh.dualLanguageMode
+  fresh.preserveHonorifics = src.preserveHonorifics ?? fresh.preserveHonorifics
+  fresh.batchSize = src.batchSize ?? fresh.batchSize
+  fresh.maxParallelBatches = src.maxParallelBatches ?? fresh.maxParallelBatches
+  if (Array.isArray(src.translationOrder)) fresh.translationOrder = src.translationOrder.filter(id => typeof id === 'string')
+  // Form shape uses `subtitleProviders`/`translationProviders`; wire shape
+  // (the encoded URL config) uses `_providers.subtitle`/`_providers.translation`.
+  // Accept either so URL hydration "just works".
+  const subSrc = src.subtitleProviders || src._providers?.subtitle || {}
+  const transSrc = src.translationProviders || src._providers?.translation || {}
+  for (const p of SUBTITLE_PROVIDERS) {
+    Object.assign(fresh.subtitleProviders[p.id], subSrc[p.id] || {})
+  }
+  for (const p of TRANSLATION_PROVIDERS) {
+    Object.assign(fresh.translationProviders[p.id], transSrc[p.id] || {})
+    if (p.multiKey) {
+      const arr = fresh.translationProviders[p.id].apiKeys
+      if (!Array.isArray(arr) || arr.length === 0) fresh.translationProviders[p.id].apiKeys = ['']
+    }
+  }
+  return fresh
 }
 const state = loadStateSync()
 
