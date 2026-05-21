@@ -1,157 +1,133 @@
 # SmartSubs TR
 
-AI-translated Turkish subtitles for Stremio. **Mobile-first.** Single request, fully translated response.
+Stremio için yapay zeka destekli Türkçe altyazı eklentisi.
+Mobil-öncelikli, tek istekte tam çeviri.
 
-## Neden bu addon? (SubMaker, geanpn, SonsuzAnime'den farkı)
+[![Version](https://img.shields.io/badge/version-1.1.0-blue)](https://github.com/AbdullahPesteli/smart-subs-tr/releases)
+[![Stremio](https://img.shields.io/badge/Stremio-addon-7B2CBF)](https://www.stremio.com)
+[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-Mevcut AI altyazı eklentilerinin **mobile clientlerde çalışmama** sorununa karşı yazıldı. Onların ortak hatası: ilk istekte "Loading..." placeholder dönüp çeviriyi arka planda yapıyorlar, kullanıcının reload yapmasını bekliyorlar.
+---
 
-Ama iOS / Omni / KSPlayer **reload yapmaz**. Tek istek atıp cache'ler. Sonuç: çeviriler hiç gelmez.
+## Özet
 
-**SmartSubs TR farklı çalışır:**
+SmartSubs TR, Stremio addon protokolüne uygun şekilde film ve dizilere otomatik Türkçe altyazı üretir. Tasarım odağı **mobil clientlerin tek-istek beklentisi**: iOS Stremio, Omni ve diğer mobil oynatıcılar arka plan reload ya da placeholder pattern'ini desteklemez. SmartSubs TR her isteği tek seferde tam SRT ile yanıtlar.
 
-1. Stremio altyazı isteğini gönderir → response **çeviri bitene kadar** açık tutulur (~15-25 sn)
-2. Cevap döndüğünde URL direkt **dolu** SRT'ye işaret eder
-3. Mobile client tek istekle tam dosyayı alır, reload gerekmez
+## Mimari Tercihler
 
-Bu davranış Stremio'nun 30 saniyelik timeout'una sığması için **batch + paralel** Gemini Flash Lite kullanır (varsayılan 50 satır/batch × 5 paralel = ~3 round = 15-20 sn).
+### Senkron çeviri penceresi
+Stremio'nun 30 saniyelik istek timeout'unun içine girecek şekilde, addon isteği çeviri tamamlanana kadar açık tutar (~15–25 sn). Geri dönüşte tam, oynatıcıya hazır SRT dosyası verilir. Client tarafında ek bir reload, polling ya da prefetch davranışı gerektirmez.
 
-## Özellikler
+### Batch + paralel pipeline
+Kaynak SRT 50 satırlık batch'lere bölünür ve varsayılan 5 paralel istekle çevrilir. 1200 satırlık bir bölüm yaklaşık 25 saniyede tamamlanır. Çeviri sağlayıcı multi-key rotation ile free-tier limitleri arasında otomatik geçiş yapar.
 
-- **Configurable addon**: API key'lerini /configure UI'ından gir, base64 olarak manifest URL'sine gömülür. Server stateless.
-- **Multi-key rotation**: Gemini free tier limitini aşmak için birden fazla key ekle, round-robin kullanılır.
-- **File-based cache**: Aynı bölüm için ikinci istek <100ms döner.
-- **In-flight de-duplication**: 5 client aynı anda aynı bölümü isterse, tek çeviri çalışır, hepsi aynı sonucu alır.
-- **Mobile-first**: Stremio Desktop, iOS Lite, Stremio Mobile, Omni, Stremio Web — hepsinde çalışır.
-- **Graceful fallback**: Gemini hata verirse o batch'in satırları kaynağındaki İngilizce metinle kalır (boş bırakmaz).
+### Çoklu sağlayıcı, akıllı fallback
+On çeviri ve altı altyazı sağlayıcısı entegre — kullanıcı her biri için öncelik sırası ve fallback chain'i tanımlar. Bir sağlayıcı çökse pipeline aynı request içinde bir sonrakine düşer; istek başarısız olmaz.
 
-## Local kurulum
+### Stateless deploy
+API key'leri install URL'sinin içinde base64 kodlu olarak taşınır. Sunucu kalıcı durum tutmaz; container restart, deploy ya da migrate edilse install URL'leri çalışmaya devam eder. Ücretsiz host tier'larındaki cold-start davranışı tamamen şeffaftır.
 
-```bash
-git clone <your-repo-url> smart-subs-tr
-cd smart-subs-tr
-cp .env.example .env
-npm install
-npm start
-```
+### Cache + concurrent-request de-duplication
+Çevrilmiş SRT'ler dosya cache'inde tutulur. Aynı bölüm için eşzamanlı gelen birden fazla istek tek çeviri sürecine birleştirilir — hepsi aynı sonucu paylaşır, çift çalışma olmaz.
 
-Tarayıcıda aç: `http://localhost:7050/configure`
+## Özellik Listesi
 
-API key'lerini gir, "Install in Stremio" tıkla. Stremio açılır, addon yüklenir.
+- 10 çeviri sağlayıcısı, 6 altyazı kaynağı, dinamik fallback chain
+- Token mode (AES-256-GCM şifreli, sunucu-tarafı opaque token) ve base64 mode (stateless) — kullanıcı seçer
+- Multi-key rotation (Gemini, OpenAI, Anthropic, vd. için round-robin)
+- Honorific koruma (Japonca: `-san`, `-kun`, `senpai`, `sensei`)
+- Dual-language çıkış (orijinal + çeviri yan yana, dil öğrenmek için)
+- HMAC-imzalı cache URL'leri (enumeration koruması)
+- SSRF savunması (host allowlist + private IP block + DNS rebinding mitigasyonu)
+- Rate-limiting (token brute-force ve test-provider abuse koruması)
+- Atomik dosya yazımı (concurrent translation race koruması)
+- Anime desteği (Kitsu → IMDB mapping)
+- UTF-16 BOM, Windows-1254, ISO-8859-9 kaynak charset otomatik tespiti
+- WCAG-uyumlu konfigürasyon arayüzü
+- Otomatik versioning + build SHA görünür footer
 
-## API key nasıl alınır
+## Kurulum
 
-### Gemini (zorunlu, ücretsiz)
+### Hazır deploy kullanmak
 
-1. <https://aistudio.google.com/apikey>
-2. "Create API key" tıkla
-3. Key'i kopyala (`AIzaSy...` ile başlar)
-4. Configure UI'da yapıştır. Birden fazla key eklersen free tier'ı uzatmak için round-robin kullanılır.
+Stremio'da install URL: `https://smart-subs-tr.onrender.com/manifest.json`
+Konfigürasyon: `https://smart-subs-tr.onrender.com/configure`
 
-Ücretsiz tier: Gemini 3.1 Flash Lite için günde 1500 istek. Tipik bir bölüm için ~3-5 batch istek = bir keyle günlük ~300 bölüm.
-
-### OpenSubtitles (zorunlu, ücretsiz)
-
-1. <https://opensubtitles.com/consumers> (önce hesap aç, sonra consumer oluştur)
-2. "New consumer" → "Smart Subs TR" gibi bir isim ver
-3. Key'i kopyala
-4. Configure UI'da yapıştır
-
-Ücretsiz tier: Günde 5-1000 indirme (rank'e göre). Çevrilmiş altyazılar cache'lenir, aynı bölüm bir kere indirilir.
-
-## Deploy
-
-### Render.com (önerilen, free tier)
-
-1. Bu repo'yu GitHub'a push'la
-2. <https://render.com> → "New" → "Web Service"
-3. Repo'yu seç → Build command: `npm install` → Start command: `node src/server.js`
-4. Environment Variables:
-   - `BASE_URL=https://your-name.onrender.com` (Render URL'in)
-5. Deploy
-6. Tarayıcıda aç: `https://your-name.onrender.com/configure`
-
-### Railway.app
-
-1. <https://railway.app> → "Start a new project" → "Deploy from GitHub repo"
-2. Repo'yu bağla
-3. Environment Variables → `BASE_URL=https://your-app.up.railway.app`
-4. Deploy
-
-### Docker (kendi sunucuna)
+### Self-host (Docker)
 
 ```bash
 docker build -t smart-subs-tr .
 docker run -p 7050:7050 -e BASE_URL=https://your-domain.com smart-subs-tr
 ```
 
-## Stremio'ya ekleme
+### Self-host (Node)
 
-### Desktop (kolay)
-
-Configure UI'da "Install in Stremio" tıkla. Stremio açılır, "Install" tıkla.
-
-### Mobile (iOS / Android / Omni)
-
-1. Configure UI'da "Copy Manifest URL" tıkla
-2. Stremio Mobile → Settings → Add-ons → "+" → URL yapıştır
-
-## Mimari
-
-```
-Stremio client
-    ↓ GET /{base64Config}/subtitles/series/tt1375666:1:3.json
-[server.js]
-    ↓ decode config from URL path
-[addon.js handler]
-    ↓ check cache (./cache/tt1375666_1_3_tr.srt)
-    │  └─ HIT → return URL immediately
-    ↓ MISS:
-[opensubtitles.js]
-    ↓ search → pick best → request download → fetch SRT
-[srt-parser.js]
-    ↓ parse blocks, preserve <i>, {\an8}, etc.
-[gemini.js]
-    ↓ chunk into 50-line batches
-    ↓ Promise.all of 5 parallel calls
-    ↓ rotate across user's Gemini keys
-    ↓ retry on count-mismatch (3x exponential backoff)
-[srt-parser.js]
-    ↓ rebuild SRT with translated text + original timestamps
-[cache.js]
-    ↓ write to ./cache/
-    ↓ return URL to Stremio
+```bash
+npm install
+npm start
+# → http://localhost:7050/configure
 ```
 
-### Hedef yanıt süresi
+### Deploy hedefleri
 
-| Bölüm uzunluğu | Batch sayısı | Süre (5 paralel) |
-|----------------|--------------|-------------------|
-| 300 satır      | 6            | ~6-10 sn         |
-| 700 satır      | 14           | ~15-20 sn        |
-| 1200 satır     | 24           | ~25-30 sn        |
+| Platform | Plan | Cold-start | Önerilen mode |
+|---|---|---|---|
+| Render | Free | ~30 sn | base64 (stateless) |
+| Render | Starter | – | token (persistent disk) |
+| Railway | Trial / Hobby | – | token |
+| Fly.io | Free | – | token (persistent volume) |
+| Docker (kendi sunucusu) | – | – | token |
 
-Çok uzun bölümlerde (1500+ satır) Stremio 30sn timeout'unu aşma riski var. O zaman:
-- Configure UI → Settings → `Parallel Batches` değerini 8'e çıkar (key'lerini tüketir ama daha hızlı)
-- Veya birden fazla Gemini key ekle
+## API
+
+```
+GET  /manifest.json                       Stremio manifest (unconfigured)
+GET  /:cfg/manifest.json                  Stremio manifest (configured)
+GET  /:cfg/subtitles/:type/:id.json       Altyazı resource handler
+GET  /cache/:file.srt?sig=:hmac           Çevrilmiş SRT (HMAC-imzalı URL)
+POST /api/encode                          Config → install URL
+POST /api/test-provider                   Sağlayıcı key probe'u (rate-limited)
+GET  /api/cache/list                      Cache içeriği (debugging)
+POST /api/cache/clear                     Cache toplu temizle
+POST /api/cache/invalidate                Tek bölüm cache invalidate
+GET  /api/version                         Build info (version, commit, bootTime)
+GET  /configure                           Konfigürasyon UI'ı
+GET  /:cfg/configure                      Konfigürasyon UI'ı (pre-fill)
+```
 
 ## Yapı
 
 ```
 smart-subs-tr/
 ├── src/
-│   ├── server.js          # Express + routing
-│   ├── addon.js           # Per-config handler factory
-│   ├── manifest.js        # Manifest builders (configured / unconfigured)
-│   ├── config.js          # Base64 encode/decode + validation
-│   ├── opensubtitles.js   # OS API v1 client
-│   ├── gemini.js          # Translation w/ rotation, retry, parallel
-│   ├── srt-parser.js      # SRT parse/rebuild
-│   ├── cache.js           # File-based cache
-│   └── test/              # Unit tests (run with `npm run test:*`)
+│   ├── server.js              Express + routing + boot
+│   ├── addon.js               Per-config Stremio handler factory
+│   ├── manifest.js            Manifest builders (configured / unconfigured)
+│   ├── config.js              Base64url encode/decode + validation
+│   ├── secret-store.js        AES-256-GCM token store + HMAC signer
+│   ├── safe-fetch.js          SSRF-defended HTTP client
+│   ├── srt-parser.js          SRT parse/rebuild (timing-preserving)
+│   ├── cache.js               File cache + atomic writes
+│   ├── translation/
+│   │   ├── common.js          Dispatcher + artifact scrubbing
+│   │   ├── gemini.js          Google Gemini adapter
+│   │   ├── openai.js          OpenAI adapter
+│   │   ├── anthropic.js       Anthropic Claude adapter
+│   │   ├── deepl.js           DeepL adapter
+│   │   ├── cloudflare.js      Cloudflare Workers AI adapter
+│   │   ├── gtranslate.js      Google Translate (keyless free)
+│   │   └── …                  Toplam 10 sağlayıcı
+│   ├── subtitle/
+│   │   ├── opensubtitles.js
+│   │   ├── wyzie.js
+│   │   ├── subdl.js
+│   │   ├── subsource.js
+│   │   ├── scs.js
+│   │   ├── jimaku.js
+│   │   └── decode.js          Charset tespit + UTF-8'e çevirim
+│   └── test/                  Unit + integration test'ler
 ├── public/
-│   └── configure.html     # Configuration UI
-├── cache/                 # Translated SRTs (gitignored)
+│   └── configure.html         Konfigürasyon UI (WCAG, encrypted LocalStorage)
 ├── Dockerfile
 ├── package.json
 └── .env.example
@@ -160,19 +136,25 @@ smart-subs-tr/
 ## Test
 
 ```bash
-npm run test:srt       # SRT parser
-npm run test:cache     # File cache
-npm run test:config    # Config encode/decode
-npm run test:gemini    # Gemini (live test: set GEMINI_API_KEY)
-npm run test:opensub   # OpenSubtitles (live test: set OPENSUBTITLES_API_KEY)
+npm run test:srt          # SRT parser
+npm run test:cache        # File cache
+npm run test:config       # Config codec
+npm run test:translation  # Translation pipeline (mock)
+npm run test:e2e          # End-to-end (live keys gerekli)
 ```
 
-## Bilinen sınırlamalar (V1)
+## Sürüm
 
-- **Kitsu anime ID'leri henüz desteklenmiyor**: `kitsu:anime:...` IMDB mapping gerekli (Phase 2).
-- **Subtitle source sadece OpenSubtitles**: SubSource, SubDL, Wyzie gibi diğer kaynaklar eklenebilir (Phase 2).
-- **Tek AI provider**: Sadece Gemini. OpenAI, Anthropic, DeepL gibi alternatifler eklenebilir (Phase 2).
-- **Cache TTL yok**: Cache manuel temizlenir (Phase 2'de cron eklenebilir).
+Çalışan sürümü görmek için: `/api/version` veya konfigürasyon panelinin alt çubuğu.
+
+```json
+{
+  "version": "1.1.0",
+  "commit": "abc1234",
+  "bootTime": "2026-05-21T19:24:51Z",
+  "repo": "https://github.com/AbdullahPesteli/smart-subs-tr"
+}
+```
 
 ## Lisans
 

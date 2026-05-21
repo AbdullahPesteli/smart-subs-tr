@@ -216,8 +216,8 @@ function buildAddonForConfig(userConfig) {
         if (done === total || done % 5 === 0) log('TRANSLATING', `${done}/${total} batches`)
       })
 
-      // Dual-language mode (research-driven, SubMaker "Learn Mode" pattern):
-      // append the original line below the translation in <font size="70%">.
+      // Dual-language mode: append the original line below the translation
+      // in <font size="70%"> so language learners see both at once.
       const translated = userConfig.dualLanguageMode
         ? translatedRaw.map((b, i) => {
             const original = blocks[i]?.text

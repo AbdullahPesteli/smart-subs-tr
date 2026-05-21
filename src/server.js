@@ -313,12 +313,11 @@ app.post('/api/cache/delete', async (req, res) => {
   res.json({ ok, message: ok ? `${file} silindi` : `${file} bulunamadı veya format hatalı` })
 })
 
-// Force re-translate one specific id (research-driven, SubMaker pattern).
-// User triggers this via "triple-click subtitle line in Stremio" (which
-// translates to a Stremio addon request with a special URL param) OR by
-// hitting this endpoint directly from /configure. Deletes the cache file
-// for that id+lang and returns success; next subtitle request will run a
-// fresh translation.
+// Force re-translate one specific id. User triggers this via the "Re-translate"
+// button on /configure (one bölüm) or via "triple-click subtitle line in
+// Stremio" (which the client maps to a request with a special URL param).
+// Deletes the cache file for that id+lang and returns success; the next
+// subtitle request will run a fresh translation against current providers.
 app.post('/api/cache/invalidate', async (req, res) => {
   const { stremioId, targetLang, extra } = req.body || {}
   if (!stremioId || !targetLang) {
