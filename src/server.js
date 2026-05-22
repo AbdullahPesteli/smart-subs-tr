@@ -256,6 +256,46 @@ app.post('/api/test-provider', rateLimitTestProvider, async (req, res) => {
 function humanizeProviderMessage(msg) {
   if (!msg || typeof msg !== 'string') return msg
 
+  // Strategy 0: safe-fetch / node-fetch low-level network errors. These
+  // look like "Hata: safe-fetch: refusing non-https URL: http://..." or
+  // "Hata: request to https://x failed, reason: ETIMEDOUT" — useless to
+  // the user as-is. Rewrite as a clear, action-oriented sentence.
+  // Note: the "Hata: " prefix is added by index.js, so we don't anchor
+  // these regexes to ^ — they fire anywhere in the string.
+  if (/safe-fetch:\s*refusing non-https/i.test(msg)) {
+    return 'Sağlayıcı HTTP URL döndürdü, güvenlik için reddedildi. (Sağlayıcı tarafında bir geçici sorun olabilir.)'
+  }
+  if (/safe-fetch:\s*host\b.*\bnot in\b.*\ballowlist\b/i.test(msg)) {
+    return 'Sağlayıcı bilinmeyen bir host\'a yönlendirme yaptı. SSRF koruması bunu engelledi.'
+  }
+  if (/safe-fetch:\s*host\b.*\bresolves to private IP\b/i.test(msg)) {
+    return 'Sağlayıcı özel IP\'ye yönlendirme yaptı, güvenlik için reddedildi.'
+  }
+  if (/safe-fetch:\s*response too large/i.test(msg)) {
+    return 'Sağlayıcı çok büyük dosya gönderdi (>10MB). Reddedildi.'
+  }
+  if (/safe-fetch:\s*invalid URL/i.test(msg)) {
+    return 'Sağlayıcı geçersiz URL döndürdü.'
+  }
+  if (/\b(ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN)\b/i.test(msg)) {
+    const code = msg.match(/\b(ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN)\b/i)[1].toUpperCase()
+    const codeMap = {
+      ETIMEDOUT: 'Sağlayıcıya bağlantı zaman aşımı (yavaş veya kapalı). Tekrar dene.',
+      ECONNRESET: 'Sağlayıcı bağlantıyı kopardı. Birkaç saniye sonra tekrar dene.',
+      ECONNREFUSED: 'Sağlayıcı bağlantıyı reddetti (kapalı olabilir).',
+      ENOTFOUND: 'Sağlayıcı domain\'i çözülemedi (DNS hatası).',
+      EAI_AGAIN: 'DNS geçici sorun. Tekrar dene.',
+    }
+    return codeMap[code] || msg
+  }
+  if (/\brequest to\b.*\bfailed,\s*reason:/i.test(msg)) {
+    // node-fetch wraps low-level errors in this form when no error code surfaces.
+    return 'Sağlayıcıya ulaşılamadı. Birkaç saniye sonra tekrar dene veya başka bir provider seç.'
+  }
+  if (/^(timeout|timed out)\b/i.test(msg)) {
+    return 'İstek zaman aşımına uğradı (>20 sn). Sağlayıcı yavaş veya kapalı olabilir.'
+  }
+
   // Strategy 1: full JSON parse
   const jsonMatch = msg.match(/\{[\s\S]*\}/)
   if (jsonMatch) {
