@@ -52,6 +52,7 @@ const { decodeSubtitleBuffer: decodeBufferToUtf8 } = require('./decode')
 async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang }) {
   const apiKey = state?.apiKey
   if (!apiKey) return null
+  const timeoutMs = state?.providerTimeoutMs
 
   // SubDL uses 2-letter uppercase language codes
   const langCode = (sourceLang || 'en').toUpperCase()
@@ -68,7 +69,7 @@ async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang 
   } else {
     params.set('type', 'movie')
   }
-  const searchRes = await safeFetch(`${BASE}/subtitles?${params}`, {}, { provider: 'subdl' })
+  const searchRes = await safeFetch(`${BASE}/subtitles?${params}`, {}, { provider: 'subdl', timeoutMs })
   if (!searchRes.ok) {
     const text = await searchRes.text()
     throw new Error(`SubDL search failed (${searchRes.status}): ${text.slice(0, 200)}`)
@@ -83,7 +84,7 @@ async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang 
   const downloadUrl = pick.url.startsWith('http') ? pick.url : `${CDN_BASE}${pick.url}`
   // SubDL serves ZIP files from various CDNs (uploader-region dependent).
   // Allow any public host; SSRF still mitigated by private-IP block + HTTPS.
-  const fileRes = await safeFetch(downloadUrl, {}, { provider: 'subdl', allowAnyPublicHost: true })
+  const fileRes = await safeFetch(downloadUrl, {}, { provider: 'subdl', allowAnyPublicHost: true, timeoutMs })
   if (!fileRes.ok) throw new Error(`SubDL download failed (${fileRes.status})`)
   const buf = await fileRes.buffer()
   // SubDL serves .zip files; extract the .srt entry

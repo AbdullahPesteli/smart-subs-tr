@@ -37,14 +37,24 @@ function buildDispatcher(cfg) {
     })
   }
 
+  // User-configurable provider timeout (default 20s). Threaded into each
+  // provider's state so safeFetch calls use it. SubMaker-style ergonomics
+  // for slow aggregators like Wyzie/Jimaku.
+  const providerTimeoutMs = Math.max(5000, Math.min(60000,
+    (cfg.providerTimeoutSec || 20) * 1000
+  ))
+
   async function fetchAny(opts) {
     const { type, imdbId, season, episode, hideSDH, sourceLang } = opts
     let lastErr
     for (const slot of enabled) {
       try {
-        console.log(`[SUB] Trying ${slot.id} for ${type} ${imdbId} (sourceLang=${sourceLang || 'en'})`)
+        console.log(`[SUB] Trying ${slot.id} for ${type} ${imdbId} (sourceLang=${sourceLang || 'en'}, timeout=${providerTimeoutMs}ms)`)
         const result = await slot.module.fetchSubtitle({
-          state: slot.state,
+          // Augment state with the user-configurable timeout so individual
+          // provider modules can pass it through to safeFetch without
+          // needing a config plumbing pass of their own.
+          state: { ...slot.state, providerTimeoutMs },
           type, imdbId, season, episode, hideSDH,
           // Pass sourceLang so providers can request the right language
           // (Hira's finding #2 — Japanese setting was a lie before).

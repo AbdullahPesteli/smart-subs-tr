@@ -38,6 +38,9 @@ async function imdbIdToTitle(imdbId) {
 async function fetchSubtitle({ state, type, imdbId, episode, sourceLang }) {
   const apiKey = state?.apiKey
   if (!apiKey) return null
+  // User-configurable timeout (default 20s, slot allows 5–60s). Falls back
+  // to 8s legacy default if the dispatcher didn't inject anything.
+  const timeoutMs = state?.providerTimeoutMs || 8000
 
   // Jimaku is Japanese-only. If the user isn't asking for Japanese-source
   // subtitles there's no point hitting this provider.
@@ -47,7 +50,7 @@ async function fetchSubtitle({ state, type, imdbId, episode, sourceLang }) {
     const query = (await imdbIdToTitle(imdbId)) || imdbId
     const sRes = await safeFetch(`https://jimaku.cc/api/entries/search?query=${encodeURIComponent(query)}`, {
       headers: { 'Authorization': apiKey, 'Accept': 'application/json' },
-    }, { provider: 'jimaku', timeoutMs: 8000 })
+    }, { provider: 'jimaku', timeoutMs })
     if (!sRes.ok) throw new Error(`search HTTP ${sRes.status}`)
     const entries = await sRes.json()
     if (!Array.isArray(entries) || entries.length === 0) return null
@@ -55,7 +58,7 @@ async function fetchSubtitle({ state, type, imdbId, episode, sourceLang }) {
 
     const fRes = await safeFetch(`https://jimaku.cc/api/entries/${entry.id}/files`, {
       headers: { 'Authorization': apiKey, 'Accept': 'application/json' },
-    }, { provider: 'jimaku', timeoutMs: 8000 })
+    }, { provider: 'jimaku', timeoutMs })
     if (!fRes.ok) throw new Error(`files HTTP ${fRes.status}`)
     const files = await fRes.json()
     let candidates = (files || []).filter(f => /\.srt$/i.test(f.name || ''))
@@ -69,7 +72,7 @@ async function fetchSubtitle({ state, type, imdbId, episode, sourceLang }) {
 
     const dRes = await safeFetch(pick.url, {
       headers: { 'Authorization': apiKey },
-    }, { provider: 'jimaku', timeoutMs: 15000, allowAnyPublicHost: true })
+    }, { provider: 'jimaku', timeoutMs, allowAnyPublicHost: true })
     if (!dRes.ok) throw new Error(`download HTTP ${dRes.status}`)
     const buf = await dRes.buffer()
     return {

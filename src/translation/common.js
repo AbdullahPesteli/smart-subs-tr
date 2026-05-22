@@ -20,8 +20,22 @@ CRITICAL RULES:
 
 If a line is just music notation (♪), an action (*sighs*), or noise — translate naturally for ${targetLang}.`
 
-const USER_PROMPT = (block) =>
-  `Translate the following subtitle lines. Return ONLY the translated lines with the same [N] indices and ${LINE_SEP.trim()} separators.\n\n${block}`
+// Build the user prompt. When previous-batch context is available, prepend
+// it as a non-translated reference block so the model maintains diaolgue
+// continuity (formal/informal register, character voice, recurring proper
+// nouns) across batch boundaries. The model is explicitly told NOT to
+// retranslate the context lines — only use them for tone reference.
+function USER_PROMPT(block, prevContext) {
+  const contextHeader = prevContext && prevContext.trim()
+    ? `--- PREVIOUS LINES (reference only — do NOT retranslate, do NOT repeat in your output) ---
+SOURCE: ${prevContext.source || '(none)'}
+TRANSLATION: ${prevContext.translation || '(not yet translated — match register from source)'}
+
+--- LINES TO TRANSLATE NOW ---
+`
+    : ''
+  return `${contextHeader}Translate the following subtitle lines. Return ONLY the translated lines with the same [N] indices and ${LINE_SEP.trim()} separators.\n\n${block}`
+}
 
 function chunkArray(arr, size) {
   const out = []
@@ -127,10 +141,25 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
     system += `\n\nIMPORTANT: Target language ${targetLangName} is right-to-left. Preserve directional marks; do not mirror or reorder Latin proper nouns embedded in RTL text.`
   }
 
-  async function translateOneBatch(lines, label) {
+  // Compute a compact reference window from the previous batch. We take
+  // up to CONTEXT_TAIL lines from the tail so the model sees the most
+  // recent dialogue beat without bloating the prompt. Both source and
+  // (when available) translation are included — SubMaker-style context
+  // batch from ln-620 audit follow-up.
+  const CONTEXT_TAIL = 4
+  function buildContext(prevSourceLines, prevTranslatedLines) {
+    if (!prevSourceLines || prevSourceLines.length === 0) return null
+    const src = prevSourceLines.slice(-CONTEXT_TAIL).join(' / ')
+    const trn = prevTranslatedLines && prevTranslatedLines.length
+      ? prevTranslatedLines.slice(-CONTEXT_TAIL).join(' / ')
+      : null
+    return { source: src, translation: trn }
+  }
+
+  async function translateOneBatch(lines, label, prevContext) {
     return withRetry(async () => {
       const input = buildBatchInput(lines)
-      const text = await callModel({ system, prompt: USER_PROMPT(input) })
+      const text = await callModel({ system, prompt: USER_PROMPT(input, prevContext) })
       const out = parseBatchOutput(text, lines.length)
       if (!out) throw new Error(`Line count mismatch (expected ${lines.length})`)
       for (let i = 0; i < out.length; i++) {
@@ -171,9 +200,22 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
         const i = nextIdx++
         if (i >= chunks.length) return
         const lines = chunks[i].map(b => b.text)
-        const label = `${providerName} batch ${i + 1}/${chunks.length} (${lines.length} lines)`
+        // Opportunistic context from previous chunk. If parallel worker
+        // hasn't translated chunks[i-1] yet, we still send source-only
+        // context (model can still infer register/tone from English).
+        // If it IS translated, we send both → maximum continuity.
+        let prevContext = null
+        if (i > 0) {
+          const prevSource = chunks[i - 1].map(b => b.text)
+          const prevDone = results[i - 1]
+          const prevTranslated = (Array.isArray(prevDone) && prevDone.every(b => b._ok))
+            ? prevDone.map(b => b.text)
+            : null
+          prevContext = buildContext(prevSource, prevTranslated)
+        }
+        const label = `${providerName} batch ${i + 1}/${chunks.length} (${lines.length} lines${prevContext?.translation ? ', +ctx' : prevContext?.source ? ', +src-ctx' : ''})`
         try {
-          const translated = await translateOneBatch(lines, label)
+          const translated = await translateOneBatch(lines, label, prevContext)
           results[i] = chunks[i].map((b, j) => ({ ...b, text: translated[j] || b.text, _ok: true }))
           successes += 1
         } catch (err) {
@@ -215,9 +257,16 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
         const i = indices[k]
         const chunk = chunks[i]
         const lines = chunk.map(b => b.text)
-        const label = `${providerName} retry batch ${i + 1} (${lines.length} lines)`
+        // Fallback retry path: use source context from previous chunk even
+        // if it isn't in `indices`. The previous chunk's translation isn't
+        // available here (it was done by another provider in a separate
+        // dispatch run), so we use source-only context.
+        const prevContext = i > 0
+          ? buildContext(chunks[i - 1].map(b => b.text), null)
+          : null
+        const label = `${providerName} retry batch ${i + 1} (${lines.length} lines${prevContext ? ', +src-ctx' : ''})`
         try {
-          const translated = await translateOneBatch(lines, label)
+          const translated = await translateOneBatch(lines, label, prevContext)
           results.push({ chunkIndex: i, blocks: chunk.map((b, j) => ({ ...b, text: translated[j] || b.text, _ok: true })) })
           successes += 1
         } catch (err) {

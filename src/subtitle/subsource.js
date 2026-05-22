@@ -14,6 +14,7 @@ const BASE = 'https://api.subsource.net/v1'
 async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang }) {
   const apiKey = state?.apiKey
   if (!apiKey) return null
+  const timeoutMs = state?.providerTimeoutMs
   const params = new URLSearchParams({
     query: imdbId,
     language: (sourceLang || 'en').toLowerCase(),
@@ -24,7 +25,7 @@ async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang 
   }
   const res = await safeFetch(`${BASE}/subtitles/search?${params}`, {
     headers: { 'Authorization': `Bearer ${apiKey}`, 'Accept': 'application/json' },
-  }, { provider: 'subsource' })
+  }, { provider: 'subsource', timeoutMs })
   if (!res.ok) return null
   const json = await res.json().catch(() => null)
   const items = json?.data || json?.results || json?.subtitles || []
@@ -34,7 +35,7 @@ async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang 
   if (!url) return null
   const fileRes = await safeFetch(url, {
     headers: { 'Authorization': `Bearer ${apiKey}` },
-  }, { provider: 'subsource', allowAnyPublicHost: true })
+  }, { provider: 'subsource', allowAnyPublicHost: true, timeoutMs })
   if (!fileRes.ok) return null
   const buf = await fileRes.buffer()
   return {

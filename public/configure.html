@@ -869,6 +869,18 @@
         </div>
       </div>
 
+      <div class="row" style="margin-top: 14px;">
+        <div>
+          <label class="label">Provider Timeout (saniye)</label>
+          <input class="input" type="number" id="providerTimeoutSec" min="5" max="60" value="20">
+          <div class="hint">Subtitle/translation provider'ı kaç saniye bekleyecek (5–60). Wyzie/Jimaku/SubSource yavaşsa 30+ dene.</div>
+        </div>
+      </div>
+
+      <!-- Dynamic warning slot: model rate-limit + parallelism advice.
+           Filled in by JS when the user picks Gemini Pro on a free key. -->
+      <div id="modelRateLimitWarning" style="display:none; margin-top:14px; padding:10px 12px; background: rgba(251, 191, 36, 0.08); border: 1px solid rgba(251, 191, 36, 0.3); border-radius: 8px; font-size: 12.5px; color: var(--warning); line-height: 1.5;"></div>
+
       <div class="switch-row" style="margin-top: 18px;">
         <div class="switch-text" id="lbl-token">
           <div class="label">🔒 Token mode (server-side state)</div>
@@ -1271,6 +1283,7 @@ function defaultState() {
     forceSrtOutput: true,
     batchSize: 50,
     maxParallelBatches: 5,
+    providerTimeoutSec: 20,
     // Default: base64 mode (stateless). Render/Fly free tiers wipe the
     // filesystem on every cold start, which would orphan server-side
     // tokens; embedding the config in the URL survives restarts. Token
@@ -1367,6 +1380,7 @@ function mergeConfigInto(fresh, src) {
   fresh.preserveHonorifics = src.preserveHonorifics ?? fresh.preserveHonorifics
   fresh.batchSize = src.batchSize ?? fresh.batchSize
   fresh.maxParallelBatches = src.maxParallelBatches ?? fresh.maxParallelBatches
+  fresh.providerTimeoutSec = src.providerTimeoutSec ?? fresh.providerTimeoutSec
   if (Array.isArray(src.translationOrder)) fresh.translationOrder = src.translationOrder.filter(id => typeof id === 'string')
   // Form shape uses `subtitleProviders`/`translationProviders`; wire shape
   // (the encoded URL config) uses `_providers.subtitle`/`_providers.translation`.
@@ -1683,6 +1697,8 @@ function renderAll() {
   document.getElementById('targetLang').value = state.targetLang
   document.getElementById('batchSize').value = state.batchSize
   document.getElementById('maxParallelBatches').value = state.maxParallelBatches
+  const ptEl = document.getElementById('providerTimeoutSec')
+  if (ptEl) ptEl.value = state.providerTimeoutSec
   document.querySelectorAll('[data-pref]').forEach(s => {
     const k = s.dataset.pref
     s.classList.toggle('on', !!state[k])
@@ -1996,10 +2012,41 @@ function clampNumberInput(el, defaultValue) {
 }
 const bsInput = document.getElementById('batchSize')
 const mpbInput = document.getElementById('maxParallelBatches')
+const ptInput = document.getElementById('providerTimeoutSec')
 bsInput.addEventListener('input', e => { state.batchSize = +e.target.value || 50; saveState() })
 bsInput.addEventListener('blur', e => { state.batchSize = clampNumberInput(e.target, 50); saveState() })
 mpbInput.addEventListener('input', e => { state.maxParallelBatches = +e.target.value || 5; saveState() })
 mpbInput.addEventListener('blur', e => { state.maxParallelBatches = clampNumberInput(e.target, 5); saveState() })
+if (ptInput) {
+  ptInput.addEventListener('input', e => { state.providerTimeoutSec = +e.target.value || 20; saveState() })
+  ptInput.addEventListener('blur', e => { state.providerTimeoutSec = clampNumberInput(e.target, 20); saveState() })
+}
+
+// Model rate-limit warning: when the user picks a model known to be
+// aggressively rate-limited on free tier (currently Gemini Pro family),
+// surface a contextual warning + parallelism advice.
+function refreshModelRateLimitWarning() {
+  const el = document.getElementById('modelRateLimitWarning')
+  if (!el) return
+  const gem = state.translationProviders?.gemini
+  if (!gem || !gem.enabled) { el.style.display = 'none'; return }
+  const model = gem.model || ''
+  const isProTier = /pro\b/i.test(model)
+  if (isProTier) {
+    const par = state.maxParallelBatches || 5
+    const advice = par > 2
+      ? `Şu an "Parallel Batches" = ${par}. Pro modelde free tier'da 429 görmemek için <strong>2'ye düşür</strong>.`
+      : `Parallel Batches = ${par} ✓ — Pro modelin free tier limit'i için uygun.`
+    el.innerHTML = `⚠ <strong>Gemini Pro</strong> seçildi. Free API key'de Pro modelleri sık 429 (rate limit) verir. ${advice} Veya Flash Lite'a geç (önerilen — bizim default).`
+    el.style.display = 'block'
+  } else {
+    el.style.display = 'none'
+  }
+}
+// Re-check whenever provider state mutates (toggle, model dropdown, parallel slider)
+const _origSaveState = saveState
+saveState = function() { _origSaveState.apply(this, arguments); refreshModelRateLimitWarning() }
+refreshModelRateLimitWarning()
 
 document.getElementById('resetBtn').addEventListener('click', () => {
   if (!confirm('Tüm ayarlar silinecek, devam edilsin mi?')) return
@@ -2103,6 +2150,7 @@ function projectStateToBackend() {
     forceSrtOutput: state.forceSrtOutput,
     batchSize: state.batchSize,
     maxParallelBatches: state.maxParallelBatches,
+    providerTimeoutSec: state.providerTimeoutSec,
     // Full provider state — this is the canonical config now; flat fields
     // above are legacy fallback for older builds.
     _providers: {

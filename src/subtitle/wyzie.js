@@ -22,6 +22,7 @@ const WYZIE_ISO_MAP = {
 async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang }) {
   const apiKey = state?.apiKey
   if (!apiKey) return null
+  const timeoutMs = state?.providerTimeoutMs
 
   const langCode = (sourceLang || 'en').toLowerCase()
   const lang3 = WYZIE_ISO_MAP[langCode] || langCode
@@ -35,7 +36,7 @@ async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang 
     params.set('season', String(season))
     params.set('episode', String(episode))
   }
-  const res = await safeFetch(`${BASE}/search?${params}`, {}, { provider: 'wyzie' })
+  const res = await safeFetch(`${BASE}/search?${params}`, {}, { provider: 'wyzie', timeoutMs })
   if (!res.ok) {
     const text = await res.text()
     throw new Error(`Wyzie search failed (${res.status}): ${text.slice(0, 200)}`)
@@ -48,7 +49,7 @@ async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang 
   // Wyzie aggregator returns upstream URLs from Subf2m, OpenSubtitles,
   // SubDL, Podnapisi, etc. — locking these to wyzie.io would reject every
   // legit download. Allow any public host; private-IP block still active.
-  const fileRes = await safeFetch(pick.url, {}, { provider: 'wyzie', allowAnyPublicHost: true })
+  const fileRes = await safeFetch(pick.url, {}, { provider: 'wyzie', allowAnyPublicHost: true, timeoutMs })
   if (!fileRes.ok) throw new Error(`Wyzie download failed (${fileRes.status})`)
   const buf = await fileRes.buffer()
   return {

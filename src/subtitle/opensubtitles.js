@@ -13,12 +13,12 @@ const V3_BASE = 'https://opensubtitles-v3.strem.io'
 
 function stripTtPrefix(id) { return String(id).replace(/^tt/i, '') }
 
-async function fetchWithRetry(url, options, { attempts = 3, baseDelayMs = 500 } = {}) {
+async function fetchWithRetry(url, options, { attempts = 3, baseDelayMs = 500, timeoutMs } = {}) {
   let lastErr
   for (let i = 0; i < attempts; i++) {
     try {
       // safeFetch enforces HTTPS, host allowlist, private-IP block, timeout, size cap.
-      const res = await safeFetch(url, options, { provider: 'opensubtitles' })
+      const res = await safeFetch(url, options, { provider: 'opensubtitles', timeoutMs })
       if (res.status === 429) {
         const ra = parseInt(res.headers.get('retry-after') || '5', 10)
         await new Promise(r => setTimeout(r, Math.max(ra * 1000, baseDelayMs * Math.pow(2, i))))
@@ -40,7 +40,7 @@ const { decodeSubtitleBuffer } = require('./decode')
 function decodeBufferToUtf8(buf) { return decodeSubtitleBuffer(buf) }
 
 // V1 (API key) path
-async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode, hideSDH, sourceLang }) {
+async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode, hideSDH, sourceLang, timeoutMs }) {
   const numericId = stripTtPrefix(imdbId)
   const lang = (sourceLang || 'en').toLowerCase()
   const params = new URLSearchParams({
@@ -55,7 +55,7 @@ async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode
   }
   const ua = userAgent || 'SmartSubsTR v1.0.0'
   const headers = { 'Api-Key': apiKey, 'User-Agent': ua, 'Accept': 'application/json' }
-  const searchRes = await fetchWithRetry(`${API_BASE}/subtitles?${params}`, { headers })
+  const searchRes = await fetchWithRetry(`${API_BASE}/subtitles?${params}`, { headers }, { timeoutMs })
   if (!searchRes.ok) {
     const body = await searchRes.text()
     throw new Error(`OS search failed (${searchRes.status}): ${body.slice(0, 200)}`)
@@ -74,7 +74,7 @@ async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode
     method: 'POST',
     headers: { ...headers, 'Content-Type': 'application/json' },
     body: JSON.stringify({ file_id: fileId }),
-  })
+  }, { timeoutMs })
   if (!dlRes.ok) {
     const text = await dlRes.text()
     throw new Error(`OS download request failed (${dlRes.status}): ${text.slice(0, 200)}`)
@@ -84,7 +84,7 @@ async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode
   // OS serves the actual SRT file from files.opensubtitles.com or other
   // CDN subdomains we can't enumerate up-front. Allow any public host but
   // still block private IPs.
-  const fileRes = await safeFetch(dl.link, {}, { provider: 'opensubtitles', allowAnyPublicHost: true })
+  const fileRes = await safeFetch(dl.link, {}, { provider: 'opensubtitles', allowAnyPublicHost: true, timeoutMs })
   if (!fileRes.ok) throw new Error(`OS file fetch failed (${fileRes.status})`)
   const buf = await fileRes.buffer()
   return {
@@ -103,12 +103,12 @@ const ISO_3_MAP = {
 }
 
 // V3 path (no auth — uses Stremio's official OpenSubtitlesV3 proxy)
-async function fetchViaV3({ type, imdbId, season, episode, sourceLang }) {
+async function fetchViaV3({ type, imdbId, season, episode, sourceLang, timeoutMs }) {
   const id = type === 'series' && season != null && episode != null
     ? `${imdbId}:${season}:${episode}`
     : imdbId
   const url = `${V3_BASE}/subtitles/${type}/${id}.json`
-  const res = await fetchWithRetry(url, { headers: { 'Accept': 'application/json' } })
+  const res = await fetchWithRetry(url, { headers: { 'Accept': 'application/json' } }, { timeoutMs })
   if (!res.ok) {
     throw new Error(`OS V3 search failed (${res.status})`)
   }
@@ -119,7 +119,7 @@ async function fetchViaV3({ type, imdbId, season, episode, sourceLang }) {
   if (subs.length === 0) return null
   const best = subs[0]
   // V3 returns upstream subtitle URLs that may point to various CDNs.
-  const fileRes = await safeFetch(best.url, {}, { provider: 'opensubtitles', allowAnyPublicHost: true })
+  const fileRes = await safeFetch(best.url, {}, { provider: 'opensubtitles', allowAnyPublicHost: true, timeoutMs })
   if (!fileRes.ok) throw new Error(`OS V3 file fetch failed (${fileRes.status})`)
   const buf = await fileRes.buffer()
   return {
@@ -134,14 +134,15 @@ async function fetchSubtitle(opts) {
   const { state, type, imdbId, season, episode, hideSDH, sourceLang } = opts
   if (!state) return null
   const impl = state.impl || (state.apiKey ? 'apikey' : 'v3')
+  const timeoutMs = state.providerTimeoutMs
   try {
     if (impl === 'apikey' && state.apiKey) {
       return await fetchViaApiKey({
         apiKey: state.apiKey, userAgent: state.userAgent,
-        type, imdbId, season, episode, hideSDH, sourceLang,
+        type, imdbId, season, episode, hideSDH, sourceLang, timeoutMs,
       })
     }
-    return await fetchViaV3({ type, imdbId, season, episode, sourceLang })
+    return await fetchViaV3({ type, imdbId, season, episode, sourceLang, timeoutMs })
   } catch (err) {
     console.error(`[OS] fetch failed: ${err.message}`)
     return null
