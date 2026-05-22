@@ -696,10 +696,222 @@
     .action-bar .btn { width: 100%; flex: 1 1 100%; }
     .subsection-desc { display: none; }
   }
+
+  /* Quick Setup wizard — 4-step modal overlay shown on first visit
+     (LocalStorage empty) or via the "Quick Setup" button. Designed to
+     get new users from zero to installed in under 90 seconds. */
+  .qs-overlay {
+    position: fixed; inset: 0;
+    background: rgba(0, 0, 0, 0.78);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    display: flex; align-items: center; justify-content: center;
+    z-index: 9999;
+    padding: 16px;
+    animation: qsFadeIn 0.25s ease;
+  }
+  @keyframes qsFadeIn { from { opacity: 0; } to { opacity: 1; } }
+  .qs-modal {
+    background: var(--bg-1);
+    border: 1px solid var(--border-strong);
+    border-radius: 16px;
+    width: 100%; max-width: 580px;
+    max-height: 92vh;
+    overflow-y: auto;
+    box-shadow: 0 30px 80px rgba(0,0,0,0.55), 0 0 0 1px rgba(79,140,255,0.15);
+    display: flex; flex-direction: column;
+    animation: qsSlideUp 0.32s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @keyframes qsSlideUp { from { transform: translateY(20px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+  .qs-header {
+    padding: 20px 24px 14px;
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .qs-header h2 {
+    margin: 0; font-size: 17px; font-weight: 600;
+    background: linear-gradient(90deg, #4F8CFF, #B57BFF);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .qs-step-counter {
+    font-size: 11.5px; color: var(--text-2);
+    background: var(--bg-2);
+    padding: 4px 10px;
+    border-radius: 12px;
+    margin-left: auto;
+    margin-right: 8px;
+  }
+  .qs-close {
+    background: none; border: none; color: var(--text-2);
+    font-size: 22px; cursor: pointer; padding: 0 4px;
+    line-height: 1;
+  }
+  .qs-close:hover { color: var(--text-0); }
+  .qs-progress {
+    height: 3px; background: var(--bg-2);
+    overflow: hidden;
+  }
+  .qs-progress-bar {
+    height: 100%;
+    background: linear-gradient(90deg, #4F8CFF, #B57BFF);
+    transition: width 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .qs-body {
+    padding: 24px;
+    min-height: 280px;
+  }
+  .qs-body h3 {
+    margin: 0 0 6px;
+    font-size: 19px;
+    color: var(--text-0);
+  }
+  .qs-body .qs-subtitle {
+    color: var(--text-2);
+    font-size: 13px;
+    margin-bottom: 20px;
+    line-height: 1.55;
+  }
+  .qs-choice {
+    display: block;
+    padding: 14px 16px;
+    margin-bottom: 10px;
+    background: var(--bg-row);
+    border: 1.5px solid var(--border);
+    border-radius: 10px;
+    cursor: pointer;
+    transition: all 0.2s;
+    text-align: left;
+    width: 100%;
+  }
+  .qs-choice:hover { border-color: var(--border-strong); }
+  .qs-choice.selected {
+    border-color: rgba(79, 140, 255, 0.7);
+    background: linear-gradient(to right, rgba(79, 140, 255, 0.08), var(--bg-row) 30%);
+    box-shadow: inset 3px 0 0 rgba(79, 140, 255, 0.8);
+  }
+  .qs-choice-title {
+    font-size: 14px; font-weight: 600; color: var(--text-0);
+    display: flex; align-items: center; gap: 8px;
+    margin-bottom: 4px;
+  }
+  .qs-choice-desc {
+    font-size: 12px; color: var(--text-2); line-height: 1.5;
+  }
+  .qs-choice .qs-pill {
+    margin-left: auto;
+    font-size: 10px;
+    background: rgba(79, 140, 255, 0.18);
+    color: var(--accent-2);
+    padding: 2px 8px;
+    border-radius: 8px;
+  }
+  .qs-input-row {
+    margin-top: 14px;
+  }
+  .qs-input-row label {
+    display: block; font-size: 12px; color: var(--text-1);
+    margin-bottom: 6px;
+  }
+  .qs-input-row .input { width: 100%; box-sizing: border-box; }
+  .qs-footer {
+    padding: 16px 24px;
+    border-top: 1px solid var(--border);
+    display: flex; align-items: center; gap: 10px;
+    background: var(--bg-2);
+    border-radius: 0 0 16px 16px;
+  }
+  .qs-skip {
+    margin-right: auto;
+    color: var(--text-2);
+    font-size: 12px;
+    cursor: pointer;
+    text-decoration: underline;
+    background: none; border: none;
+    padding: 0;
+  }
+  .qs-skip:hover { color: var(--text-1); }
+  .qs-back, .qs-next {
+    padding: 8px 18px;
+    border-radius: 8px;
+    font-size: 13px; font-weight: 600;
+    cursor: pointer;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-row);
+    color: var(--text-0);
+  }
+  .qs-next {
+    background: linear-gradient(135deg, #4F8CFF 0%, #6E5BFF 100%);
+    border-color: transparent;
+    color: white;
+  }
+  .qs-next:disabled, .qs-back:disabled {
+    opacity: 0.4; cursor: not-allowed;
+  }
+  .qs-summary {
+    background: var(--bg-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px;
+    margin-top: 12px;
+    font-size: 12.5px;
+    line-height: 1.7;
+  }
+  .qs-summary strong { color: var(--text-0); }
+  .qs-summary-row { display: flex; justify-content: space-between; gap: 12px; }
+  .qs-summary-row .qs-key { color: var(--text-2); }
+  .quick-setup-cta {
+    background: linear-gradient(135deg, rgba(79, 140, 255, 0.12), rgba(181, 123, 255, 0.12));
+    border: 1px solid rgba(79, 140, 255, 0.35);
+    border-radius: 10px;
+    padding: 12px 16px;
+    margin: 0 0 18px;
+    display: flex; align-items: center; gap: 12px;
+    font-size: 13px;
+  }
+  .quick-setup-cta button {
+    margin-left: auto;
+    padding: 6px 14px;
+    background: linear-gradient(135deg, #4F8CFF 0%, #6E5BFF 100%);
+    border: none; color: white;
+    border-radius: 8px; font-size: 12px; font-weight: 600;
+    cursor: pointer;
+  }
 </style>
 </head>
 <body>
+
+<!-- Quick Setup wizard modal — hidden by default, shown automatically on
+     first visit (LocalStorage empty) or via the "Quick Setup" CTA button.
+     Steps: 1) Setup type 2) Sources + AI 3) Languages 4) Summary. -->
+<div id="quickSetupOverlay" class="qs-overlay" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="qsTitle">
+  <div class="qs-modal">
+    <div class="qs-header">
+      <h2 id="qsTitle">⚡ Quick Setup</h2>
+      <span class="qs-step-counter">Adım <span id="qsStepNum">1</span> / 4</span>
+      <button type="button" class="qs-close" id="qsClose" aria-label="Kapat">×</button>
+    </div>
+    <div class="qs-progress"><div class="qs-progress-bar" id="qsProgressBar" style="width:25%"></div></div>
+    <div class="qs-body" id="qsBody"></div>
+    <div class="qs-footer">
+      <button type="button" class="qs-skip" id="qsSkip">Tam ayar paneline atla</button>
+      <button type="button" class="qs-back" id="qsBack">← Geri</button>
+      <button type="button" class="qs-next" id="qsNext">İleri →</button>
+    </div>
+  </div>
+</div>
+
 <div class="container">
+
+  <!-- Quick Setup CTA — shown for returning users who skipped the wizard
+       or want to reset their config via the simple flow. Hidden on first
+       visit because the wizard auto-opens. -->
+  <div class="quick-setup-cta" id="quickSetupCta" style="display:none;">
+    <span>🚀</span>
+    <span>Yeni misin? 90 saniyede kurulumu bitir.</span>
+    <button type="button" id="openQuickSetup">Quick Setup</button>
+  </div>
 
   <div class="header">
     <div class="logo-wrap"><h1 class="logo">SmartSubs TR</h1></div>
@@ -2379,6 +2591,313 @@ hydrateFromEncrypted().then(updated => { if (updated) renderAll() })
       '⚠ localStorage erişilemiyor (Private Browsing?). Ayarlarınız sayfayı yenileyince silinir. Normal sekme açın.',
       'error',
     ), 800)
+  }
+})()
+
+// ===========================================================================
+// QUICK SETUP WIZARD — 4-step modal that gets a new user from zero to an
+// installed addon URL in under 90 seconds. Mutates `state` directly so the
+// user can switch to the full panel mid-wizard without losing progress.
+// ===========================================================================
+;(function quickSetup() {
+  const overlay = document.getElementById('quickSetupOverlay')
+  const stepNumEl = document.getElementById('qsStepNum')
+  const progressEl = document.getElementById('qsProgressBar')
+  const bodyEl = document.getElementById('qsBody')
+  const backBtn = document.getElementById('qsBack')
+  const nextBtn = document.getElementById('qsNext')
+  const skipBtn = document.getElementById('qsSkip')
+  const closeBtn = document.getElementById('qsClose')
+  const ctaBtn = document.getElementById('openQuickSetup')
+  const ctaBox = document.getElementById('quickSetupCta')
+  if (!overlay) return
+
+  const TOTAL_STEPS = 4
+  let currentStep = 1
+  // Local wizard scratchpad — committed to global state on Finish.
+  let wiz = {
+    setupType: 'translate',
+    subtitleChoice: 'v3',        // v3 | osKey | wyzie
+    osApiKey: '',
+    osUserAgent: '',
+    wyzieKey: '',
+    translationChoice: 'gtranslate', // gtranslate | gemini
+    geminiKey: '',
+    sourceLang: state.sourceLang || 'en',
+    targetLang: state.targetLang || 'tr',
+    dualLanguage: !!state.dualLanguageMode,
+    honorifics: !!state.preserveHonorifics,
+  }
+
+  function open() {
+    overlay.style.display = 'flex'
+    currentStep = 1
+    render()
+    document.body.style.overflow = 'hidden'
+  }
+  function close() {
+    overlay.style.display = 'none'
+    document.body.style.overflow = ''
+    // Show the CTA so the user can re-open if they want
+    if (ctaBox) ctaBox.style.display = 'flex'
+  }
+
+  function setStep(n) {
+    currentStep = Math.max(1, Math.min(TOTAL_STEPS, n))
+    render()
+  }
+
+  function render() {
+    stepNumEl.textContent = currentStep
+    progressEl.style.width = (currentStep / TOTAL_STEPS * 100) + '%'
+    backBtn.disabled = currentStep === 1
+    nextBtn.textContent = currentStep === TOTAL_STEPS ? '🚀 Install in Stremio' : 'İleri →'
+    bodyEl.innerHTML = STEPS[currentStep - 1]()
+    wireStepHandlers()
+  }
+
+  // ─── Step renderers ───────────────────────────────────────────────────
+  const STEPS = [
+    // Step 1 — Setup type
+    () => `
+      <h3>SmartSubs TR'ye hoş geldin 👋</h3>
+      <p class="qs-subtitle">Stremio için yapay zekayla Türkçe altyazı üretici. 4 adımda kurulumu bitirelim.</p>
+      <p class="qs-subtitle" style="margin-bottom:14px;">Ne yapmak istiyorsun?</p>
+      <button type="button" class="qs-choice ${wiz.setupType === 'translate' ? 'selected' : ''}" data-choice="translate">
+        <div class="qs-choice-title">🌐 Türkçeye çevir <span class="qs-pill">Önerilen</span></div>
+        <div class="qs-choice-desc">İngilizce altyazıları AI ile Türkçeye çevirir. Stremio'da Inception gibi bir film aç → "Türkçe (AI)" altyazı seçeneği çıkar.</div>
+      </button>
+      <button type="button" class="qs-choice ${wiz.setupType === 'fetch' ? 'selected' : ''}" data-choice="fetch">
+        <div class="qs-choice-title">📥 Sadece altyazı getir</div>
+        <div class="qs-choice-desc">Mevcut Türkçe altyazıları aggregator'lardan çek, AI çevirisi yok. Wyzie / OpenSubtitles üzerinden.</div>
+      </button>
+    `,
+
+    // Step 2 — Subtitle source + (if translate) AI provider
+    () => {
+      const wantsTranslation = wiz.setupType === 'translate'
+      return `
+        <h3>Altyazı kaynağı + ${wantsTranslation ? 'çeviri' : 'tek'} sağlayıcısı</h3>
+        <p class="qs-subtitle">Nereden altyazı alacağımızı ve ${wantsTranslation ? 'hangi AI ile çevireceğimizi' : 'hangi servisi tercih edeceğini'} seç.</p>
+
+        <div style="font-size:12px;color:var(--text-1);margin:6px 0 8px;font-weight:600;">Altyazı kaynağı</div>
+        <button type="button" class="qs-choice ${wiz.subtitleChoice === 'v3' ? 'selected' : ''}" data-choice-sub="v3">
+          <div class="qs-choice-title">🎬 OpenSubtitles V3 Proxy <span class="qs-pill">Anahtarsız</span></div>
+          <div class="qs-choice-desc">Stremio'nun resmi proxy'si. Anlık çalışır, key gerekmez. Rate-limit paylaşımlı.</div>
+        </button>
+        <button type="button" class="qs-choice ${wiz.subtitleChoice === 'osKey' ? 'selected' : ''}" data-choice-sub="osKey">
+          <div class="qs-choice-title">🔑 OpenSubtitles Consumer Key <span class="qs-pill" style="background:rgba(52,211,153,0.18);color:var(--success);">Ücretsiz</span></div>
+          <div class="qs-choice-desc">2 dakikada al → daha yüksek limit + hız. opensubtitles.com hesabı yeter.</div>
+        </button>
+        ${wiz.subtitleChoice === 'osKey' ? `
+          <div class="qs-input-row">
+            <label>OpenSubtitles API Key</label>
+            <input class="input mono" type="text" id="qsOsKey" placeholder="api key..." value="${escapeHtml(wiz.osApiKey)}" autocomplete="off">
+            <a class="get-key-btn" href="https://opensubtitles.com/consumers" target="_blank" rel="noopener" style="display:inline-block;margin-top:6px;font-size:11px;">🔑 Key al</a>
+          </div>
+          <div class="qs-input-row">
+            <label>User-Agent (consumer'ında belirttiğin)</label>
+            <input class="input mono" type="text" id="qsOsUA" placeholder="MyApp v1.0" value="${escapeHtml(wiz.osUserAgent)}">
+          </div>
+        ` : ''}
+
+        ${wantsTranslation ? `
+          <div style="font-size:12px;color:var(--text-1);margin:18px 0 8px;font-weight:600;">Çeviri sağlayıcısı</div>
+          <button type="button" class="qs-choice ${wiz.translationChoice === 'gtranslate' ? 'selected' : ''}" data-choice-tx="gtranslate">
+            <div class="qs-choice-title">🆓 Google Translate <span class="qs-pill">Anahtarsız</span></div>
+            <div class="qs-choice-desc">Anlık çalışır, ücretsiz, key gerekmez. Kalite Gemini'den hafif düşük ama yeterli.</div>
+          </button>
+          <button type="button" class="qs-choice ${wiz.translationChoice === 'gemini' ? 'selected' : ''}" data-choice-tx="gemini">
+            <div class="qs-choice-title">✨ Google Gemini <span class="qs-pill" style="background:rgba(52,211,153,0.18);color:var(--success);">Daha kaliteli</span></div>
+            <div class="qs-choice-desc">Ücretsiz tier (günde 1500 istek). Doğal Türkçe, deyim+ton çevirisi daha iyi.</div>
+          </button>
+          ${wiz.translationChoice === 'gemini' ? `
+            <div class="qs-input-row">
+              <label>Gemini API Key (AIza... ile başlar)</label>
+              <input class="input mono" type="text" id="qsGemKey" placeholder="AIzaSy..." value="${escapeHtml(wiz.geminiKey)}" autocomplete="off">
+              <a class="get-key-btn" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="display:inline-block;margin-top:6px;font-size:11px;">🔑 Key al — aistudio.google.com</a>
+            </div>
+          ` : ''}
+        ` : ''}
+      `
+    },
+
+    // Step 3 — Languages + optional extras
+    () => `
+      <h3>Dil + ekstra</h3>
+      <p class="qs-subtitle">Hangi dilden hangi dile çeviri yapacağız?</p>
+
+      <div class="qs-input-row">
+        <label>Kaynak dil (altyazıların geldiği dil)</label>
+        <select class="input" id="qsSrcLang">
+          <option value="en" ${wiz.sourceLang === 'en' ? 'selected' : ''}>English (en) — default</option>
+          <option value="ja" ${wiz.sourceLang === 'ja' ? 'selected' : ''}>Japanese (ja) — anime için</option>
+          <option value="ko" ${wiz.sourceLang === 'ko' ? 'selected' : ''}>Korean (ko)</option>
+          <option value="es" ${wiz.sourceLang === 'es' ? 'selected' : ''}>Spanish (es)</option>
+          <option value="fr" ${wiz.sourceLang === 'fr' ? 'selected' : ''}>French (fr)</option>
+          <option value="de" ${wiz.sourceLang === 'de' ? 'selected' : ''}>German (de)</option>
+        </select>
+      </div>
+      <div class="qs-input-row">
+        <label>Hedef dil</label>
+        <select class="input" id="qsTgtLang">
+          <option value="tr" ${wiz.targetLang === 'tr' ? 'selected' : ''}>Türkçe (tr) — default</option>
+          <option value="en" ${wiz.targetLang === 'en' ? 'selected' : ''}>English (en)</option>
+          <option value="es" ${wiz.targetLang === 'es' ? 'selected' : ''}>Spanish (es)</option>
+        </select>
+      </div>
+
+      ${wiz.setupType === 'translate' ? `
+        <div style="font-size:12px;color:var(--text-1);margin:20px 0 8px;font-weight:600;">İsteğe bağlı</div>
+        <label style="display:flex;align-items:center;gap:10px;padding:10px;background:var(--bg-row);border-radius:8px;margin-bottom:8px;cursor:pointer;">
+          <input type="checkbox" id="qsDual" ${wiz.dualLanguage ? 'checked' : ''}>
+          <span style="font-size:13px;"><strong>📚 Dual-language mode</strong><br><span style="color:var(--text-2);font-size:11px;">Orijinal İngilizce alt satırda küçük renkle gösterir — dil öğrenmek için.</span></span>
+        </label>
+        ${wiz.sourceLang === 'ja' ? `
+          <label style="display:flex;align-items:center;gap:10px;padding:10px;background:var(--bg-row);border-radius:8px;cursor:pointer;">
+            <input type="checkbox" id="qsHon" ${wiz.honorifics ? 'checked' : ''}>
+            <span style="font-size:13px;"><strong>🍙 Honorifics koru</strong><br><span style="color:var(--text-2);font-size:11px;">-san, -kun, -chan, senpai, sensei çevrilmeden kalır.</span></span>
+          </label>
+        ` : ''}
+      ` : ''}
+    `,
+
+    // Step 4 — Summary + Install
+    () => {
+      const subLabel = wiz.subtitleChoice === 'v3' ? 'OpenSubtitles V3 Proxy (anahtarsız)' :
+                       wiz.subtitleChoice === 'osKey' ? 'OpenSubtitles Consumer Key' : 'Wyzie'
+      const txLabel = wiz.setupType === 'fetch' ? '(çeviri yok — sadece fetch)' :
+                      wiz.translationChoice === 'gtranslate' ? 'Google Translate (anahtarsız)' : 'Google Gemini'
+      return `
+        <h3>Hazır! 🎉</h3>
+        <p class="qs-subtitle">Ayarlarını gözden geçir. "Install in Stremio" butonu seni Stremio'ya yönlendirir.</p>
+        <div class="qs-summary">
+          <div class="qs-summary-row"><span class="qs-key">Mode</span><strong>${wiz.setupType === 'translate' ? 'AI Çevirisi' : 'Sadece fetch'}</strong></div>
+          <div class="qs-summary-row"><span class="qs-key">Altyazı kaynağı</span><strong>${subLabel}</strong></div>
+          ${wiz.setupType === 'translate' ? `<div class="qs-summary-row"><span class="qs-key">Çeviri</span><strong>${txLabel}</strong></div>` : ''}
+          <div class="qs-summary-row"><span class="qs-key">Dil</span><strong>${wiz.sourceLang.toUpperCase()} → ${wiz.targetLang.toUpperCase()}</strong></div>
+          ${wiz.dualLanguage ? `<div class="qs-summary-row"><span class="qs-key">Dual-language</span><strong>✓ Açık</strong></div>` : ''}
+          ${wiz.honorifics ? `<div class="qs-summary-row"><span class="qs-key">Honorifics</span><strong>✓ Korunacak</strong></div>` : ''}
+        </div>
+        <p style="font-size:11.5px;color:var(--text-2);margin-top:14px;line-height:1.55;">İleri butonuna bastığında install URL otomatik üretilir ve Stremio açılır. iOS'taysan URL panoya kopyalanır.</p>
+      `
+    },
+  ]
+
+  function wireStepHandlers() {
+    // Step 1 choice clicks
+    bodyEl.querySelectorAll('[data-choice]').forEach(el => {
+      el.addEventListener('click', () => {
+        wiz.setupType = el.dataset.choice
+        render()
+      })
+    })
+    // Step 2 subtitle choice
+    bodyEl.querySelectorAll('[data-choice-sub]').forEach(el => {
+      el.addEventListener('click', () => {
+        wiz.subtitleChoice = el.dataset.choiceSub
+        render()
+      })
+    })
+    // Step 2 translation choice
+    bodyEl.querySelectorAll('[data-choice-tx]').forEach(el => {
+      el.addEventListener('click', () => {
+        wiz.translationChoice = el.dataset.choiceTx
+        render()
+      })
+    })
+    // Step 2 inputs
+    const osKey = bodyEl.querySelector('#qsOsKey')
+    if (osKey) osKey.addEventListener('input', e => { wiz.osApiKey = e.target.value })
+    const osUA = bodyEl.querySelector('#qsOsUA')
+    if (osUA) osUA.addEventListener('input', e => { wiz.osUserAgent = e.target.value })
+    const gemKey = bodyEl.querySelector('#qsGemKey')
+    if (gemKey) gemKey.addEventListener('input', e => { wiz.geminiKey = e.target.value })
+    // Step 3 inputs
+    const srcLang = bodyEl.querySelector('#qsSrcLang')
+    if (srcLang) srcLang.addEventListener('change', e => { wiz.sourceLang = e.target.value; render() })
+    const tgtLang = bodyEl.querySelector('#qsTgtLang')
+    if (tgtLang) tgtLang.addEventListener('change', e => { wiz.targetLang = e.target.value })
+    const dual = bodyEl.querySelector('#qsDual')
+    if (dual) dual.addEventListener('change', e => { wiz.dualLanguage = e.target.checked })
+    const hon = bodyEl.querySelector('#qsHon')
+    if (hon) hon.addEventListener('change', e => { wiz.honorifics = e.target.checked })
+  }
+
+  function commitToState() {
+    state.sourceLang = wiz.sourceLang
+    state.targetLang = wiz.targetLang
+    state.dualLanguageMode = wiz.dualLanguage
+    state.preserveHonorifics = wiz.honorifics
+    // Subtitle providers
+    state.subtitleProviders.opensubtitles.enabled = true
+    state.subtitleProviders.opensubtitles.impl = wiz.subtitleChoice === 'osKey' ? 'apikey' : 'v3'
+    if (wiz.subtitleChoice === 'osKey') {
+      state.subtitleProviders.opensubtitles.apiKey = wiz.osApiKey
+      state.subtitleProviders.opensubtitles.userAgent = wiz.osUserAgent
+    }
+    // Translation providers — turn them all off first, then enable the chosen one
+    for (const id of Object.keys(state.translationProviders)) {
+      state.translationProviders[id].enabled = false
+    }
+    if (wiz.setupType === 'translate') {
+      const choice = wiz.translationChoice
+      if (choice === 'gtranslate') {
+        state.translationProviders.gtranslate.enabled = true
+      } else if (choice === 'gemini') {
+        state.translationProviders.gemini.enabled = true
+        if (wiz.geminiKey) {
+          state.translationProviders.gemini.apiKeys = [wiz.geminiKey]
+        }
+      }
+    }
+    saveState()
+    renderAll()
+  }
+
+  async function finishAndInstall() {
+    commitToState()
+    close()
+    setStatus('✓ Quick Setup tamam — install hazırlanıyor...', 'info')
+    // Trigger the existing Install flow
+    const installBtn = document.getElementById('installBtn')
+    if (installBtn) installBtn.click()
+  }
+
+  // ─── Event wiring ────────────────────────────────────────────────────
+  nextBtn.addEventListener('click', () => {
+    if (currentStep < TOTAL_STEPS) {
+      // Light validation
+      if (currentStep === 2 && wiz.setupType === 'translate' && wiz.translationChoice === 'gemini' && !wiz.geminiKey.trim()) {
+        setStatus('Gemini key gir veya Google Translate seç.', 'error')
+        return
+      }
+      setStep(currentStep + 1)
+    } else {
+      finishAndInstall()
+    }
+  })
+  backBtn.addEventListener('click', () => setStep(currentStep - 1))
+  closeBtn.addEventListener('click', close)
+  skipBtn.addEventListener('click', () => {
+    close()
+    setStatus('Quick Setup kapatıldı — tam panele dön', 'info')
+  })
+  if (ctaBtn) ctaBtn.addEventListener('click', open)
+  overlay.addEventListener('click', e => { if (e.target === overlay) close() })
+
+  // Auto-open on first visit (no LocalStorage v2 + no URL config path)
+  function isFirstVisit() {
+    try {
+      const ls = localStorage.getItem(LS_KEY)
+      const hasUrlCfg = window.location.pathname.match(/^\/[^/]+\/configure\/?$/)
+      return !ls && !hasUrlCfg
+    } catch (_) { return false }
+  }
+  if (isFirstVisit()) {
+    setTimeout(open, 400)
+  } else if (ctaBox) {
+    ctaBox.style.display = 'flex'
   }
 })()
 </script>
