@@ -704,7 +704,23 @@
   <div class="header">
     <div class="logo-wrap"><h1 class="logo">SmartSubs TR</h1></div>
     <div class="subtitle">AI-translated Turkish subtitles for Stremio · Mobile-first</div>
-    <div class="version-pill" id="versionPill">v…</div>
+    <div class="version-pill" id="versionPill" style="cursor:pointer; user-select:none;" title="Tıkla — son değişiklikler">v…</div>
+  </div>
+
+  <!-- What's new collapsible. Closed by default; clicking the version pill
+       expands a short list of recent changes pulled from /api/version
+       (commits are embedded at build time). -->
+  <div id="whatsNewPanel" style="display:none; margin: -10px 0 20px; padding: 14px 18px; background: rgba(79, 140, 255, 0.06); border: 1px solid rgba(79, 140, 255, 0.25); border-radius: 10px; font-size: 13px; line-height: 1.55;">
+    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom: 8px;">
+      <strong style="color: var(--accent-2);">✨ Yeni Eklenenler</strong>
+      <button type="button" id="whatsNewClose" style="background:none; border:none; color: var(--text-2); cursor:pointer; font-size: 18px; line-height: 1; padding: 0;" aria-label="Kapat">×</button>
+    </div>
+    <ul id="whatsNewList" style="margin: 0; padding-left: 18px; color: var(--text-1);">
+      <li>Loading…</li>
+    </ul>
+    <div style="margin-top: 10px; font-size: 11.5px; color: var(--text-2);">
+      Tam değişiklik geçmişi için: <a id="whatsNewGithub" href="https://github.com/AbdullahPesteli/smart-subs-tr/commits/main" target="_blank" rel="noopener" style="color: var(--accent-2);">GitHub commits</a>
+    </div>
   </div>
 
   <div class="quickstart">
@@ -869,11 +885,23 @@
         </div>
       </div>
 
-      <div class="row" style="margin-top: 14px;">
+      <div class="row grid-2" style="margin-top: 14px;">
         <div>
           <label class="label">Provider Timeout (saniye)</label>
           <input class="input" type="number" id="providerTimeoutSec" min="5" max="60" value="20">
-          <div class="hint">Subtitle/translation provider'ı kaç saniye bekleyecek (5–60). Wyzie/Jimaku/SubSource yavaşsa 30+ dene.</div>
+          <div class="hint">Subtitle/translation provider'ı kaç saniye bekleyecek (5–60).</div>
+        </div>
+        <div>
+          <label class="label">Batch Context (satır)</label>
+          <input class="input" type="number" id="contextTailSize" min="0" max="10" value="4">
+          <div class="hint">Her batch için önceki batch'ten kaç referans satır gönderilsin (0=kapalı, 4=default). Diyalog tutarlılığı için.</div>
+        </div>
+      </div>
+      <div class="row" style="margin-top: 14px;">
+        <div>
+          <label class="label">Mismatch Retries</label>
+          <input class="input" type="number" id="mismatchRetries" min="0" max="3" value="2">
+          <div class="hint">Model yanlış satır sayısı dönerse kaç kez tekrar denenecek (0–3, default 2). Düşük tut → fallback provider'a daha hızlı geç.</div>
         </div>
       </div>
 
@@ -1284,6 +1312,8 @@ function defaultState() {
     batchSize: 50,
     maxParallelBatches: 5,
     providerTimeoutSec: 20,
+    contextTailSize: 4,
+    mismatchRetries: 2,
     // Default: base64 mode (stateless). Render/Fly free tiers wipe the
     // filesystem on every cold start, which would orphan server-side
     // tokens; embedding the config in the URL survives restarts. Token
@@ -1381,6 +1411,8 @@ function mergeConfigInto(fresh, src) {
   fresh.batchSize = src.batchSize ?? fresh.batchSize
   fresh.maxParallelBatches = src.maxParallelBatches ?? fresh.maxParallelBatches
   fresh.providerTimeoutSec = src.providerTimeoutSec ?? fresh.providerTimeoutSec
+  fresh.contextTailSize = src.contextTailSize ?? fresh.contextTailSize
+  fresh.mismatchRetries = src.mismatchRetries ?? fresh.mismatchRetries
   if (Array.isArray(src.translationOrder)) fresh.translationOrder = src.translationOrder.filter(id => typeof id === 'string')
   // Form shape uses `subtitleProviders`/`translationProviders`; wire shape
   // (the encoded URL config) uses `_providers.subtitle`/`_providers.translation`.
@@ -1648,6 +1680,17 @@ function renderTranslationProvider(p) {
           <option value="@cf/mistral/mistral-7b-instruct-v0.2" ${s.model === '@cf/mistral/mistral-7b-instruct-v0.2' ? 'selected' : ''}>Mistral 7B Instruct</option>
         </select>
       ` : ''}
+      ${p.id === 'deepl' ? `
+        <label class="provider-field-label" style="margin-top: 12px;">Formality (sen/siz)</label>
+        <select class="input" data-input="formality">
+          <option value="default" ${(s.formality || 'default') === 'default' ? 'selected' : ''}>Default (otomatik)</option>
+          <option value="more" ${s.formality === 'more' ? 'selected' : ''}>More formal (siz, resmi)</option>
+          <option value="less" ${s.formality === 'less' ? 'selected' : ''}>Less formal (sen, samimi)</option>
+          <option value="prefer_more" ${s.formality === 'prefer_more' ? 'selected' : ''}>Prefer more (mümkünse siz)</option>
+          <option value="prefer_less" ${s.formality === 'prefer_less' ? 'selected' : ''}>Prefer less (mümkünse sen)</option>
+        </select>
+        <div class="provider-field-hint">Türkçe'de sen/siz seçimini kontrol eder. Resmi içerik için "more", arkadaş diyaloğu için "less".</div>
+      ` : ''}
       ${p.keyUrl ? `
         <div style="margin-top: 10px;"><a class="get-key-btn" href="${escapeHtml(p.keyUrl)}" target="_blank" rel="noopener">🔑 Get key</a></div>
         <div class="provider-field-hint">${escapeHtml(p.keyUrlLabel || p.keyUrl)}</div>
@@ -1699,6 +1742,10 @@ function renderAll() {
   document.getElementById('maxParallelBatches').value = state.maxParallelBatches
   const ptEl = document.getElementById('providerTimeoutSec')
   if (ptEl) ptEl.value = state.providerTimeoutSec
+  const ctsEl = document.getElementById('contextTailSize')
+  if (ctsEl) ctsEl.value = state.contextTailSize
+  const mrEl = document.getElementById('mismatchRetries')
+  if (mrEl) mrEl.value = state.mismatchRetries
   document.querySelectorAll('[data-pref]').forEach(s => {
     const k = s.dataset.pref
     s.classList.toggle('on', !!state[k])
@@ -2021,6 +2068,16 @@ if (ptInput) {
   ptInput.addEventListener('input', e => { state.providerTimeoutSec = +e.target.value || 20; saveState() })
   ptInput.addEventListener('blur', e => { state.providerTimeoutSec = clampNumberInput(e.target, 20); saveState() })
 }
+const ctsInput = document.getElementById('contextTailSize')
+if (ctsInput) {
+  ctsInput.addEventListener('input', e => { state.contextTailSize = +e.target.value || 0; saveState() })
+  ctsInput.addEventListener('blur', e => { state.contextTailSize = clampNumberInput(e.target, 4); saveState() })
+}
+const mrInput = document.getElementById('mismatchRetries')
+if (mrInput) {
+  mrInput.addEventListener('input', e => { state.mismatchRetries = +e.target.value || 0; saveState() })
+  mrInput.addEventListener('blur', e => { state.mismatchRetries = clampNumberInput(e.target, 2); saveState() })
+}
 
 // Model rate-limit warning: when the user picks a model known to be
 // aggressively rate-limited on free tier (currently Gemini Pro family),
@@ -2151,6 +2208,8 @@ function projectStateToBackend() {
     batchSize: state.batchSize,
     maxParallelBatches: state.maxParallelBatches,
     providerTimeoutSec: state.providerTimeoutSec,
+    contextTailSize: state.contextTailSize,
+    mismatchRetries: state.mismatchRetries,
     // Full provider state — this is the canonical config now; flat fields
     // above are legacy fallback for older builds.
     _providers: {
@@ -2262,6 +2321,27 @@ hydrateFromEncrypted().then(updated => { if (updated) renderAll() })
     const b = await r.json()
     const pill = document.getElementById('versionPill')
     if (pill) pill.textContent = 'v' + (b.version || '?')
+    // What's New panel wiring
+    const panel = document.getElementById('whatsNewPanel')
+    const list = document.getElementById('whatsNewList')
+    const closeBtn = document.getElementById('whatsNewClose')
+    const gh = document.getElementById('whatsNewGithub')
+    if (b.repo && gh) gh.href = b.repo + '/commits/main'
+    if (Array.isArray(b.recentChanges) && b.recentChanges.length && list) {
+      list.innerHTML = b.recentChanges.map(c =>
+        `<li><strong>${escapeHtml(c.subject || '')}</strong>${c.short ? ` <span style="color:var(--text-2);font-family:monospace;font-size:11.5px;">${escapeHtml(c.short)}</span>` : ''}</li>`
+      ).join('')
+    } else if (list) {
+      list.innerHTML = '<li>Mevcut sürüm: <strong>v' + escapeHtml(b.version || '?') + '</strong> · ' + escapeHtml(b.commit || 'dev') + '</li>'
+    }
+    if (pill && panel) {
+      pill.addEventListener('click', () => {
+        panel.style.display = panel.style.display === 'none' ? 'block' : 'none'
+      })
+    }
+    if (closeBtn && panel) {
+      closeBtn.addEventListener('click', () => { panel.style.display = 'none' })
+    }
     const footer = document.getElementById('buildFooter')
     if (footer) {
       const dateStr = b.bootTime ? new Date(b.bootTime).toLocaleString('tr-TR', {

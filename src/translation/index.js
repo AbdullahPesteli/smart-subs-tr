@@ -89,6 +89,9 @@ function buildDispatcher(cfg) {
       targetLang: cfg.targetLang,
       batchSize: cfg.batchSize,
       maxParallelBatches: cfg.maxParallelBatches,
+      // Translation tuning (SubMaker-style configurables)
+      contextTailSize: cfg.contextTailSize,   // batch context window size
+      mismatchRetries: cfg.mismatchRetries,   // count-mismatch retry budget
     }
     try {
       slot.instance = slot.module.build(fullCfg)

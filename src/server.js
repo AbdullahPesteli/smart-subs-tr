@@ -147,12 +147,31 @@ function serveConfigure(req, res) {
 // container restarts on each deploy, so SERVER_START is a reasonable proxy
 // for "when was this deployed". RENDER_GIT_COMMIT is auto-set by Render;
 // self-hosted users can pass GIT_SHA at docker build time.
+//
+// recentChanges is read once at boot from `.git/logs/HEAD` if available
+// (Render's git clone keeps the reflog), so the configure UI can show
+// the last few commit subjects in a "What's New" banner.
+function loadRecentChanges() {
+  try {
+    const fs = require('fs')
+    const cp = require('child_process')
+    const out = cp.execFileSync('git',
+      ['log', '--pretty=format:%h|%s', '-n', '5'],
+      { cwd: path.join(__dirname, '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+    )
+    return out.trim().split('\n').map(line => {
+      const [short, ...rest] = line.split('|')
+      return { short, subject: rest.join('|').trim() }
+    }).filter(c => c.subject)
+  } catch (_) { return [] }
+}
 const BUILD_INFO = Object.freeze({
   version: VERSION,
   commit: (process.env.RENDER_GIT_COMMIT || process.env.GIT_SHA || 'dev').slice(0, 7),
   commitFull: process.env.RENDER_GIT_COMMIT || process.env.GIT_SHA || 'dev',
   bootTime: new Date().toISOString(),
   repo: 'https://github.com/AbdullahPesteli/smart-subs-tr',
+  recentChanges: loadRecentChanges(),
 })
 
 // Lightweight build-info endpoint. Configure UI fetches this on load to

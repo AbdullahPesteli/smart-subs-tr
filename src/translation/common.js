@@ -142,12 +142,13 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
   }
 
   // Compute a compact reference window from the previous batch. We take
-  // up to CONTEXT_TAIL lines from the tail so the model sees the most
+  // up to contextTailSize lines from the tail so the model sees the most
   // recent dialogue beat without bloating the prompt. Both source and
-  // (when available) translation are included — SubMaker-style context
-  // batch from ln-620 audit follow-up.
-  const CONTEXT_TAIL = 4
+  // (when available) translation are included.
+  // Configurable via cfg.contextTailSize (0 = disabled, 1-10 normal range).
+  const CONTEXT_TAIL = Math.max(0, Math.min(10, cfg.contextTailSize ?? 4))
   function buildContext(prevSourceLines, prevTranslatedLines) {
+    if (CONTEXT_TAIL === 0) return null
     if (!prevSourceLines || prevSourceLines.length === 0) return null
     const src = prevSourceLines.slice(-CONTEXT_TAIL).join(' / ')
     const trn = prevTranslatedLines && prevTranslatedLines.length
@@ -155,6 +156,10 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
       : null
     return { source: src, translation: trn }
   }
+
+  // How many times to retry a single batch on count-mismatch or model-refusal.
+  // Configurable via cfg.mismatchRetries (0-3, default 2).
+  const MISMATCH_RETRIES = Math.max(0, Math.min(3, cfg.mismatchRetries ?? 2))
 
   async function translateOneBatch(lines, label, prevContext) {
     return withRetry(async () => {
@@ -176,7 +181,7 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
         }
       }
       return out
-    }, { attempts: 2, label })  // Reduced from 3→2 so dispatcher can fall back faster (Cenk #5)
+    }, { attempts: MISMATCH_RETRIES, label })  // user-configurable, defaults to 2
   }
 
   // chunkArray is exported and used in translateBlocks; reuse it for splits.
