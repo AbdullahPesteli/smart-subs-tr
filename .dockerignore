@@ -11,7 +11,10 @@ cache
 .vscode
 .idea
 .claude
+.hex-skills
 cache-test-*
 data-test-*
 *.tmp.*
 README.md
+src/test
+

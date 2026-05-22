@@ -15,9 +15,15 @@ async function testKey({ apiKey }) {
   if (!apiKey || apiKey.length < 12) {
     return { ok: false, message: 'Auth key formatı geçersiz görünüyor' }
   }
+  // We can ONLY check format here — SCS has no public validation endpoint.
+  // Returning ok:true would be misleading (the user thinks their key works,
+  // but we have no idea). Return ok:false with an explicit "unverified"
+  // signal so the UI badges this as warning rather than success.
+  // Audit finding: ln-623 (misleading test result).
   return {
-    ok: true,
-    message: 'Format OK. Gerçek doğrulama Stremio yüklendiğinde yapılır (SCS doğrulama endpoint\'i public değil).',
+    ok: false,
+    unverified: true,
+    message: 'Format uygun görünüyor ama SCS\'in public bir doğrulama endpoint\'i yok — gerçek doğrulama Stremio install\'da olacak. Key\'i şimdilik kaydet.',
   }
 }
 

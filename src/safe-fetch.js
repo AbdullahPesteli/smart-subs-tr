@@ -66,6 +66,12 @@ async function assertSafeUrl(rawUrl, provider, { allowAnyPublicHost = false } = 
   // Resolve once and confirm no private-IP target. This is the actual SSRF
   // defense — even with allowAnyPublicHost, we never let internal services
   // (169.254.169.254 metadata, 127.0.0.1 admin panels, RFC1918) get hit.
+  //
+  // Fail closed: if DNS itself errors (ENOTFOUND, EAI_AGAIN, ESERVFAIL,
+  // socket-level failures), we cannot verify the resolved IP, so we MUST
+  // refuse — otherwise an attacker can game DNS TTL or split-horizon
+  // resolvers to slip a private IP past us between this check and the
+  // actual fetch (classic DNS rebinding). Audit finding: ln-621/ln-628.
   try {
     const records = await dns.lookup(url.hostname, { all: true })
     for (const r of records) {
@@ -75,6 +81,8 @@ async function assertSafeUrl(rawUrl, provider, { allowAnyPublicHost = false } = 
     }
   } catch (err) {
     if (err.message?.includes('safe-fetch:')) throw err
+    // Don't pretend the host is safe when we couldn't resolve it.
+    throw new Error(`safe-fetch: DNS lookup failed for "${url.hostname}": ${err.code || err.message}`)
   }
   return url
 }

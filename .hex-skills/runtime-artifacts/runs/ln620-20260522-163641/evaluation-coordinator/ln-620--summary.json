@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0.0",
+  "summary_kind": "evaluation-coordinator",
+  "run_id": "ln620-20260522-163641",
+  "identifier": "smart-subs-tr-audit",
+  "producer_skill": "ln-620-codebase-auditor",
+  "produced_at": "2026-05-22T13:50:00Z",
+  "payload": {
+    "status": "completed",
+    "final_result": "pass_with_followups",
+    "report_path": ".hex-skills/runtime-artifacts/runs/ln620-20260522-163641/audit-report/ln-620--final-report.md",
+    "worker_count": 9,
+    "issues_total": 18,
+    "severity_counts": {
+      "critical": 3,
+      "high": 3,
+      "medium": 11,
+      "low": 1
+    },
+    "fixes_applied": 12,
+    "deferred": 6,
+    "warnings": [
+      "Workers ln-621 through ln-629 invoked via 4 grouped code-reviewer agents (one agent per overlapping audit domain) rather than 9 individual Skill calls. Aggregation matches the worker-boundaries contract.",
+      "Worker markdown reports were returned inline by agents (Write tool not available to subagents in this session) — coordinator final report incorporates the findings directly."
+    ],
+    "cleanup_verified": true,
+    "metadata": {
+      "stack": "Node.js 20 + Express 4 + Docker on Render free tier",
+      "loc_audited": 7538,
+      "files_audited": 44,
+      "commits_landed_during_audit": ["acbbe34", "b25de11", "a2f8ca1"],
+      "audit_changes_to_land": "pending commit"
+    }
+  }
+}

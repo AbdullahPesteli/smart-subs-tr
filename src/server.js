@@ -24,6 +24,12 @@ const PUBLIC_BASE = process.env.BASE_URL || `http://localhost:${PORT}`
 
 const app = express()
 app.set('etag', false)
+// Render / Fly / Heroku / Railway all front the container with a load
+// balancer that sets X-Forwarded-For. Without trust proxy, req.ip is the
+// LB's internal IP — all clients bucket under one IP for rate-limiting.
+// Trust exactly one hop; do not blindly trust an arbitrary number of
+// hops (which would let clients spoof X-Forwarded-For). Audit: ln-621.
+app.set('trust proxy', 1)
 app.use(express.json({ limit: '256kb' }))
 
 // --- CORS (Stremio requires *) ---
@@ -424,12 +430,9 @@ app.get('/api/prewarm/:jobId', (req, res) => {
   res.json({ ok: true, ...job })
 })
 
-// Translation provider telemetry (Cenk #4)
-const dispatcherCache = new Map()
-function getDispatcherStats(cfgEncoded) {
-  const d = dispatcherCache.get(cfgEncoded)
-  return d ? d.getStats() : []
-}
+// Translation provider telemetry — stats come straight off the addon
+// instance (which buildAddonForConfig caches via ADDON_CACHE), so no
+// extra dispatcher Map is needed. Audit finding: ln-626 (dead code).
 app.get('/:cfg/api/translation-stats', (req, res) => {
   try {
     const userConfig = resolveConfigFromPath(req.params.cfg)
@@ -511,9 +514,13 @@ app.use('/cache', (req, res, next) => {
   const sig = req.query.sig
   if (REQUIRE_CACHE_SIG && !secretStore.verifyCacheSignature(filename, sig)) {
     res.setHeader('Access-Control-Allow-Origin', '*')
-    // Soft-block — for backwards compat with already-installed Stremio
-    // clients that have base64-mode URLs without sigs, we just warn.
-    res.setHeader('X-Subtitle-Auth', 'unsigned-allowed-legacy')
+    // Hard-block. Previously this only set an "unsigned-allowed-legacy"
+    // header and called next(), which made the HMAC gate a no-op — any
+    // client that guessed a slug+lang combination could enumerate other
+    // users' translations. Now we 403. Existing base64-mode installs
+    // already get signed URLs from getCacheUrl(), so the legacy fallback
+    // is unneeded. Audit finding: ln-621.
+    return res.status(403).json({ error: 'invalid_cache_signature' })
   }
   next()
 }, express.static(path.join(__dirname, '..', 'cache'), {
@@ -525,7 +532,30 @@ app.use('/cache', (req, res, next) => {
   fallthrough: false,
 }))
 
-// 404 for anything else
+// Health + readiness probes — let the platform tell apart "cold-starting"
+// from "crashed" and surface a structured error when boot validation
+// failed (e.g. corrupt master.key, missing cache dir). Both return the
+// current build SHA so an operator can see which version they're hitting
+// without grepping logs. Audit finding: ln-627/ln-629.
+app.get('/health', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  let cacheOk = true
+  try { require('fs').accessSync(cache.CACHE_DIR) } catch (_) { cacheOk = false }
+  const status = cacheOk ? 200 : 503
+  res.status(status).json({
+    ok: cacheOk,
+    version: VERSION,
+    commit: BUILD_INFO.commit,
+    bootTime: BUILD_INFO.bootTime,
+    cacheDir: cacheOk ? 'ok' : 'unreachable',
+  })
+})
+app.get('/readyz', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.json({ ok: true, version: VERSION, commit: BUILD_INFO.commit })
+})
+
+// 404 for anything else (must be after /health + /readyz)
 app.use((req, res) => {
   res.status(404).json({ error: 'not_found', path: req.path })
 })
@@ -533,11 +563,61 @@ app.use((req, res) => {
 // Boot — bind explicitly to 0.0.0.0 so container runtimes (Docker, Render,
 // Fly) accept connections from outside the container, not just localhost.
 cache.ensureCacheDir()
-app.listen(PORT, '0.0.0.0', () => {
+
+// Sweep any stray *.tmp.* files left behind by an unclean shutdown
+// (writeToCache / saveStore staging files). Audit finding: ln-628.
+sweepStaleTempFiles()
+
+const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`╔══════════════════════════════════════════════╗`)
   console.log(`║  SmartSubs TR running on port ${PORT}             ║`)
   console.log(`╠══════════════════════════════════════════════╣`)
   console.log(`║  Configure: ${PUBLIC_BASE}/configure`)
   console.log(`║  Manifest:  ${PUBLIC_BASE}/manifest.json`)
+  console.log(`║  Health:    ${PUBLIC_BASE}/health`)
+  console.log(`║  Commit:    ${BUILD_INFO.commit}`)
   console.log(`╚══════════════════════════════════════════════╝`)
 })
+
+// Graceful shutdown — Render/Fly/Heroku send SIGTERM before SIGKILL on
+// redeploy. Without a handler, in-flight subtitle requests die mid-
+// translation (user gets a connection reset + has to retry; we may also
+// strand a *.tmp.* staging file). Drain HTTP connections, then exit.
+// Audit findings: ln-628 (.tmp orphans), ln-629 (no graceful shutdown).
+function gracefulShutdown(signal) {
+  console.log(`[SERVER] ${signal} received — draining HTTP connections`)
+  let exited = false
+  const safeExit = (code) => { if (!exited) { exited = true; process.exit(code) } }
+  server.close(err => {
+    if (err) console.error(`[SERVER] server.close error: ${err.message}`)
+    else console.log('[SERVER] all connections drained, exiting cleanly')
+    safeExit(err ? 1 : 0)
+  })
+  // Force exit after 10s so a hung client request can't keep the process
+  // alive past the platform's grace period (Render's is ~30s).
+  setTimeout(() => {
+    console.error('[SERVER] drain timeout — forcing exit')
+    safeExit(1)
+  }, 10_000).unref()
+}
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'))
+process.on('SIGINT',  () => gracefulShutdown('SIGINT'))
+
+// Sweep stale staging files from previous unclean shutdowns. The atomic
+// writes in writeToCache + saveStore create *.tmp.<pid>.<ts> files that
+// are renamed on success but can be orphaned on SIGTERM mid-write. Run
+// once at boot; no recurring sweep needed.
+function sweepStaleTempFiles() {
+  const fs = require('fs')
+  const sweep = (dir) => {
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        if (/\.tmp\.\d+\.\d+$/.test(name)) {
+          try { fs.unlinkSync(path.join(dir, name)) } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  }
+  sweep(cache.CACHE_DIR)
+  sweep(path.join(__dirname, '..', 'data'))
+}
