@@ -301,8 +301,12 @@ function humanizeProviderMessage(msg) {
   if (jsonMatch) {
     try {
       const obj = JSON.parse(jsonMatch[0])
+      // OS returns `{"errors":["No token in request"],"status":401}` —
+      // array of error strings. Surface the first one.
+      const errArr = Array.isArray(obj?.errors) ? obj.errors.filter(s => typeof s === 'string') : null
       const inner = obj?.error?.message || obj?.message ||
-        (typeof obj?.error === 'string' ? obj.error : null)
+        (typeof obj?.error === 'string' ? obj.error : null) ||
+        (errArr && errArr.length ? errArr.join(' · ') : null)
       if (inner) {
         const prefix = msg.slice(0, jsonMatch.index).trim().replace(/[:\s]+$/, '')
         return prefix ? `${prefix} — ${inner}` : inner
