@@ -10,11 +10,9 @@ const PROVIDERS = {
   subdl: require('./subdl'),
   wyzie: require('./wyzie'),
   jimaku: require('./jimaku'),
-  subsource: require('./subsource'),
-  scs: require('./scs'),
 }
 
-const PRIORITY_ORDER = ['opensubtitles', 'subdl', 'subsource', 'wyzie', 'scs', 'jimaku']
+const PRIORITY_ORDER = ['opensubtitles', 'subdl', 'wyzie', 'jimaku']
 
 function buildDispatcher(cfg) {
   const subCfg = cfg._providers?.subtitle || {}

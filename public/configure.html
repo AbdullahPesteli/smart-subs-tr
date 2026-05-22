@@ -1229,18 +1229,6 @@ const SUBTITLE_PROVIDERS = [
     testable: true,
   },
   {
-    id: 'subsource',
-    name: 'SubSource',
-    icon: '🎞️',
-    desc: 'SubScene halefi. Sinema-kalite release\'ler için iyi.',
-    keyUrl: 'https://subsource.net/account',
-    keyUrlLabel: 'subsource.net/account',
-    status: 'beta',
-    defaultEnabled: false,
-    needsKey: true,
-    testable: true,
-  },
-  {
     id: 'wyzie',
     name: 'Wyzie Subs',
     icon: '🗂️',
@@ -1254,31 +1242,6 @@ const SUBTITLE_PROVIDERS = [
     testable: true,
   },
   {
-    id: 'scs',
-    name: 'Stremio Community Subtitles',
-    icon: '🌐',
-    desc: 'Topluluk küratörlü. Doğrulama endpoint\'i public değil, tam entegrasyon roadmap\'te.',
-    keyUrl: 'https://stremio-community-subtitles.top/',
-    keyUrlLabel: 'stremio-community-subtitles.top',
-    status: 'soon',
-    defaultEnabled: false,
-    needsKey: true,
-    keyLabel: 'SCS Auth Key',
-    keyPlaceholder: 'Enter SCS auth key',
-    keyHint: 'SCS hesabından al: stremio-community-subtitles.top',
-    impl: {
-      label: 'Implementation Type',
-      options: [
-        { id: 'community', name: 'Community (Default)', desc: 'Paylaşılan SCS token. Anahtar gerekmez.' },
-        { id: 'auth', name: 'Auth (Recommended)', desc: 'Kendi SCS auth key\'in. Daha güvenilir, sadece seçtiğin dilleri gönderir.' },
-      ],
-      default: 'community',
-    },
-    // Key input only appears in Auth mode
-    showKeyWhen: (s) => s.impl === 'auth',
-    testable: false, // SCS auth verification not publicly documented
-  },
-  {
     id: 'jimaku',
     name: 'Jimaku (Anime)',
     icon: '🍙',
@@ -1290,31 +1253,13 @@ const SUBTITLE_PROVIDERS = [
     needsKey: true,
     testable: true,
   },
-  {
-    id: 'subsro',
-    name: 'Subs.ro',
-    icon: '📚',
-    desc: 'Romanya merkezli, Avrupa içeriği için iyi.',
-    keyUrl: 'https://subs.ro',
-    keyUrlLabel: 'subs.ro',
-    status: 'soon',
-    defaultEnabled: false,
-    needsKey: true,
-  },
-  {
-    id: 'altyazidb',
-    name: 'AltyaziDB',
-    icon: '🇹🇷',
-    desc: 'Türkçe altyazı veritabanı. Erişim için email başvuru gerekiyor.',
-    keyUrl: 'mailto:eyup.elitass@gmail.com',
-    keyUrlLabel: 'eyup.elitass@gmail.com',
-    status: 'soon',
-    defaultEnabled: false,
-    needsKey: true,
-  },
   // NOTE: Podnapisi, Subf2m, Gestdown, Kitsunekko, YIFY, Animetosho hepsi
   // Wyzie Subs aggregator'ı içinde — ayrı liste tutmak kafa karıştırıcı.
   // Bu siteleri kullanmak istiyorsan Wyzie'yi aç, hepsi gelir.
+  //
+  // Removed in cleanup pass: subsource (API format unverified), scs (stub),
+  // subsro (no backend), altyazidb (no backend). Only verified, working
+  // providers ship in production.
 ]
 
 const TRANSLATION_PROVIDERS = [
@@ -2237,7 +2182,7 @@ const PRESETS = {
   },
   movie: {
     sourceLang: 'en',
-    subtitle: { opensubtitles: true, subdl: true, wyzie: true, subsource: true },
+    subtitle: { opensubtitles: true, subdl: true, wyzie: true },
     note: 'Source = English, tüm major provider\'lar açık (en geniş kapsam).',
   },
 }

@@ -24,7 +24,6 @@ const HOST_ALLOWLISTS = {
     'dl.opensubtitles.org', 'dl.opensubtitles.com',
   ],
   subdl: ['subdl.com', 'api.subdl.com', 'dl.subdl.com'],
-  subsource: ['subsource.net', 'api.subsource.net'],
   wyzie: ['wyzie.io', 'sub.wyzie.io', 'store.wyzie.io', 'docs.wyzie.io'],
   jimaku: ['jimaku.cc'],
   kitsu: ['kitsu.io'],

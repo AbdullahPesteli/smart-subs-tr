@@ -22,7 +22,7 @@ Stremio'nun 30 saniyelik istek timeout'unun içine girecek şekilde, addon iste�
 Kaynak SRT 50 satırlık batch'lere bölünür ve varsayılan 5 paralel istekle çevrilir. 1200 satırlık bir bölüm yaklaşık 25 saniyede tamamlanır. Çeviri sağlayıcı multi-key rotation ile free-tier limitleri arasında otomatik geçiş yapar.
 
 ### Çoklu sağlayıcı, akıllı fallback
-On çeviri ve altı altyazı sağlayıcısı entegre — kullanıcı her biri için öncelik sırası ve fallback chain'i tanımlar. Bir sağlayıcı çökse pipeline aynı request içinde bir sonrakine düşer; istek başarısız olmaz.
+On çeviri ve dört altyazı sağlayıcısı entegre — kullanıcı her biri için öncelik sırası ve fallback chain'i tanımlar. Bir sağlayıcı çökse pipeline aynı request içinde bir sonrakine düşer; istek başarısız olmaz.
 
 ### Stateless deploy
 API key'leri install URL'sinin içinde base64 kodlu olarak taşınır. Sunucu kalıcı durum tutmaz; container restart, deploy ya da migrate edilse install URL'leri çalışmaya devam eder. Ücretsiz host tier'larındaki cold-start davranışı tamamen şeffaftır.
@@ -32,7 +32,7 @@ API key'leri install URL'sinin içinde base64 kodlu olarak taşınır. Sunucu ka
 
 ## Özellik Listesi
 
-- 10 çeviri sağlayıcısı, 6 altyazı kaynağı, dinamik fallback chain
+- 10 çeviri sağlayıcısı, 4 altyazı kaynağı, dinamik fallback chain
 - Token mode (AES-256-GCM şifreli, sunucu-tarafı opaque token) ve base64 mode (stateless) — kullanıcı seçer
 - Multi-key rotation (Gemini, OpenAI, Anthropic, vd. için round-robin)
 - Honorific koruma (Japonca: `-san`, `-kun`, `senpai`, `sensei`)
@@ -118,12 +118,10 @@ smart-subs-tr/
 │   │   ├── gtranslate.js      Google Translate (keyless free)
 │   │   └── …                  Toplam 10 sağlayıcı
 │   ├── subtitle/
-│   │   ├── opensubtitles.js
-│   │   ├── wyzie.js
-│   │   ├── subdl.js
-│   │   ├── subsource.js
-│   │   ├── scs.js
-│   │   ├── jimaku.js
+│   │   ├── opensubtitles.js   OpenSubtitles V1 + V3 proxy
+│   │   ├── wyzie.js           Aggregator (OS, SubF2M, Podnapisi, vd.)
+│   │   ├── subdl.js           SubDL API v1
+│   │   ├── jimaku.js          Jimaku (Anime, Japanese source)
 │   │   └── decode.js          Charset tespit + UTF-8'e çevirim
 │   └── test/                  Unit + integration test'ler
 ├── public/
