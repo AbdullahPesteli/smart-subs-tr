@@ -273,29 +273,42 @@
 
   /* Active state (user toggled ON) — full intensity + gentle "breathing"
      glow so the eye can pick out which providers are live at a glance.
+     Uses .is-active (not .open) to stay independent of the expand/collapse
+     mechanism which also toggles .open on the same element.
      The keyframe is a pure sine via ease-in-out, ~5s cycle so multiple
      active cards don't feel like a strobe. */
-  .provider.open {
+  .provider.is-active {
     opacity: 1;
     filter: none;
-    border-color: rgba(79, 140, 255, 0.42);
+    border-color: rgba(79, 140, 255, 0.55);
+    background: linear-gradient(to right,
+                  rgba(79, 140, 255, 0.06),
+                  var(--bg-row) 14%);
+    /* Always-on subtle inset accent bar (left side) — so even at the
+       trough of the breathing cycle the card still reads as alive. */
+    box-shadow: inset 3px 0 0 0 rgba(79, 140, 255, 0.75),
+                0 0 10px -4px rgba(79, 140, 255, 0.22);
     animation: providerBreathe 5s ease-in-out infinite;
+  }
+  .provider.is-active .provider-icon-wrap {
+    background: rgba(79, 140, 255, 0.22);
   }
   @keyframes providerBreathe {
     0%, 100% {
-      box-shadow: 0 0 0 0 rgba(79, 140, 255, 0);
-      border-color: rgba(79, 140, 255, 0.32);
+      box-shadow: inset 3px 0 0 0 rgba(79, 140, 255, 0.75),
+                  0 0 8px -4px rgba(79, 140, 255, 0.18);
     }
     50% {
-      box-shadow: 0 0 18px -4px rgba(79, 140, 255, 0.32);
-      border-color: rgba(79, 140, 255, 0.55);
+      box-shadow: inset 3px 0 0 0 rgba(79, 140, 255, 1),
+                  0 0 22px -3px rgba(79, 140, 255, 0.45);
     }
   }
   /* Respect users who opt out of motion (WCAG 2.3.3) */
   @media (prefers-reduced-motion: reduce) {
-    .provider.open {
+    .provider.is-active {
       animation: none;
-      box-shadow: 0 0 14px -4px rgba(79, 140, 255, 0.24);
+      box-shadow: inset 3px 0 0 0 rgba(79, 140, 255, 0.8),
+                  0 0 14px -4px rgba(79, 140, 255, 0.28);
     }
   }
 
@@ -1412,7 +1425,12 @@ function renderSubtitleProvider(p) {
   const s = state.subtitleProviders[p.id]
   const disabled = p.status === 'soon'
   const root = document.createElement('div')
-  root.className = 'provider' + (disabled ? ' disabled-row' : '') + (s.enabled ? ' open' : '')
+  // .is-active = always tracks enabled state (drives the breathing glow).
+  // .open     = expand/collapse state (toggled by head click); start open
+  //             when enabled so the user sees the fields immediately.
+  root.className = 'provider'
+    + (disabled ? ' disabled-row' : '')
+    + (s.enabled ? ' is-active open' : '')
   root.dataset.providerId = p.id
 
   const head = document.createElement('div')
@@ -1539,7 +1557,12 @@ function renderTranslationProvider(p) {
   const disabled = p.status === 'soon' || p.status === 'beta'
   const fullyDisabled = p.status === 'soon'
   const root = document.createElement('div')
-  root.className = 'provider' + (fullyDisabled ? ' disabled-row' : '') + (s.enabled ? ' open' : '')
+  // .is-active = always tracks enabled state (drives the breathing glow).
+  // .open     = expand/collapse state (toggled by head click); start open
+  //             when enabled so the user sees the fields immediately.
+  root.className = 'provider'
+    + (fullyDisabled ? ' disabled-row' : '')
+    + (s.enabled ? ' is-active open' : '')
   root.dataset.providerId = p.id
 
   // Up/down arrows show ONLY when this provider is enabled and there are
