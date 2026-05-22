@@ -1487,8 +1487,8 @@ function renderSubtitleProvider(p) {
   if (p.needsUserAgent && (!p.showKeyWhen || p.showKeyWhen(s))) {
     body.innerHTML += `<div class="provider-field">
       <label class="provider-field-label">User-Agent <span style="color: var(--text-2); font-weight: 400;">(opsiyonel)</span></label>
-      <input class="input mono" type="text" placeholder="SmartSubsTR v1.0.0" value="${escapeHtml(s.userAgent)}" data-input="userAgent">
-      <div class="provider-field-hint">OpenSubtitles consumer'ında belirttiğin User-Agent. Boş ise default kullanılır.</div>
+      <input class="input mono" type="text" placeholder="MyApp v1.0.0" value="${escapeHtml(s.userAgent)}" data-input="userAgent">
+      <div class="provider-field-hint">⚠ OpenSubtitles consumer'ınla <strong>aynı</strong> User-Agent'ı yaz. Boş bırakırsan default kullanılır AMA consumer'ında farklı UA varsa OS 401/403 döner. Doğru UA: opensubtitles.com/consumers → consumer'a tıkla → "User-Agent" alanı.</div>
     </div>`
   }
 

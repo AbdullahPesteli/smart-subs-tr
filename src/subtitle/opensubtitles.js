@@ -158,19 +158,37 @@ async function testKey({ apiKey, userAgent }) {
       return { ok: false, message: `V3 testi başarısız: ${err.message}` }
     }
   }
-  const res = await fetch(`${API_BASE}/infos/user`, {
-    headers: { 'Api-Key': apiKey, 'User-Agent': userAgent || 'SmartSubsTR v1.0.0', 'Accept': 'application/json' },
+  // Use the public /subtitles/search endpoint to validate the consumer API
+  // key. /infos/user (the original test target) requires a bearer token from
+  // POST /login, so it always 401s with "No token in request" for users who
+  // only have a consumer key but didn't go through the login flow. Search
+  // only needs the Api-Key header — if the key is valid we get JSON results,
+  // if invalid we get 401/403 from OS.
+  const ua = userAgent || 'SmartSubsTR v1.1.0'
+  const url = `${API_BASE}/subtitles?imdb_id=1375666&languages=en&order_by=download_count&order_direction=desc`
+  const res = await fetch(url, {
+    headers: { 'Api-Key': apiKey, 'User-Agent': ua, 'Accept': 'application/json' },
   })
+  if (res.status === 401 || res.status === 403) {
+    const body = await res.text()
+    // OS rejects when (a) the key is invalid OR (b) the User-Agent doesn't
+    // match the one registered for the consumer at opensubtitles.com.
+    // Both cases land here — give the user both diagnoses.
+    return {
+      ok: false,
+      message: `HTTP ${res.status} — Key yanlış olabilir VEYA User-Agent ${ua === 'SmartSubsTR v1.1.0' ? '(default)' : `"${ua}"`} consumer'ında kayıtlı UA ile eşleşmiyor olabilir. Aşağıdaki "User-Agent" alanına consumer'ında kayıtlı UA'yı yazıp tekrar dene. Detay: ${body.slice(0, 120)}`,
+    }
+  }
   if (!res.ok) {
     const body = await res.text()
-    return { ok: false, message: `HTTP ${res.status}: ${body.slice(0, 120)}` }
+    return { ok: false, message: `HTTP ${res.status}: ${body.slice(0, 160)}` }
   }
-  const json = await res.json()
-  const u = json?.data || {}
+  const json = await res.json().catch(() => ({}))
+  const count = Array.isArray(json?.data) ? json.data.length : 0
   return {
     ok: true,
-    message: `OK. user_id: ${u.user_id ?? '?'}, kalan günlük indirme: ${u.remaining_downloads ?? '?'}`,
-    meta: u,
+    message: `OK. Consumer key geçerli — Inception için ${count} altyazı bulundu.`,
+    meta: { totalCount: json?.total_count, perPage: json?.per_page },
   }
 }
 
