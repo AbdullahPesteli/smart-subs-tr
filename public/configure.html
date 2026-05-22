@@ -1897,7 +1897,10 @@ async function testProviderViaServer(p, s, btn, kind) {
     })
     const json = await res.json()
     applyTestFeedback(btn, input, !!json.ok, 3500)
-    setStatus(`${p.name}: ${json.message}`, json.ok ? 'success' : 'error')
+    // Suffix the message with the server build SHA so we can verify the
+    // user is seeing live-server output, not a cached snapshot.
+    const buildTag = json._build ? ` · build ${json._build}` : ''
+    setStatus(`${p.name}: ${json.message}${buildTag}`, json.ok ? 'success' : 'error')
     setTimeout(() => { btn.textContent = orig; btn.disabled = false }, 3500)
   } catch (err) {
     applyTestFeedback(btn, input, false, 3500)

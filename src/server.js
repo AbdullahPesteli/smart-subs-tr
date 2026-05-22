@@ -231,6 +231,12 @@ function rateLimitTestProvider(req, res, next) {
 // when they happen to share an id; if absent we try subtitle first, then
 // translation, since subtitle keys are tested more often.
 app.post('/api/test-provider', rateLimitTestProvider, async (req, res) => {
+  // Mobile Safari + some intermediaries cache POST results aggressively when
+  // the same body is sent twice. Force a hard no-cache so every Test click
+  // actually round-trips to the upstream provider.
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+  res.set('Pragma', 'no-cache')
+  res.set('Expires', '0')
   const { provider, kind, apiKey, userAgent, accountId } = req.body || {}
   if (!provider) return res.status(400).json({ ok: false, message: 'provider param required' })
 
@@ -246,7 +252,14 @@ app.post('/api/test-provider', rateLimitTestProvider, async (req, res) => {
       result = await translationProviders.testProvider(provider, payload)
     }
   }
-  res.json({ ...result, message: humanizeProviderMessage(result.message) })
+  res.json({
+    ...result,
+    message: humanizeProviderMessage(result.message),
+    // Diagnostic: timestamp + build SHA so the user can verify each Test
+    // click actually hit the latest server code, not a cached old response.
+    _ts: new Date().toISOString(),
+    _build: BUILD_INFO.commit,
+  })
 })
 
 // Turn raw HTTP error bodies into a clean single-line message. Providers
