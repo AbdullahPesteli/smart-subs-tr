@@ -3134,19 +3134,21 @@ function setStatus(msg, kind) {
 
 // Global delegated handler for ALL external links (target="_blank").
 //
-// User feedback: "get key safariyi tetiklesin harici şuuan varolan
-// sekmenin içinde açıyo yeni sekmede aç komutu göndericek aslında
-// mantıken" (Get key should trigger Safari externally, currently
-// opens in the existing tab; should send 'open in new tab' command
-// logically).
+// User feedback (recurring): "get key butonları harici olarak açmıyo,
+// direk safariye yönlendirsin aktif panelin üzerinde açmasın."
 //
-// Strategy: DON'T preventDefault. Let the browser handle the click
-// natively — in iOS WKWebView the host app's navigation delegate
-// decides whether to open Safari externally. If after 1 second the
-// page is still visible AND focus is still on it, the link click
-// didn't take the user anywhere (silent fail). Auto-copy the URL to
-// clipboard and show a toast as the fallback. No modal, no nav-away,
-// just two paths: external Safari OR clipboard + toast.
+// Stremio iOS uses WKWebView which by default opens target="_blank"
+// links INSIDE the app's own sandbox webview — no URL bar, no tab
+// management, kullanıcı configure panelinden kopuyor. The x-safari-
+// https:// URL scheme is iOS-specific and forces the system Safari
+// app to handle the URL, bypassing any in-app webview.
+//
+// Strategy:
+//   - iOS + https link → rewrite to x-safari-https:// and navigate.
+//     iOS hands the URL to Safari externally; our page stays put.
+//   - Anything else → native target="_blank" (works on desktop / web)
+//   - Watchdog: if 1.2s later we're still here AND focus is here,
+//     the URL scheme wasn't recognized; copy to clipboard + toast.
 document.addEventListener('click', (e) => {
   const link = e.target.closest('a[target="_blank"]')
   if (!link) return
@@ -3155,27 +3157,42 @@ document.addEventListener('click', (e) => {
   if (e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) return
   const href = link.getAttribute('href')
   if (!href || href.startsWith('#') || href.startsWith('javascript:')) return
-  // DO NOT preventDefault — let the browser handle natively. In iOS
-  // WKWebView (Stremio in-app, Omni) the host app's navigation policy
-  // decides between in-tab open and external Safari. Plain
-  // <a target="_blank"> is the only way to potentially trigger Safari.
-  // After 1.2 sec, if the page is STILL here (browser didn't navigate
-  // anywhere, Safari didn't open), copy URL to clipboard + toast as
-  // graceful fallback. No modal, no form-state loss.
+
+  // iOS-only: force-open in system Safari via x-safari-https:// scheme.
+  // This is the only reliable way to escape Stremio iOS / Omni / Safari
+  // ITP-restricted webviews where target="_blank" opens in-app.
+  if (IS_IOS && href.startsWith('https://')) {
+    e.preventDefault()
+    const safariUrl = 'x-safari-' + href  // → x-safari-https://...
+    const hrefBefore = window.location.href
+    let leftPage = false
+    const onVis = () => { if (document.hidden) leftPage = true }
+    document.addEventListener('visibilitychange', onVis, { once: true })
+    window.location.href = safariUrl
+    setTimeout(() => {
+      document.removeEventListener('visibilitychange', onVis)
+      if (leftPage || window.location.href !== hrefBefore) return  // Safari opened
+      try {
+        navigator.clipboard.writeText(href).then(() => {
+          setStatus(`🔗 Safari açılmadı — link pano'ya kopyalandı: ${href.slice(0, 50)}…`, 'info')
+        }).catch(() => setStatus(`🔗 Link açılamadı. URL: ${href}`, 'error'))
+      } catch (_) { setStatus(`🔗 Link açılamadı. URL: ${href}`, 'error') }
+    }, 1200)
+    return
+  }
+
+  // Non-iOS: let the browser handle target="_blank" natively (desktop
+  // and Android both open in new tab without help). Same clipboard
+  // fallback after 1.2s in case the click silently fails.
   const hrefBefore = window.location.href
   setTimeout(() => {
-    if (document.hidden) return  // user went elsewhere — link worked
-    if (window.location.href !== hrefBefore) return  // navigated away
-    // Page is still here, link click didn't take us anywhere.
+    if (document.hidden) return
+    if (window.location.href !== hrefBefore) return
     try {
       navigator.clipboard.writeText(href).then(() => {
-        setStatus(`🔗 Link pano'ya kopyalandı (Safari'de yapıştır): ${href.slice(0, 50)}…`, 'info')
-      }).catch(() => {
-        setStatus(`🔗 Link açılamadı. URL: ${href}`, 'error')
-      })
-    } catch (_) {
-      setStatus(`🔗 Link açılamadı. URL: ${href}`, 'error')
-    }
+        setStatus(`🔗 Link pano'ya kopyalandı (tarayıcıda yapıştır): ${href.slice(0, 50)}…`, 'info')
+      }).catch(() => setStatus(`🔗 Link açılamadı. URL: ${href}`, 'error'))
+    } catch (_) { setStatus(`🔗 Link açılamadı. URL: ${href}`, 'error') }
   }, 1200)
 }, false)
 
