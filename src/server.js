@@ -174,6 +174,10 @@ const BUILD_INFO = Object.freeze({
   repo: 'https://github.com/AbdullahPesteli/smart-subs-tr',
   recentChanges: loadRecentChanges(),
 })
+// Let error-log enrich auto-filed GitHub issues with the running build
+// SHA + boot time, so the issue title/body shows exactly which version
+// produced the error (helpful when chasing regressions across deploys).
+errorLog.setBuildInfoProvider(() => BUILD_INFO)
 
 // Lightweight build-info endpoint. Configure UI fetches this on load to
 // display the live commit + boot time in the footer, so users can tell at

@@ -11,7 +11,12 @@
 const MAX_ENTRIES = 50
 const ring = []
 
-// Push a new error. Auto-trims to MAX_ENTRIES.
+// Push a new error. Auto-trims to MAX_ENTRIES. If GITHUB_TOKEN is set
+// and severity=error, also fires off a GitHub Issue (async, fire-and-
+// forget — never blocks the caller).
+let ghIssues = null  // Lazy-loaded so the module is usable without it
+let getBuildInfo = null  // Injected by server.js after boot
+function setBuildInfoProvider(fn) { getBuildInfo = fn }
 function record({ source, severity = 'error', message, context }) {
   if (typeof message !== 'string' || !message) return
   const entry = {
@@ -23,6 +28,20 @@ function record({ source, severity = 'error', message, context }) {
   }
   ring.push(entry)
   if (ring.length > MAX_ENTRIES) ring.splice(0, ring.length - MAX_ENTRIES)
+  // Fire GitHub Issue for critical errors. Lazy-require so error-log
+  // stays usable in test environments that don't want network calls.
+  if (severity === 'error') {
+    if (!ghIssues) {
+      try { ghIssues = require('./github-issues') } catch (_) { ghIssues = { ENABLED: false } }
+    }
+    if (ghIssues.ENABLED) {
+      // Pass the last 10 entries as recent context for the issue body.
+      const recent = ring.slice(-10).reverse()
+      const buildInfo = typeof getBuildInfo === 'function' ? getBuildInfo() : null
+      ghIssues.maybeOpenIssue(entry, { buildInfo, recentErrors: recent })
+        .catch(err => console.error(`[ERROR-LOG] GH integration threw: ${err.message}`))
+    }
+  }
   return entry
 }
 
@@ -64,5 +83,6 @@ module.exports = {
   list,
   clear,
   size,
+  setBuildInfoProvider,
   MAX_ENTRIES,
 }
