@@ -40,6 +40,9 @@ const HOST_ALLOWLISTS = {
   // or self-hosted). Public instance is known; self-hosted requires
   // allowAnyPublicHost flag to be passed by the caller.
   mediafusion: ['mediafusion.elfhosted.com', 'elfhosted.com'],
+  // Cinemeta: Stremio's official metadata service. Used by the RD
+  // torrent matcher to resolve imdb id → series/movie title.
+  cinemeta: ['v3-cinemeta.strem.io', 'cinemeta.strem.io', 'strem.io'],
 }
 
 function hostMatches(host, allowSuffixes) {

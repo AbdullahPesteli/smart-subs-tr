@@ -22,7 +22,9 @@
     "@google/generative-ai": "^0.21.0",
     "dotenv": "^16.4.5",
     "express": "^4.21.1",
+    "get-tracks-data": "^0.8.2",
     "iconv-lite": "^0.7.2",
+    "matroska-subtitles": "^3.3.2",
     "node-fetch": "^2.7.0"
   },
   "devDependencies": {

@@ -3,25 +3,15 @@
 // Real-Debrid REST API v1 client.
 //
 // Used by the addon to fetch direct file URLs for the user's chosen
-// release, which lets us issue Range requests on the actual MKV/MP4
-// container and extract embedded subtitle tracks. The embedded sub is
-// (by definition) perfectly synced with the file the user is watching,
-// so this eliminates the offset/drift problem that plagues imdb-based
-// subtitle lookup.
+// release, which lets us Range-fetch the MKV/MP4 container and extract
+// embedded subtitle tracks (perfect sync, no offset).
 //
 // API docs: https://api.real-debrid.com/
 // Authentication: personal API token from https://real-debrid.com/apitoken
 // Header: `Authorization: Bearer <token>`
-//
-// This module is intentionally narrow — only the endpoints we need:
-//   - testToken()         -> validate a token via /user
-//   - addMagnet()         -> upload a magnet, get torrent id
-//   - getTorrentInfo()    -> get file list + status
-//   - selectFiles()       -> select which files to include
-//   - unrestrictLink()    -> turn a debrid link into a direct download URL
-//
-// All methods use safe-fetch with the 'realdebrid' provider allowlist,
-// hard timeouts, and bounded response sizes — same as other providers.
+// Rate limit: 250 req/min per token. We don't actively throttle since
+// our access pattern is bursty (a handful of calls per subtitle request)
+// but we surface 429s clearly so the operator can spot abuse patterns.
 
 const { safeFetch } = require('../safe-fetch')
 
@@ -35,38 +25,55 @@ function authHeaders(token) {
   }
 }
 
-// Test whether a token is valid by hitting /user. Returns a structured
-// result the configure UI can render directly:
-//   ok=true  -> { ok, username, premium_days_left, email }
-//   ok=false -> { ok, message }
+// Form-encode a body for POST endpoints. RD's API uses
+// application/x-www-form-urlencoded, NOT JSON, for write operations.
+function formBody(obj) {
+  return Object.entries(obj)
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
+    .join('&')
+}
+
+// Common error mapping — translates RD's HTTP responses to a structured
+// {ok, message} shape so callers don't have to re-write switch statements.
+async function rdRequest(token, path, opts = {}) {
+  const { method = 'GET', body, timeoutMs = DEFAULT_TIMEOUT_MS } = opts
+  const fetchOpts = {
+    method,
+    headers: { ...authHeaders(token) },
+  }
+  if (body) {
+    fetchOpts.body = formBody(body)
+    fetchOpts.headers['Content-Type'] = 'application/x-www-form-urlencoded'
+  }
+  const res = await safeFetch(`${BASE}${path}`, fetchOpts, {
+    provider: 'realdebrid',
+    timeoutMs,
+  })
+  if (res.status === 401) throw new Error('RD 401: token invalid or expired')
+  if (res.status === 403) throw new Error('RD 403: premium required')
+  if (res.status === 429) throw new Error('RD 429: rate limited (250 req/min cap)')
+  if (res.status === 503) throw new Error('RD 503: service unavailable (peak hours? retry)')
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(`RD HTTP ${res.status}: ${text.slice(0, 200)}`)
+  }
+  // 204 No Content has no body
+  if (res.status === 204) return null
+  return res.json()
+}
+
+// === Public API ===
+
 async function testToken(token) {
   if (!token || typeof token !== 'string' || token.length < 20) {
     return { ok: false, message: 'Token boş veya geçersiz format' }
   }
   try {
-    const res = await safeFetch(`${BASE}/user`, {
-      headers: authHeaders(token),
-    }, { provider: 'realdebrid', timeoutMs: DEFAULT_TIMEOUT_MS })
-
-    if (res.status === 401) {
-      return { ok: false, message: 'Token geçersiz (401) — real-debrid.com/apitoken adresinden yenisini al' }
-    }
-    if (res.status === 403) {
-      return { ok: false, message: 'Premium hesap gerekli (403) — Free hesaplar API erişimi alamaz' }
-    }
-    if (!res.ok) {
-      return { ok: false, message: `HTTP ${res.status} — Real-Debrid API'sine ulaşılamadı` }
-    }
-    const data = await res.json()
-    // /user response shape:
-    //   { id, username, email, points, locale, avatar, type, premium, expiration }
-    // premium = seconds left (0 = expired/free)
+    const data = await rdRequest(token, '/user')
+    // premium = seconds remaining (0 = expired/free)
     const premium = Number(data.premium || 0)
     if (premium <= 0) {
-      return {
-        ok: false,
-        message: 'Premium aboneliğin bitmiş — Real-Debrid hesabını yenile',
-      }
+      return { ok: false, message: 'Premium aboneliğin bitmiş — Real-Debrid hesabını yenile' }
     }
     return {
       ok: true,
@@ -80,40 +87,88 @@ async function testToken(token) {
   }
 }
 
-// Stubs for the full embedded-subtitle flow — filled in Day 2-3.
-// Documented here so callers can see the planned shape and the agent's
-// research output slots into these signatures.
+// GET /torrents — list the user's torrents (paginated, default 50/page).
+// Returns array of torrent summaries; we use this to find the user's
+// recently-added torrent for a given imdb id (without having to know
+// the magnet hash upfront — Stremio's Torrentio addon adds it on our
+// behalf when the user opens the episode).
+//
+// Each entry: { id, filename, hash, bytes, host, split, progress,
+//               status, added, links, ended }
+async function listTorrents(token, { offset = 0, limit = 50, filter } = {}) {
+  const params = new URLSearchParams()
+  params.set('offset', String(offset))
+  params.set('limit', String(limit))
+  if (filter) params.set('filter', filter)
+  return rdRequest(token, `/torrents?${params}`)
+}
 
-// POST /torrents/addMagnet
-// Returns: { id, uri } where id is the torrent identifier for subsequent calls.
+// POST /torrents/addMagnet — upload a magnet, returns { id, uri }.
+// We rarely need this if the user has Torrentio installed (it adds
+// magnets for us). Kept available for direct-add scenarios.
 async function addMagnet(token, magnetUri) {
-  throw new Error('addMagnet: not implemented yet — Day 1 task')
+  if (!magnetUri || !magnetUri.startsWith('magnet:')) {
+    throw new Error('addMagnet: invalid magnet URI')
+  }
+  return rdRequest(token, '/torrents/addMagnet', {
+    method: 'POST',
+    body: { magnet: magnetUri },
+  })
 }
 
-// GET /torrents/info/{id}
-// Returns: full torrent info including files array with names and sizes.
+// GET /torrents/info/{id} — full torrent info including file list.
+// files: [{ id, path, bytes, selected }]
+// links: [string]  — populated AFTER selectFiles, one entry per
+//                    selected file in path-sorted order
+// status: queued | magnet_conversion | downloading | downloaded | error
 async function getTorrentInfo(token, torrentId) {
-  throw new Error('getTorrentInfo: not implemented yet — Day 1 task')
+  return rdRequest(token, `/torrents/info/${encodeURIComponent(torrentId)}`)
 }
 
-// POST /torrents/selectFiles/{id}
-// Body: files=<comma-separated indices> (or 'all')
+// POST /torrents/selectFiles/{id} — must be called even for cached
+// torrents to surface the .links[] array. fileIds is comma-separated
+// 1-based indices, or 'all'.
 async function selectFiles(token, torrentId, fileIds = 'all') {
-  throw new Error('selectFiles: not implemented yet — Day 1 task')
+  const payload = Array.isArray(fileIds) ? fileIds.join(',') : String(fileIds)
+  return rdRequest(token, `/torrents/selectFiles/${encodeURIComponent(torrentId)}`, {
+    method: 'POST',
+    body: { files: payload },
+  })
 }
 
-// POST /unrestrict/link
-// Body: link=<debrid link from torrent.links[]>
-// Returns: { download } — the direct streaming URL we can Range-fetch.
+// POST /unrestrict/link — turn a debrid link (from torrent.links[])
+// into a direct streaming URL on RD's CDN. Returns:
+//   { download, filename, filesize, host, streamable, mimeType, chunks }
+// `download` URL supports HTTP Range requests (verified in production
+// by Stremio's own get-tracks-data addon).
 async function unrestrictLink(token, debridLink) {
-  throw new Error('unrestrictLink: not implemented yet — Day 1 task')
+  if (!debridLink || typeof debridLink !== 'string') {
+    throw new Error('unrestrictLink: link required')
+  }
+  return rdRequest(token, '/unrestrict/link', {
+    method: 'POST',
+    body: { link: debridLink },
+  })
+}
+
+// DELETE /torrents/delete/{id} — cleanup helper. We don't aggressively
+// delete the user's torrents (they may want to re-watch), but exposing
+// for future "clear my cache" UX.
+async function deleteTorrent(token, torrentId) {
+  return rdRequest(token, `/torrents/delete/${encodeURIComponent(torrentId)}`, {
+    method: 'DELETE',
+  })
 }
 
 module.exports = {
   testToken,
+  listTorrents,
   addMagnet,
   getTorrentInfo,
   selectFiles,
   unrestrictLink,
+  deleteTorrent,
+  // Lower-level helper exposed for advanced cases / testing
+  _rdRequest: rdRequest,
   BASE,
 }
