@@ -13,22 +13,22 @@ const BASE = 'https://sub.wyzie.io'
 
 const { decodeSubtitleBuffer: decodeBufferToUtf8 } = require('./decode')
 
-// 2-letter → 3-letter ISO 639-2 (Wyzie uses 3-letter codes)
-const WYZIE_ISO_MAP = {
-  en: 'eng', tr: 'tur', ja: 'jpn', ko: 'kor', es: 'spa', fr: 'fre', de: 'ger',
-  it: 'ita', pt: 'por', ru: 'rus', zh: 'chi', ar: 'ara', nl: 'dut', pl: 'pol',
-}
+// Wyzie expects ISO 639-1 (2-letter: en, tr, ja) per their docs at
+// docs.wyzie.io/subs/usage/direct. We previously sent 3-letter codes
+// (eng, tur) which threw "Invalid language format". Use the input
+// 2-letter code as-is; only normalize case.
 
 async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang }) {
   const apiKey = state?.apiKey
   if (!apiKey) return null
   const timeoutMs = state?.providerTimeoutMs
 
-  const langCode = (sourceLang || 'en').toLowerCase()
-  const lang3 = WYZIE_ISO_MAP[langCode] || langCode
+  // 2-letter, lowercase. Source language codes from Stremio/our config
+  // are already 2-letter (en, tr, ja, etc.) — direct pass-through.
+  const langCode = (sourceLang || 'en').toLowerCase().slice(0, 2)
   const params = new URLSearchParams({
     id: imdbId,
-    language: lang3,
+    language: langCode,
     format: 'srt',
     key: apiKey,
   })
@@ -71,7 +71,7 @@ async function testKey({ apiKey }) {
       message: 'Key başında veya sonunda boşluk var — kopyalarken extra karakter alındı. Temizleyip tekrar yapıştır.',
     }
   }
-  const url = `${BASE}/search?id=tt1375666&language=eng&format=srt&key=${encodeURIComponent(cleanKey)}`
+  const url = `${BASE}/search?id=tt1375666&language=en&format=srt&key=${encodeURIComponent(cleanKey)}`
   let res
   try {
     res = await fetch(url, {
