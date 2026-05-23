@@ -36,6 +36,10 @@ const HOST_ALLOWLISTS = {
   ],
   // Torrentio: public Stremio addon we probe for stream/release info.
   torrentio: ['torrentio.strem.fun', 'strem.fun'],
+  // MediaFusion: user-configured Stremio addon (elfhosted public instance
+  // or self-hosted). Public instance is known; self-hosted requires
+  // allowAnyPublicHost flag to be passed by the caller.
+  mediafusion: ['mediafusion.elfhosted.com', 'elfhosted.com'],
 }
 
 function hostMatches(host, allowSuffixes) {

@@ -4,7 +4,7 @@ const crypto = require('crypto')
 const { parseSrt, rebuildSrt } = require('./srt-parser')
 const translationDispatcher = require('./translation')
 const subtitleDispatcher = require('./subtitle')
-const torrentio = require('./stream-source/torrentio')
+const streamSourceDispatcher = require('./stream-source')
 const cache = require('./cache')
 const { validateForRuntime } = require('./config')
 
@@ -16,7 +16,7 @@ const TORRENTIO_CACHE = new Map()  // canonicalId -> { ts, top: {filename, relea
 const TORRENTIO_TTL_MS = 60 * 60 * 1000
 const TORRENTIO_MAX = 500
 
-async function probeReleaseHint(parsed, log) {
+async function probeReleaseHint(parsed, userConfig, log) {
   const key = parsed.kind === 'series'
     ? `${parsed.imdbId}:${parsed.season}:${parsed.episode}`
     : parsed.imdbId
@@ -26,7 +26,8 @@ async function probeReleaseHint(parsed, log) {
   }
   try {
     const t0 = Date.now()
-    const res = await torrentio.probeStreams({
+    const dispatcher = streamSourceDispatcher.buildDispatcher(userConfig)
+    const res = await dispatcher.probeStreams({
       type: parsed.kind,
       imdbId: parsed.imdbId,
       season: parsed.season,
@@ -34,33 +35,39 @@ async function probeReleaseHint(parsed, log) {
     })
     const top = res.streams[0] || null
     const summary = top
-      ? { filename: top.filename, releaseName: top.releaseName, infoHash: top.infoHash, quality: top.quality }
+      ? {
+          filename: top.filename,
+          releaseName: top.releaseName,
+          infoHash: top.infoHash,
+          quality: top.quality,
+          // directUrl is MediaFusion's debrid-resolved URL. When present,
+          // we can skip the RD addMagnet/info/unrestrict flow entirely
+          // for embedded extraction — just Range-fetch this URL.
+          directUrl: top.directUrl || null,
+          sourceUsed: res.sourceUsed,
+        }
       : null
     if (TORRENTIO_CACHE.size >= TORRENTIO_MAX) {
-      // Drop oldest entry (Map preserves insertion order)
       const firstKey = TORRENTIO_CACHE.keys().next().value
       TORRENTIO_CACHE.delete(firstKey)
     }
     TORRENTIO_CACHE.set(key, { ts: Date.now(), top: summary })
     const dt = Date.now() - t0
     if (summary) {
-      log('TORRENTIO_HINT', `${parsed.imdbId} -> "${summary.releaseName}" (${summary.quality}, ${res.streams.length} streams, ${dt}ms)`)
+      log('STREAM_HINT', `${parsed.imdbId} -> "${summary.releaseName}" via ${summary.sourceUsed} (${summary.quality}, ${res.streams.length} streams, ${dt}ms, directUrl=${!!summary.directUrl})`)
     } else {
-      log('TORRENTIO_MISS', `${parsed.imdbId} -> no streams (${res.reason || 'unknown'}, ${dt}ms)`)
+      log('STREAM_MISS', `${parsed.imdbId} -> no streams via ${JSON.stringify(res.tried)} (${dt}ms)`)
     }
-    // Surface to /errors UI for mobile inspection — same pattern as
-    // sync-diag (Day 2 visibility). Lets the user verify from iPhone
-    // whether Torrentio is finding their release.
     try {
-      require('./error-log').recordInfo('torrentio-probe',
+      require('./error-log').recordInfo('stream-probe',
         summary
-          ? `Top release: "${summary.releaseName}" (${summary.quality}, ${res.streams.length} streams, ${dt}ms) for ${key}`
-          : `No streams found for ${key} (${res.reason || 'unknown'}, ${dt}ms)`,
-        { key, top: summary, totalStreams: res.streams.length, latencyMs: dt })
+          ? `Top via ${summary.sourceUsed}: "${summary.releaseName}" (${summary.quality}, ${res.streams.length} streams, ${dt}ms${summary.directUrl ? ', has directUrl' : ''}) for ${key}`
+          : `No streams found for ${key} — tried: ${(res.tried || []).map(t => `${t.source}=${t.reason}`).join(', ')} (${dt}ms)`,
+        { key, top: summary, tried: res.tried, totalStreams: res.streams.length, latencyMs: dt })
     } catch (_) {}
     return summary
   } catch (err) {
-    log('TORRENTIO_ERR', `${parsed.imdbId}: ${err.message}`)
+    log('STREAM_PROBE_ERR', `${parsed.imdbId}: ${err.message}`)
     return null
   }
 }
@@ -333,7 +340,7 @@ function buildAddonForConfig(userConfig) {
       // Skipped when userConfig.releaseNameMatch === false (opt-out).
       let releaseHint = null
       if (userConfig.releaseNameMatch !== false) {
-        releaseHint = await probeReleaseHint(parsed, log)
+        releaseHint = await probeReleaseHint(parsed, userConfig, log)
       }
       const filenameHint = releaseHint?.filename || null
       const releaseName = releaseHint?.releaseName || null
@@ -524,7 +531,7 @@ async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, use
     const nextParsed = { ...parsed, episode: nextEpisode }
     let nextHint = null
     if (userConfig.releaseNameMatch !== false) {
-      nextHint = await probeReleaseHint(nextParsed, log)
+      nextHint = await probeReleaseHint(nextParsed, userConfig, log)
     }
     const filenameHint = nextHint?.filename || null
     const releaseName = nextHint?.releaseName || null

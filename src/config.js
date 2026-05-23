@@ -58,6 +58,22 @@ const DEFAULTS = Object.freeze({
     //   'never'   — disable RD integration, use imdb-based always
     //   'only'    — RD only, no fallback (strict mode, may return empty)
     mode: 'fallback',
+    // User's MediaFusion personal manifest URL (used as Torrentio
+    // alternative since Cloudflare blocks Render IPs from public
+    // Torrentio). Example:
+    //   https://mediafusion.elfhosted.com/D-eyJ.../manifest.json
+    // The URL contains the user's debrid token — treat as a credential.
+    // Empty string disables MediaFusion path; addon falls back to
+    // Torrentio (works on self-hosted, won't on Render).
+    mediafusionManifestUrl: '',
+  },
+
+  // Stream-source provider preferences. Dispatcher tries enabled sources
+  // in order; first non-empty result wins. Currently driven by realDebrid
+  // settings above; can be expanded later for non-debrid scenarios.
+  streamSources: {
+    mediafusion: { enabled: false, manifestUrl: '' },
+    torrentio: { enabled: true },  // fallback; effective only off-Render
   },
 
   // Full provider state from the configure UI (Phase 2 wiring will read

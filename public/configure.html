@@ -1247,6 +1247,17 @@
           </select>
           <div class="hint" style="margin-top: 6px;">Fallback modu en güvenli: embedded varsa onu kullan, yoksa eski yöntem.</div>
         </div>
+
+        <div style="margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--border);">
+          <label class="label">MediaFusion Manifest URL <span style="color: var(--accent); font-size: 11px;">(stream-source for embedded extraction)</span></label>
+          <input type="text" class="input" id="mediafusionManifestUrl" placeholder="https://mediafusion.elfhosted.com/D-eyJ.../manifest.json" autocomplete="off" spellcheck="false" style="font-family: 'Geist Mono', monospace; font-size: 11.5px;">
+          <div class="hint" style="margin-top: 6px;">
+            <strong>Neden lazım?</strong> Render IP'si Torrentio'yu (default stream kaynağı) Cloudflare-block yiyor.
+            MediaFusion'ı <a href="https://mediafusion.elfhosted.com/configure" target="_blank" rel="noopener" style="color: var(--accent);">elfhosted.com</a> üzerinden RD token'ınla kur, oluşan kişisel manifest URL'i buraya yapıştır. Biz onunla stream listesi çekeriz.
+            <br>
+            <span style="color: var(--text-2);">URL kişisel debrid token içerir — başkasıyla paylaşma.</span>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -1774,6 +1785,7 @@ function defaultState() {
       enabled: false,
       token: '',
       mode: 'fallback',  // fallback | only | never
+      mediafusionManifestUrl: '',  // user's personal MediaFusion manifest URL (Cloudflare bypass for Torrentio)
     },
   }
   for (const p of SUBTITLE_PROVIDERS) {
@@ -1886,6 +1898,7 @@ function mergeConfigInto(fresh, src) {
       enabled: !!src.realDebrid.enabled,
       token: typeof src.realDebrid.token === 'string' ? src.realDebrid.token : '',
       mode: ['fallback', 'only', 'never'].includes(src.realDebrid.mode) ? src.realDebrid.mode : 'fallback',
+      mediafusionManifestUrl: typeof src.realDebrid.mediafusionManifestUrl === 'string' ? src.realDebrid.mediafusionManifestUrl : '',
     }
   }
   // Install token — REQUIRED for the invisible-update flow. We persist
@@ -2346,10 +2359,11 @@ function refreshInstallButtonLabel() {
 // Mirror state.realDebrid → DOM controls (called from renderAll + after
 // hydration). Pure read-from-state; doesn't trigger saves.
 function syncRealDebridUI() {
-  const rd = state.realDebrid || { enabled: false, token: '', mode: 'fallback' }
+  const rd = state.realDebrid || { enabled: false, token: '', mode: 'fallback', mediafusionManifestUrl: '' }
   const enabledBtn = document.getElementById('realDebridEnabledBtn')
   const tokenEl = document.getElementById('realDebridToken')
   const modeEl = document.getElementById('realDebridMode')
+  const mfEl = document.getElementById('mediafusionManifestUrl')
   const bodyEl = document.getElementById('realDebridBody')
   if (enabledBtn) {
     enabledBtn.classList.toggle('on', !!rd.enabled)
@@ -2357,6 +2371,7 @@ function syncRealDebridUI() {
   }
   if (tokenEl) tokenEl.value = rd.token || ''
   if (modeEl) modeEl.value = rd.mode || 'fallback'
+  if (mfEl) mfEl.value = rd.mediafusionManifestUrl || ''
   if (bodyEl) bodyEl.style.display = rd.enabled ? '' : 'none'
 }
 
@@ -2691,6 +2706,16 @@ document.getElementById('targetLang').addEventListener('change', e => { state.ta
     saveState()
   })
 
+  // MediaFusion manifest URL — debounce + trim + persist
+  const mfEl = document.getElementById('mediafusionManifestUrl')
+  if (mfEl) {
+    mfEl.addEventListener('input', () => {
+      state.realDebrid = state.realDebrid || { enabled: false, token: '', mode: 'fallback', mediafusionManifestUrl: '' }
+      state.realDebrid.mediafusionManifestUrl = mfEl.value.trim()
+      saveState()
+    })
+  }
+
   // Test button — hits /api/test-rd with the current token, surfaces result
   testBtn.addEventListener('click', async () => {
     const token = (state.realDebrid?.token || tokenEl.value || '').trim()
@@ -2952,7 +2977,17 @@ function projectStateToBackend() {
         enabled: true,
         token: state.realDebrid.token,
         mode: state.realDebrid.mode || 'fallback',
+        mediafusionManifestUrl: state.realDebrid.mediafusionManifestUrl || '',
       },
+      // Also mirror to the dedicated streamSources structure so the
+      // stream-source dispatcher picks it up cleanly (without having
+      // to dig through realDebrid).
+      ...(state.realDebrid.mediafusionManifestUrl ? {
+        streamSources: {
+          mediafusion: { enabled: true, manifestUrl: state.realDebrid.mediafusionManifestUrl },
+          torrentio: { enabled: true },  // keep as fallback
+        },
+      } : {}),
     } : {}),
   }
 }
