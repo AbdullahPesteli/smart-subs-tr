@@ -158,6 +158,25 @@ function buildAddonForConfig(userConfig) {
   async function handler({ type, id, extra, baseUrl }) {
     log('REQ', `${type} ${id} (target=${targetLang})`)
 
+    // DIAGNOSE — Stremio addon SDK can pack sync-relevant metadata into
+    // `extra`: videoHash (OpenSubtitles hash algorithm), videoSize, and
+    // filename. We want to know which clients actually populate these so
+    // we can switch to hash-based subtitle lookup for frame-accurate sync
+    // (kullanıcı feedback: "debrid linkle tam match şekilde sync timecode
+    // uymuyo kayma oluyo"). Log everything once, decide strategy after.
+    if (extra && typeof extra === 'object' && Object.keys(extra).length > 0) {
+      const sync = {}
+      if (extra.videoHash) sync.hash = extra.videoHash
+      if (extra.videoSize) sync.size = extra.videoSize
+      if (extra.filename) sync.filename = extra.filename
+      if (Object.keys(sync).length > 0) {
+        log('REQ_SYNC_META', JSON.stringify(sync))
+      }
+      log('REQ_EXTRA', JSON.stringify(extra).slice(0, 500))
+    } else {
+      log('REQ_EXTRA', 'empty')
+    }
+
     if (!ready) {
       log('SKIP', `config invalid: ${errors.join(', ')}`)
       return { subtitles: [] }

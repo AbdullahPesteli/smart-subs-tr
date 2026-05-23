@@ -510,7 +510,16 @@ async function subtitleHandler(req, res) {
   const baseUrl = publicBaseFromReq(req)
   // Stremio may URL-encode colons; decode them.
   const rawId = decodeURIComponent(req.params.id)
-  const extra = req.params.extra ? decodeURIComponent(req.params.extra) : ''
+  // Stremio SDK packs sync-relevant metadata into the extra path segment
+  // as a URL query string: "videoHash=abc&videoSize=12345&filename=...".
+  // Parse into an object so the handler can use videoHash for
+  // frame-accurate subtitle lookup when available.
+  const rawExtra = req.params.extra ? decodeURIComponent(req.params.extra) : ''
+  let extra = {}
+  if (rawExtra) {
+    try { extra = Object.fromEntries(new URLSearchParams(rawExtra)) }
+    catch (_) { extra = { _raw: rawExtra } }
+  }
 
   try {
     const result = await addon.handler({
