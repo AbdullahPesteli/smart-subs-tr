@@ -34,6 +34,37 @@ function parseStremioId(rawId) {
 function ts() { return new Date().toISOString().replace('T', ' ').slice(0, 19) }
 function log(tag, msg) { console.log(`[${ts()}] [${tag}] ${msg}`) }
 
+// Display names per language. Stremio iOS falls back to "Unknown" when a
+// `name` field is missing because its bundled label table only covers a
+// handful of 2-letter codes — sending the display name explicitly fixes
+// the picker label across iOS / Android / Desktop / Web.
+const LANG_DISPLAY = {
+  tr: 'Türkçe', en: 'English', es: 'Español', fr: 'Français',
+  de: 'Deutsch', it: 'Italiano', pt: 'Português', ru: 'Русский',
+  ja: '日本語', ko: '한국어', zh: '中文', ar: 'العربية',
+  hi: 'हिन्दी', nl: 'Nederlands', pl: 'Polski', sv: 'Svenska',
+  no: 'Norsk', da: 'Dansk', fi: 'Suomi', el: 'Ελληνικά',
+  he: 'עברית', th: 'ไทย', vi: 'Tiếng Việt', id: 'Bahasa Indonesia',
+  ro: 'Română', hu: 'Magyar', cs: 'Čeština', uk: 'Українська',
+  bg: 'Български', hr: 'Hrvatski', sk: 'Slovenčina', sl: 'Slovenščina',
+  sr: 'Srpski', fa: 'فارسی', ur: 'اردو', bn: 'বাংলা',
+}
+
+// Build a subtitle entry that Stremio (iOS / Android / Desktop / Web)
+// will render with a proper language label. Two quirks handled:
+//   1. iOS Stremio shows "Unknown" if no `name` field — always set one.
+//   2. Colons in id confuse the iOS resolver — sanitize with underscores.
+function buildSubtitleEntry({ canonicalId, targetLang, url }) {
+  const cleanId = String(canonicalId).replace(/:/g, '_')
+  const displayName = LANG_DISPLAY[targetLang] || targetLang.toUpperCase()
+  return {
+    id: `smartsubs-${targetLang}-${cleanId}`,
+    url,
+    lang: targetLang,
+    name: `${displayName} (AI)`,
+  }
+}
+
 // Kitsu → IMDB mapping via the kitsu.io API.
 // Anime addons (Torrentio, etc.) emit ids like "kitsu:anime:12345:3".
 // Two-tier cache (Selin #2 fix): successful mappings stay forever; null
@@ -163,11 +194,10 @@ function buildAddonForConfig(userConfig) {
     if (await cache.existsInCache(canonicalId, targetLang, cacheTag)) {
       log('CACHE_HIT', canonicalId)
       return {
-        subtitles: [{
-          id: `smartsubs-${targetLang}-${canonicalId}`,
+        subtitles: [buildSubtitleEntry({
+          canonicalId, targetLang,
           url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag),
-          lang: targetLang,
-        }],
+        })],
         cacheMaxAge: 86400,
       }
     }
@@ -179,11 +209,7 @@ function buildAddonForConfig(userConfig) {
       try {
         const url = await inflight.get(inflightKey)
         return {
-          subtitles: [{
-            id: `smartsubs-${targetLang}-${canonicalId}`,
-            url,
-            lang: targetLang,
-          }],
+          subtitles: [buildSubtitleEntry({ canonicalId, targetLang, url })],
           cacheMaxAge: 86400,
         }
       } catch (_) {
@@ -321,11 +347,7 @@ function buildAddonForConfig(userConfig) {
         }).catch(err => log('PREWARM_ERR', err.message)))
       }
       return {
-        subtitles: [{
-          id: `smartsubs-${targetLang}-${canonicalId}`,
-          url,
-          lang: targetLang,
-        }],
+        subtitles: [buildSubtitleEntry({ canonicalId, targetLang, url })],
         cacheMaxAge: 86400,
       }
     } catch (err) {
