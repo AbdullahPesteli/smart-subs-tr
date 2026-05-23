@@ -31,6 +31,26 @@ const DEFAULTS = Object.freeze({
   hideSDH: true,
   forceSrtOutput: true,
 
+  // Real-Debrid integration for embedded subtitle extraction. When the
+  // user has a Real-Debrid Premium account, we can fetch the actual video
+  // file's first ~200KB via Range request, parse the MKV container, and
+  // extract any embedded subtitle track. Solves the sync/offset problem
+  // because the embedded sub is, by definition, perfectly synced with
+  // the file the user is watching.
+  //
+  // Token format: 52-char hex string from real-debrid.com/apitoken. We
+  // never persist it server-side — it travels in the base64-encoded
+  // config URL like any other credential.
+  realDebrid: {
+    enabled: false,
+    token: '',
+    // Strategy when no embedded sub track is available:
+    //   'fallback' — fall through to existing imdb-based subtitle lookup
+    //   'never'   — disable RD integration, use imdb-based always
+    //   'only'    — RD only, no fallback (strict mode, may return empty)
+    mode: 'fallback',
+  },
+
   // Full provider state from the configure UI (Phase 2 wiring will read
   // from here). For V1 we only consume the flat keys above.
   _providers: null,

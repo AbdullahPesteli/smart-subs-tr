@@ -292,6 +292,38 @@ app.post('/api/test-provider', rateLimitTestProvider, async (req, res) => {
   })
 })
 
+// Real-Debrid token validator. Used by the configure UI's Real-Debrid
+// card to verify the user's API token before saving. Shares the same
+// rate limiter as /api/test-provider so token-stuffing attempts are
+// capped to 10 tries/min/IP.
+//
+// Request body: { token: "<52-char hex string from real-debrid.com/apitoken>" }
+// Response:
+//   ok=true  -> { ok, message, username, premium_days_left }
+//   ok=false -> { ok, message }
+app.post('/api/test-rd', rateLimitTestProvider, async (req, res) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+  res.set('Pragma', 'no-cache')
+  res.set('Expires', '0')
+  const { token } = req.body || {}
+  if (!token) return res.status(400).json({ ok: false, message: 'token param required' })
+
+  let result
+  try {
+    const realdebrid = require('./debrid/realdebrid')
+    result = await realdebrid.testToken(token)
+  } catch (err) {
+    errorLog.recordError('realdebrid-test', err, { tokenLength: String(token).length })
+    result = { ok: false, message: `Test hatası: ${err.message}` }
+  }
+  res.json({
+    ...result,
+    message: humanizeProviderMessage(result.message),
+    _ts: new Date().toISOString(),
+    _build: BUILD_INFO.commit,
+  })
+})
+
 // Turn raw HTTP error bodies into a clean single-line message. Providers
 // return things like `HTTP 400: { "error": { "message": "..." } }` — we
 // extract the inner message text. Falls back to the original if we can't

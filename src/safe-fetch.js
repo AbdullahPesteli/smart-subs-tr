@@ -28,6 +28,14 @@ const HOST_ALLOWLISTS = {
   jimaku: ['jimaku.cc'],
   kitsu: ['kitsu.io'],
   imdb: ['v3.sg.media-imdb.com', 'imdb.com'],
+  // Real-Debrid: API at api.real-debrid.com; direct-download URLs
+  // returned by /unrestrict/link served from debrid CDN hosts.
+  realdebrid: [
+    'api.real-debrid.com', 'real-debrid.com',
+    'download.real-debrid.com', 'debrid.it',
+  ],
+  // Torrentio: public Stremio addon we probe for stream/release info.
+  torrentio: ['torrentio.strem.fun', 'strem.fun'],
 }
 
 function hostMatches(host, allowSuffixes) {

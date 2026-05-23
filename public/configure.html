@@ -1196,6 +1196,64 @@
     </div>
   </div>
 
+  <!-- Real-Debrid (embedded subtitle extraction) -->
+  <div class="card" data-card="realdebrid">
+    <div class="card-header" data-toggle>
+      <div class="card-icon">⚡</div>
+      <div class="card-titles">
+        <h2 class="card-title">Real-Debrid <span class="badge-tag recommended" style="font-size:10px;vertical-align:middle;">EMBEDDED</span></h2>
+        <div class="card-desc">Video dosyasındaki gömülü altyazıyı çek → kayma yok</div>
+      </div>
+      <div class="chevron">▼</div>
+    </div>
+    <div class="card-body">
+      <div class="fallback-info" style="margin-bottom: 14px;">
+        <strong>Ne işe yarar?</strong> Real-Debrid Premium üyeliğin varsa, izlediğin debrid file'ından <strong>embedded subtitle</strong>'ı çekip onu çeviririz. Bu sub <em>tam o file için yapılmış</em>, dolayısıyla kayma/offset olmaz. Stremio iOS'un sync problemine kalıcı çözüm.
+        <br><br>
+        <strong>Nasıl çalışır:</strong> Token'ı verirsen, biz aynı imdb id'sini Real-Debrid'e sorup direct file URL alırız, sadece <strong>ilk ~500KB</strong>'sini Range-fetch ederiz (MKV container header), embedded subtitle track'leri çıkartırız. Senin tarafta bandwidth tüketmez.
+        <br><br>
+        <strong>Güvenlik:</strong> Token base64-encoded config URL'inde, biz <strong>saklamayız</strong> (stateless). API erişimi <strong>read-only</strong> — file silme/ekleme yapmıyoruz.
+      </div>
+
+      <div style="display: flex; gap: 10px; align-items: center; margin-bottom: 12px;">
+        <label class="switch">
+          <input type="checkbox" id="realDebridEnabled">
+          <span class="slider"></span>
+        </label>
+        <div>
+          <div style="font-weight: 600; color: var(--text-0);">Real-Debrid integration</div>
+          <div style="font-size: 12px; color: var(--text-2);">Aç → token gir → test et</div>
+        </div>
+      </div>
+
+      <div id="realDebridBody" style="display:none;">
+        <label class="label">API Token</label>
+        <div style="display: flex; gap: 8px; align-items: center;">
+          <input type="password" class="input" id="realDebridToken" placeholder="52-char hex token" autocomplete="off" spellcheck="false" style="flex: 1; font-family: 'Geist Mono', monospace; font-size: 12.5px;">
+          <button type="button" class="btn-secondary" id="rdToggleVis" title="Göster/Gizle" style="padding: 0 12px;">👁</button>
+        </div>
+        <div class="hint" style="margin-top: 6px;">
+          <a href="https://real-debrid.com/apitoken" target="_blank" rel="noopener" style="color: var(--accent);">real-debrid.com/apitoken</a> sayfasından kopyala. Token kişiseldir, başkasıyla paylaşma.
+        </div>
+
+        <div style="display: flex; gap: 8px; margin-top: 14px; align-items: center; flex-wrap: wrap;">
+          <button type="button" class="btn-primary" id="rdTestBtn" style="padding: 8px 16px;">Test bağlantı</button>
+          <div id="rdTestResult" style="font-size: 13px; padding: 6px 10px; border-radius: 8px; display: none;"></div>
+        </div>
+
+        <div style="margin-top: 18px;">
+          <label class="label">Embedded sub yoksa ne yap?</label>
+          <select class="input" id="realDebridMode" style="max-width: 380px;">
+            <option value="fallback">Fallback — internet'ten imdb-based sub çek (önerilen)</option>
+            <option value="only">Sadece embedded — kayma riski sıfır ama bazen empty döner</option>
+            <option value="never">Devre dışı — RD entegrasyonu kapalı kullan</option>
+          </select>
+          <div class="hint" style="margin-top: 6px;">Fallback modu en güvenli: embedded varsa onu kullan, yoksa eski yöntem.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Languages -->
   <div class="card" data-card="languages">
     <div class="card-header" data-toggle>
@@ -1705,6 +1763,16 @@ function defaultState() {
     // Optional output modes
     dualLanguageMode: false,     // EN | TR side-by-side output
     preserveHonorifics: false,   // Auto-on when sourceLang=ja
+    // Real-Debrid integration for embedded subtitle extraction.
+    // When enabled, addon fetches the user's actual file's first ~500KB
+    // via Range request and parses embedded sub tracks from the MKV
+    // container. Solves Stremio iOS's sync/offset problem since the
+    // embedded sub is perfectly aligned with the file being watched.
+    realDebrid: {
+      enabled: false,
+      token: '',
+      mode: 'fallback',  // fallback | only | never
+    },
   }
   for (const p of SUBTITLE_PROVIDERS) {
     state.subtitleProviders[p.id] = {
@@ -1810,6 +1878,14 @@ function mergeConfigInto(fresh, src) {
   fresh.smartSkipTranslation = src.smartSkipTranslation ?? fresh.smartSkipTranslation
   fresh.singleBatchMode = src.singleBatchMode ?? fresh.singleBatchMode
   fresh.autoPrewarmNext = src.autoPrewarmNext ?? fresh.autoPrewarmNext
+  // Real-Debrid merge — preserve full object shape
+  if (src.realDebrid && typeof src.realDebrid === 'object') {
+    fresh.realDebrid = {
+      enabled: !!src.realDebrid.enabled,
+      token: typeof src.realDebrid.token === 'string' ? src.realDebrid.token : '',
+      mode: ['fallback', 'only', 'never'].includes(src.realDebrid.mode) ? src.realDebrid.mode : 'fallback',
+    }
+  }
   if (Array.isArray(src.translationOrder)) fresh.translationOrder = src.translationOrder.filter(id => typeof id === 'string')
   // Form shape uses `subtitleProviders`/`translationProviders`; wire shape
   // (the encoded URL config) uses `_providers.subtitle`/`_providers.translation`.
@@ -2192,7 +2268,24 @@ function renderAll() {
     s.classList.toggle('on', !!state[k])
   })
 
+  // Sync Real-Debrid card with state on every render
+  syncRealDebridUI()
+
   attachProviderHandlers()
+}
+
+// Mirror state.realDebrid → DOM controls (called from renderAll + after
+// hydration). Pure read-from-state; doesn't trigger saves.
+function syncRealDebridUI() {
+  const rd = state.realDebrid || { enabled: false, token: '', mode: 'fallback' }
+  const enabledEl = document.getElementById('realDebridEnabled')
+  const tokenEl = document.getElementById('realDebridToken')
+  const modeEl = document.getElementById('realDebridMode')
+  const bodyEl = document.getElementById('realDebridBody')
+  if (enabledEl) enabledEl.checked = !!rd.enabled
+  if (tokenEl) tokenEl.value = rd.token || ''
+  if (modeEl) modeEl.value = rd.mode || 'fallback'
+  if (bodyEl) bodyEl.style.display = rd.enabled ? '' : 'none'
 }
 
 // ===========================================================================
@@ -2450,6 +2543,95 @@ document.querySelectorAll('[data-pref]').forEach(s => {
 document.getElementById('sourceLang').addEventListener('change', e => { state.sourceLang = e.target.value; saveState() })
 document.getElementById('targetLang').addEventListener('change', e => { state.targetLang = e.target.value; saveState() })
 
+// ===========================================================================
+// REAL-DEBRID CARD WIRING
+// ===========================================================================
+//
+// State shape: state.realDebrid = { enabled, token, mode }
+// UI elements (defined in the Real-Debrid card markup):
+//   #realDebridEnabled  — master on/off toggle (checkbox)
+//   #realDebridBody     — collapsible body (shown only when enabled)
+//   #realDebridToken    — password input for the API token
+//   #rdToggleVis        — eye button to flip token visibility
+//   #realDebridMode     — fallback / only / never select
+//   #rdTestBtn          — POSTs to /api/test-rd
+//   #rdTestResult       — inline status pill
+
+(function wireRealDebridCard() {
+  const enabledEl = document.getElementById('realDebridEnabled')
+  const bodyEl = document.getElementById('realDebridBody')
+  const tokenEl = document.getElementById('realDebridToken')
+  const visBtn = document.getElementById('rdToggleVis')
+  const modeEl = document.getElementById('realDebridMode')
+  const testBtn = document.getElementById('rdTestBtn')
+  const resultEl = document.getElementById('rdTestResult')
+
+  if (!enabledEl) return  // card not in DOM (shouldn't happen)
+
+  // Master enable toggle — show/hide body, persist state
+  enabledEl.addEventListener('change', () => {
+    state.realDebrid = state.realDebrid || { enabled: false, token: '', mode: 'fallback' }
+    state.realDebrid.enabled = enabledEl.checked
+    bodyEl.style.display = enabledEl.checked ? '' : 'none'
+    saveState()
+  })
+
+  // Token input — sanitize (trim, strip whitespace) before persist
+  tokenEl.addEventListener('input', () => {
+    state.realDebrid = state.realDebrid || { enabled: false, token: '', mode: 'fallback' }
+    state.realDebrid.token = tokenEl.value.trim()
+    saveState()
+  })
+
+  // Eye toggle — flip between password and text
+  visBtn.addEventListener('click', () => {
+    tokenEl.type = tokenEl.type === 'password' ? 'text' : 'password'
+    visBtn.textContent = tokenEl.type === 'password' ? '👁' : '🙈'
+  })
+
+  // Mode selector
+  modeEl.addEventListener('change', () => {
+    state.realDebrid = state.realDebrid || { enabled: false, token: '', mode: 'fallback' }
+    state.realDebrid.mode = modeEl.value
+    saveState()
+  })
+
+  // Test button — hits /api/test-rd with the current token, surfaces result
+  testBtn.addEventListener('click', async () => {
+    const token = (state.realDebrid?.token || tokenEl.value || '').trim()
+    if (!token) {
+      showRdResult(false, 'Önce token gir.')
+      return
+    }
+    testBtn.disabled = true
+    const origText = testBtn.textContent
+    testBtn.textContent = 'Test ediliyor…'
+    try {
+      const res = await fetch('/api/test-rd', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+      })
+      const json = await res.json()
+      showRdResult(!!json.ok, json.message || (json.ok ? 'OK' : 'Bilinmeyen hata'))
+    } catch (err) {
+      showRdResult(false, `İstek hatası: ${err.message}`)
+    } finally {
+      testBtn.disabled = false
+      testBtn.textContent = origText
+    }
+  })
+
+  function showRdResult(ok, message) {
+    if (!resultEl) return
+    resultEl.style.display = ''
+    resultEl.textContent = message
+    resultEl.style.background = ok ? 'rgba(34,197,94,0.12)' : 'rgba(239,68,68,0.12)'
+    resultEl.style.color = ok ? 'rgb(74,222,128)' : 'rgb(248,113,113)'
+    resultEl.style.border = `1px solid ${ok ? 'rgba(74,222,128,0.3)' : 'rgba(248,113,113,0.3)'}`
+  }
+})()
+
 // Preset buttons — one-click configuration for common use cases. Hira's
 // finding #4 (anime preset). Each preset toggles relevant providers and
 // sets the source language; preserves user's API keys.
@@ -2667,6 +2849,16 @@ function projectStateToBackend() {
     // Output behavior toggles (research-driven)
     dualLanguageMode: !!state.dualLanguageMode,
     preserveHonorifics: !!state.preserveHonorifics,
+    // Real-Debrid integration for embedded subtitle extraction.
+    // Only included when enabled + token is non-empty, so users without
+    // RD don't ship blank credentials in their install URL.
+    ...(state.realDebrid?.enabled && state.realDebrid?.token ? {
+      realDebrid: {
+        enabled: true,
+        token: state.realDebrid.token,
+        mode: state.realDebrid.mode || 'fallback',
+      },
+    } : {}),
   }
 }
 
