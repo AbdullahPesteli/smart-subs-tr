@@ -4,114 +4,196 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>SmartSubs TR — Configure</title>
+<!-- Geist Sans + Geist Mono: distinctive yet refined, Vercel's typographic system.
+     Variable fonts so we get the full weight range from one file each. -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
 <style>
   :root {
-    --bg-0: #06080F;
-    --bg-1: #0B0F1C;
-    --bg-2: #111630;
-    --bg-3: #161C3D;
-    --bg-row: rgba(86, 122, 232, 0.045);
-    --border: rgba(86, 122, 232, 0.18);
-    --border-strong: rgba(86, 122, 232, 0.45);
-    --text-0: #E8ECF6;
-    --text-1: #B6BFD6;
-    --text-2: #7B85A1;
-    --accent: #4F8CFF;
-    --accent-2: #6EE7F9;
-    --accent-glow: rgba(79, 140, 255, 0.45);
-    --success: #34D399;
+    /* Refined dark editorial palette — warm charcoal with indigo
+       undertones (away from cold gray-blue). Background has subtle
+       depth via the gradient mesh below. */
+    --bg-0: #0A0A14;
+    --bg-1: #101020;
+    --bg-2: #15152A;
+    --bg-3: #1B1B38;
+    --bg-row: rgba(110, 130, 250, 0.04);
+    --border: rgba(140, 150, 230, 0.10);
+    --border-strong: rgba(140, 150, 230, 0.28);
+    --text-0: #F0F1F8;
+    --text-1: #B8BDD2;
+    --text-2: #6E748F;
+    /* Confident two-stop accent — indigo to cyan, used as a gradient
+       rather than two separate colors for cohesion. */
+    --accent: #6E8AFF;
+    --accent-2: #7FE9F4;
+    --accent-glow: rgba(110, 138, 255, 0.40);
+    --success: #43D9AA;
     --danger: #F87171;
     --warning: #FBBF24;
     --radius: 14px;
     --radius-sm: 10px;
     --radius-xs: 8px;
+    /* Subtle grain SVG — atmospheric noise overlay, ~3% opacity.
+       Encoded inline so it loads instantly with no extra HTTP hit. */
+    --grain: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.4  0 0 0 0 0.4  0 0 0 0 0.6  0 0 0 0.18 0'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>");
   }
   * { box-sizing: border-box; }
   html, body {
     margin: 0; padding: 0;
     background:
-      radial-gradient(ellipse 60% 40% at 50% -10%, rgba(79, 140, 255, 0.18), transparent 60%),
-      radial-gradient(ellipse 80% 60% at 50% 110%, rgba(110, 231, 249, 0.07), transparent 70%),
+      radial-gradient(ellipse 70% 50% at 50% -10%, rgba(110, 138, 255, 0.16), transparent 65%),
+      radial-gradient(ellipse 90% 70% at 50% 110%, rgba(127, 233, 244, 0.05), transparent 75%),
       var(--bg-0);
     color: var(--text-0);
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif;
+    font-family: "Geist", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    font-feature-settings: "ss01", "cv11", "cv02";  /* Geist stylistic alts */
     font-size: 14px;
     line-height: 1.55;
     min-height: 100vh;
     -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }
+  /* Atmospheric grain overlay — very subtle, fixed-position so it doesn't
+     scroll with content. Adds character without competing for attention. */
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background-image: var(--grain);
+    opacity: 0.5;
+    pointer-events: none;
+    z-index: 1;
+    mix-blend-mode: overlay;
+  }
+  .container { position: relative; z-index: 2; }
   .container {
     max-width: 760px;
     margin: 0 auto;
     padding: 40px 20px 80px;
   }
 
-  /* Header */
-  .header { text-align: center; margin-bottom: 32px; }
+  /* Header — refined "editorial" wordmark instead of shiny pill.
+     The brand wordmark stands on its own typography, not on chrome. */
+  .header { text-align: center; margin-bottom: 40px; padding-top: 8px; }
   .logo-wrap {
     display: inline-block;
-    padding: 10px 28px;
-    background: linear-gradient(135deg, rgba(79, 140, 255, 0.35) 0%, rgba(110, 231, 249, 0.20) 100%);
-    border: 1px solid var(--border-strong);
-    border-radius: 24px;
-    box-shadow: 0 0 40px rgba(79, 140, 255, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
     position: relative;
+    padding: 4px 0;
   }
+  /* Subtle ambient glow BEHIND the wordmark — no pill, no border, just
+     atmosphere. Lets the typography breathe and read as confident. */
   .logo-wrap::before {
     content: '';
     position: absolute;
-    inset: -3px;
-    border-radius: 27px;
-    background: linear-gradient(135deg, var(--accent), var(--accent-2));
-    z-index: -1; opacity: 0.25; filter: blur(8px);
+    inset: -16px -32px;
+    background:
+      radial-gradient(ellipse 60% 80% at 50% 50%, rgba(110, 138, 255, 0.18), transparent 70%);
+    z-index: -1;
+    filter: blur(20px);
   }
   h1.logo, .logo {
-    font-size: 28px; font-weight: 700; letter-spacing: -0.5px;
-    background: linear-gradient(135deg, #FFFFFF 0%, #B6D4FF 100%);
-    -webkit-background-clip: text; background-clip: text; color: transparent;
+    font-size: 38px;
+    font-weight: 600;
+    letter-spacing: -1.5px;
+    line-height: 1;
     margin: 0;
+    /* Wordmark gets the gradient — confident, off-white to soft indigo. */
+    background: linear-gradient(180deg, #FFFFFF 0%, #C3CBFF 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    text-shadow: 0 0 40px rgba(110, 138, 255, 0.12);
+  }
+  /* Add an italic serif accent for the "TR" — small typographic moment
+     that makes the wordmark distinctive instead of generic sans. */
+  h1.logo span.tr-mark {
+    font-family: "Instrument Serif", Georgia, serif;
+    font-style: italic;
+    font-weight: 400;
+    font-size: 1.1em;  /* slightly larger to balance the italic's tighter visual weight */
+    background: linear-gradient(135deg, #7FE9F4 0%, #6E8AFF 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    margin-left: 0.18em;
+    padding-left: 0.06em;
   }
   h2.card-title, h3.subsection-title { margin: 0; padding: 0; font-weight: inherit; }
-  h2.card-title { font-size: 15px; font-weight: 600; color: var(--text-0); }
-  h3.subsection-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; color: var(--accent-2); }
-  .subtitle { color: var(--text-2); font-size: 13px; margin-top: 10px; letter-spacing: 0.3px; }
+  h2.card-title { font-size: 15.5px; font-weight: 600; color: var(--text-0); letter-spacing: -0.2px; }
+  /* Subsection titles: less screaming, more editorial. Lower contrast,
+     smaller tracking, italic small-caps feel. */
+  h3.subsection-title {
+    font-size: 10.5px; font-weight: 600;
+    text-transform: uppercase; letter-spacing: 1.4px;
+    color: var(--text-2);
+    font-feature-settings: "ss01";
+  }
+  .subtitle {
+    color: var(--text-2);
+    font-size: 13px;
+    margin-top: 14px;
+    letter-spacing: 0.1px;
+    font-family: "Instrument Serif", Georgia, serif;
+    font-style: italic;
+    font-size: 15px;
+  }
   .version-pill {
-    display: inline-block; margin-top: 8px;
-    padding: 3px 10px;
-    background: rgba(255, 255, 255, 0.04);
+    display: inline-block; margin-top: 14px;
+    padding: 4px 12px;
+    background: rgba(255, 255, 255, 0.03);
     border: 1px solid var(--border);
-    border-radius: 12px;
-    color: var(--text-1); font-size: 11px; font-weight: 500;
+    border-radius: 999px;
+    color: var(--text-1);
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 10.5px; font-weight: 500;
+    letter-spacing: 0.3px;
   }
 
-  /* Quick-start stepper — first thing the user sees, replaces the old
-     "What's new" banner. Three numbered steps with the most-important CTA. */
+  /* Quick-start stepper — refined: lighter background tint, smaller
+     title, more breathing room between steps. */
   .quickstart {
-    background: linear-gradient(90deg, rgba(79, 140, 255, 0.10) 0%, rgba(110, 231, 249, 0.04) 100%);
-    border: 1px solid var(--border-strong);
+    background:
+      linear-gradient(180deg, rgba(110, 138, 255, 0.06) 0%, rgba(110, 138, 255, 0.02) 100%);
+    border: 1px solid var(--border);
     border-radius: var(--radius);
-    padding: 16px 18px;
-    margin-bottom: 14px;
+    padding: 20px 22px 22px;
+    margin-bottom: 24px;
+    position: relative;
+    overflow: hidden;
+  }
+  .quickstart::before {
+    /* Subtle accent rail on left edge */
+    content: '';
+    position: absolute; left: 0; top: 20%; bottom: 20%; width: 2px;
+    background: linear-gradient(180deg, var(--accent), var(--accent-2));
+    opacity: 0.6;
   }
   .quickstart-title {
-    font-size: 12px; font-weight: 700; letter-spacing: 0.5px;
-    color: var(--accent-2); text-transform: uppercase;
-    margin-bottom: 12px;
+    font-size: 10.5px; font-weight: 600; letter-spacing: 1.4px;
+    color: var(--text-2); text-transform: uppercase;
+    margin-bottom: 16px;
     display: flex; align-items: center; gap: 8px;
+    font-feature-settings: "ss01";
   }
   .quickstart-steps {
-    display: flex; flex-direction: column; gap: 10px;
+    display: flex; flex-direction: column; gap: 14px;
   }
   .quickstart-step {
-    display: flex; gap: 12px; align-items: flex-start;
-    font-size: 12.5px; color: var(--text-1); line-height: 1.5;
+    display: flex; gap: 14px; align-items: flex-start;
+    font-size: 13px; color: var(--text-1); line-height: 1.55;
   }
+  /* Numbered step dots — depth via inset + outer glow ring, not flat. */
   .quickstart-num {
-    width: 22px; height: 22px; flex-shrink: 0;
+    width: 24px; height: 24px; flex-shrink: 0;
     border-radius: 50%;
-    background: var(--accent);
-    color: white; font-weight: 700; font-size: 11px;
+    background: linear-gradient(135deg, var(--accent) 0%, #4F6FEA 100%);
+    color: white;
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-weight: 600; font-size: 11px;
     display: flex; align-items: center; justify-content: center;
+    box-shadow:
+      0 0 0 1px rgba(110, 138, 255, 0.25),
+      inset 0 1px 0 rgba(255, 255, 255, 0.25),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.20),
+      0 4px 12px -2px rgba(110, 138, 255, 0.35);
+    letter-spacing: -0.5px;
   }
   .quickstart-step strong { color: var(--text-0); }
   .quickstart-step a {
@@ -140,41 +222,83 @@
   }
   .get-key-btn::after { content: ' →'; }
 
-  /* Top-level cards */
+  /* Top-level cards — refined depth via layered subtle highlights.
+     Top edge gets a hairline white highlight (light catching the top
+     of a physical card). Subtle inner glow when open. */
   .card {
-    background: linear-gradient(180deg, rgba(255, 255, 255, 0.02) 0%, transparent 100%), var(--bg-1);
+    background:
+      linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, transparent 30%),
+      var(--bg-1);
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    margin-bottom: 14px;
+    margin-bottom: 12px;
     overflow: hidden;
-    transition: border-color 0.2s, box-shadow 0.2s;
+    transition: border-color 0.25s ease, box-shadow 0.35s ease, transform 0.25s ease;
+    position: relative;
   }
-  .card:hover { border-color: var(--border-strong); }
-  .card.open { box-shadow: 0 0 24px rgba(79, 140, 255, 0.08); }
+  .card::before {
+    /* Top hairline highlight — catches the eye like a light source above */
+    content: '';
+    position: absolute; top: 0; left: 12%; right: 12%; height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.10), transparent);
+    pointer-events: none;
+  }
+  .card:hover {
+    border-color: var(--border-strong);
+    transform: translateY(-1px);
+  }
+  .card.open {
+    box-shadow:
+      0 0 32px rgba(110, 138, 255, 0.08),
+      0 2px 8px rgba(0, 0, 0, 0.25);
+    border-color: var(--border-strong);
+  }
   .card-header {
-    display: flex; align-items: center; gap: 14px;
-    padding: 16px 18px;
+    display: flex; align-items: center; gap: 16px;
+    padding: 18px 20px;
     cursor: pointer; user-select: none;
+    -webkit-tap-highlight-color: transparent;
   }
+  /* Card icon — square-with-rounded-corners "app icon" feel, inset
+     highlight for depth, distinctive vs flat. */
   .card-icon {
-    width: 36px; height: 36px;
+    width: 38px; height: 38px;
     display: flex; align-items: center; justify-content: center;
-    background: linear-gradient(135deg, rgba(79, 140, 255, 0.25), rgba(79, 140, 255, 0.10));
+    background:
+      linear-gradient(135deg, rgba(110, 138, 255, 0.22), rgba(127, 233, 244, 0.10));
     border: 1px solid var(--border-strong);
-    border-radius: 9px;
+    border-radius: 10px;
     font-size: 18px;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.10),
+      0 4px 14px -4px rgba(110, 138, 255, 0.30);
   }
-  .card-titles { flex: 1; }
-  .card-title { font-size: 15px; font-weight: 600; color: var(--text-0); }
-  .card-desc { font-size: 12px; color: var(--text-2); margin-top: 2px; }
-  .chevron { color: var(--text-2); transition: transform 0.2s; font-size: 12px; }
-  .card.open .chevron { transform: rotate(180deg); }
+  .card-titles { flex: 1; min-width: 0; }
+  .card-title { font-size: 15.5px; font-weight: 600; color: var(--text-0); letter-spacing: -0.2px; }
+  .card-desc { font-size: 12.5px; color: var(--text-2); margin-top: 3px; line-height: 1.45; }
+  /* Chevron — refined disclosure indicator, no more triangle character.
+     Smooth rotation, subtle scale on hover. */
+  .chevron {
+    color: var(--text-2);
+    transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), color 0.2s;
+    font-size: 11px;
+    width: 24px; height: 24px;
+    display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 6px;
+    border: 1px solid transparent;
+  }
+  .card-header:hover .chevron { color: var(--text-0); border-color: var(--border); }
+  .card.open .chevron { transform: rotate(180deg); color: var(--accent-2); }
   .card-body {
     display: none;
-    padding: 0 18px 18px;
+    padding: 4px 20px 20px;
     border-top: 1px solid var(--border);
   }
-  .card.open .card-body { display: block; }
+  .card.open .card-body { display: block; animation: cardBodyIn 0.32s cubic-bezier(0.16, 1, 0.3, 1); }
+  @keyframes cardBodyIn {
+    from { opacity: 0; transform: translateY(-4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
 
   /* Sub-section (within a card) — collapsible like the top-level cards */
   .subsection { margin-top: 18px; }
@@ -345,17 +469,41 @@
     font-size: 11.5px; color: var(--text-2); margin-top: 2px;
     line-height: 1.45;
   }
+  /* Badges — refined: softer tints, mono font for technical feel,
+     uppercase narrow letterspacing. Less screaming, more chic. */
   .badge-tag {
     display: inline-block;
-    padding: 1px 7px;
-    border-radius: 8px;
-    font-size: 10px; font-weight: 600;
-    letter-spacing: 0.3px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 9.5px; font-weight: 500;
+    letter-spacing: 0.6px;
+    text-transform: lowercase;
+    vertical-align: 1px;
   }
-  .badge-tag.stable { background: rgba(52, 211, 153, 0.13); color: var(--success); border: 1px solid rgba(52, 211, 153, 0.3); }
-  .badge-tag.beta { background: rgba(251, 191, 36, 0.12); color: var(--warning); border: 1px solid rgba(251, 191, 36, 0.3); }
-  .badge-tag.soon { background: rgba(123, 133, 161, 0.12); color: var(--text-2); border: 1px solid var(--border); }
-  .badge-tag.recommended { background: rgba(79, 140, 255, 0.18); color: var(--accent-2); border: 1px solid var(--border-strong); }
+  .badge-tag.stable {
+    background: rgba(67, 217, 170, 0.10);
+    color: var(--success);
+    border: 1px solid rgba(67, 217, 170, 0.22);
+  }
+  .badge-tag.beta {
+    background: rgba(251, 191, 36, 0.09);
+    color: var(--warning);
+    border: 1px solid rgba(251, 191, 36, 0.22);
+  }
+  .badge-tag.soon {
+    background: rgba(140, 150, 230, 0.06);
+    color: var(--text-2);
+    border: 1px solid var(--border);
+  }
+  .badge-tag.recommended {
+    background: rgba(110, 138, 255, 0.14);
+    color: var(--accent-2);
+    border: 1px solid rgba(110, 138, 255, 0.30);
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+    font-weight: 600;
+  }
 
   /* Reorder arrows (translation providers only) */
   .reorder-arrows {
@@ -389,29 +537,46 @@
     border-radius: var(--radius-xs);
   }
 
-  /* Toggle switch — now a real button with role=switch (Deniz #1) */
+  /* Toggle switch — refined: inner shadow when off (recessed feel),
+     spring-curve transition (cubic-bezier), gradient when on, knob
+     with subtle highlight (looks 3D). */
   .switch {
     position: relative;
-    width: 44px; height: 26px; /* iOS HIG-compatible touch target (Deniz #2) */
+    width: 46px; height: 27px;
     background: var(--bg-3);
     border: 1px solid var(--border);
     border-radius: 24px;
     cursor: pointer;
     flex-shrink: 0;
-    transition: background 0.18s;
+    transition: background 0.28s cubic-bezier(0.4, 0, 0.2, 1),
+                border-color 0.2s;
     padding: 0;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
   }
   .switch::after {
     content: '';
     position: absolute;
     top: 2px; left: 2px;
-    width: 20px; height: 20px;
-    background: var(--text-2);
+    width: 21px; height: 21px;
+    background: linear-gradient(180deg, #B8BDD2 0%, #7B85A1 100%);
     border-radius: 50%;
-    transition: left 0.18s, background 0.18s;
+    transition: left 0.32s cubic-bezier(0.4, 0, 0.2, 1),
+                background 0.28s;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4),
+                inset 0 1px 0 rgba(255, 255, 255, 0.15);
   }
-  .switch.on { background: var(--accent); border-color: var(--accent); }
-  .switch.on::after { left: 20px; background: white; }
+  .switch.on {
+    background: linear-gradient(135deg, var(--accent), #4F6FEA);
+    border-color: var(--accent);
+    box-shadow:
+      inset 0 1px 2px rgba(0, 0, 0, 0.15),
+      0 0 0 3px rgba(110, 138, 255, 0.12),
+      0 2px 8px -2px var(--accent-glow);
+  }
+  .switch.on::after {
+    left: 21px;
+    background: linear-gradient(180deg, #FFFFFF 0%, #DDE4F0 100%);
+  }
   .switch.disabled { cursor: not-allowed; opacity: 0.45; }
 
   /* Provider expanded body */
@@ -867,17 +1032,37 @@
   .qs-summary strong { color: var(--text-0); }
   .qs-summary-row { display: flex; justify-content: space-between; gap: 12px; }
   .qs-summary-row .qs-key { color: var(--text-2); }
+  /* Quick Setup CTA — refined inline strip, not a giant button. The
+     wordmark below it is the focal point; this CTA is supporting. */
   .quick-setup-cta {
-    background: linear-gradient(135deg, rgba(79, 140, 255, 0.12), rgba(181, 123, 255, 0.12));
-    border: 1px solid rgba(79, 140, 255, 0.35);
+    background: linear-gradient(135deg, rgba(110, 138, 255, 0.06), rgba(127, 233, 244, 0.04));
+    border: 1px solid var(--border);
+    border-left: 2px solid var(--accent);
     border-radius: 10px;
-    padding: 12px 16px;
-    margin: 0 0 18px;
+    padding: 10px 14px;
+    margin: 0 0 24px;
     display: flex; align-items: center; gap: 12px;
-    font-size: 13px;
+    font-size: 12.5px;
+    color: var(--text-1);
   }
   .quick-setup-cta button {
     margin-left: auto;
+    padding: 5px 12px;
+    background: transparent;
+    border: 1px solid var(--border-strong);
+    color: var(--accent-2);
+    border-radius: 8px; font-size: 11.5px; font-weight: 500;
+    letter-spacing: 0.2px;
+    cursor: pointer;
+    transition: all 0.18s ease;
+  }
+  .quick-setup-cta button:hover {
+    background: rgba(110, 138, 255, 0.10);
+    border-color: var(--accent);
+    color: var(--text-0);
+  }
+  /* Override the legacy chunk below — kept for backward compat */
+  .quick-setup-cta button.legacy {
     padding: 6px 14px;
     background: linear-gradient(135deg, #4F8CFF 0%, #6E5BFF 100%);
     border: none; color: white;
@@ -920,7 +1105,7 @@
   </div>
 
   <div class="header">
-    <div class="logo-wrap"><h1 class="logo">SmartSubs TR</h1></div>
+    <div class="logo-wrap"><h1 class="logo">SmartSubs<span class="tr-mark">TR</span></h1></div>
     <div class="subtitle">AI-translated Turkish subtitles for Stremio · Mobile-first</div>
     <div class="version-pill" id="versionPill" style="cursor:pointer; user-select:none;" title="Tıkla — son değişiklikler">v…</div>
   </div>
