@@ -167,13 +167,41 @@ function buildDispatcher(cfg) {
       }
     }
 
-    // Cenk-rerun #2 fix: when EVERY fallback exhausted and some batches
-    // still failed, surface the partial failure so the caller can decide
-    // (currently addon.js will let the source text through, but at least
-    // we tag the result and emit a clear log so it's diagnosable).
+    // LAST-DITCH RETRY: when every fallback has been tried and some
+    // batches still failed, give the primary provider ONE MORE shot
+    // with a small delay. Rate-limit windows are usually short
+    // (15-60 s on free tiers) — by the time we've tried 2-3 providers
+    // the primary's quota may have reset. Costs nothing on success
+    // paths because this only runs if remainingFailed.length > 0.
+    if (remainingFailed.length > 0 && instances.length > 0) {
+      console.warn(`[TX] All providers tried, ${remainingFailed.length} batch(es) still failing — last-ditch retry on ${primary.id} after 1.5s`)
+      await new Promise(r => setTimeout(r, 1500))
+      try {
+        const last = await primaryInst.translateChunks(chunks, remainingFailed, onProgress)
+        recordStats(primary.id, last.stats)
+        const stillFailed = []
+        for (const r of last.results) {
+          let offset = 0
+          for (let c = 0; c < r.chunkIndex; c++) offset += chunks[c].length
+          for (let j = 0; j < r.blocks.length; j++) resultBlocks[offset + j] = r.blocks[j]
+          if (r.failed) stillFailed.push(r.chunkIndex)
+        }
+        remainingFailed = stillFailed
+        if (last.stats.successes > 0) {
+          console.log(`[TX] Last-ditch retry recovered ${last.stats.successes} batch(es) — partial → full conversion saved`)
+        }
+      } catch (err) {
+        console.warn(`[TX] Last-ditch retry threw: ${err.message}`)
+      }
+    }
+
+    // Cenk-rerun #2 fix: surface the partial failure so the caller can
+    // decide. addon.js skips caching when this is set so next request
+    // triggers a fresh attempt (usually succeeds once rate-limit window
+    // has passed).
     if (remainingFailed.length > 0) {
       const failedLineCount = remainingFailed.reduce((sum, idx) => sum + chunks[idx].length, 0)
-      console.error(`[TX] PARTIAL FAILURE: ${remainingFailed.length} batch(es) (~${failedLineCount} lines) un-translated after exhausting all ${instances.length} provider(s); source text retained for those lines`)
+      console.error(`[TX] PARTIAL FAILURE: ${remainingFailed.length} batch(es) (~${failedLineCount} lines) un-translated after exhausting all ${instances.length} provider(s) + last-ditch retry; source text retained for those lines`)
       // Strip the failure marker so the SRT still renders cleanly; mark on
       // the result array so the caller can surface a warning to the user.
       resultBlocks._partialFailure = {

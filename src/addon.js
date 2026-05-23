@@ -259,14 +259,40 @@ function buildAddonForConfig(userConfig) {
       log('TRANSLATED', `${translated.length} blocks in ${dt}s`)
 
       const outSrt = rebuildSrt(translated)
-      await cache.writeToCache(canonicalId, targetLang, outSrt, cacheTag)
-      log('CACHE_WRITE', cache.getCachePath(canonicalId, targetLang, cacheTag))
 
-      // Cenk-rerun #2: surface partial-failure metadata for diagnostics
+      // CRITICAL: do NOT cache partial failures. Caching a broken
+      // EN+TR mix means every subsequent request serves the SAME
+      // broken file — user reopens the episode and sees half-English
+      // forever. Instead serve the file for this request (so user
+      // sees SOMETHING), but next request will be a cache miss and
+      // trigger a fresh translation attempt — usually succeeds when
+      // the rate-limit that caused the failure has passed.
       if (translated._partialFailure) {
-        log('PARTIAL_FAILURE', `${translated._partialFailure.failedLines} lines stayed in source — all providers exhausted`)
+        const pf = translated._partialFailure
+        log('PARTIAL_FAILURE_NO_CACHE',
+          `${pf.failedLines} lines stayed in source (${pf.failedBatches}/${pf.totalBatches} batches failed) — NOT caching, next request will retry`)
+        try {
+          const errorLog = require('./error-log')
+          errorLog.recordWarning('translation', `Partial failure: ${pf.failedLines} lines untranslated for ${canonicalId}`, {
+            canonicalId,
+            failedLines: pf.failedLines,
+            failedBatches: pf.failedBatches,
+            totalBatches: pf.totalBatches,
+          })
+        } catch (_) {}
+        // Serve via a one-shot path: write to a temp tag just for THIS
+        // request's URL. Next request hits the canonical cacheTag,
+        // misses, retranslates. Browser may cache the URL for 24h but
+        // each fresh request from Stremio gets a fresh translation
+        // (Stremio fetches the manifest each time, gets the new tag).
+        const tempTag = cacheTag + '_partial_' + Date.now()
+        await cache.writeToCache(canonicalId, targetLang, outSrt, tempTag)
+        return cache.getCacheUrl(canonicalId, targetLang, baseUrl, tempTag)
       }
 
+      // Healthy translation — cache it for future requests.
+      await cache.writeToCache(canonicalId, targetLang, outSrt, cacheTag)
+      log('CACHE_WRITE', cache.getCachePath(canonicalId, targetLang, cacheTag))
       return cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag)
     })()
     inflight.set(inflightKey, promise)
@@ -382,6 +408,14 @@ async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, use
           return { ...b, text: `${b.text}\n<font size="70%" color="#888888">${original}</font>` }
         })
       : translatedRaw
+    // Don't cache partial-failure prewarms — same rule as the main
+    // handler. A bad pre-cache would serve broken EN+TR mix when the
+    // user clicks next episode.
+    if (translated._partialFailure) {
+      log('PREWARM_PARTIAL_SKIP',
+        `S${parsed.season}E${nextEpisode}: ${translated._partialFailure.failedLines} lines failed, NOT pre-caching`)
+      return
+    }
     const outSrt = rebuildSrt(translated)
     await cache.writeToCache(nextCanonicalId, targetLang, outSrt, cacheTag)
     log('PREWARM_DONE', `S${parsed.season}E${nextEpisode} cached, ${blocks.length} blocks`)
