@@ -1012,7 +1012,7 @@
   </div>
 
   <!-- Languages -->
-  <div class="card open" data-card="languages">
+  <div class="card" data-card="languages">
     <div class="card-header" data-toggle>
       <div class="card-icon">🌐</div>
       <div class="card-titles">
@@ -1063,7 +1063,7 @@
   </div>
 
   <!-- Settings -->
-  <div class="card open" data-card="settings">
+  <div class="card" data-card="settings">
     <div class="card-header" data-toggle>
       <div class="card-icon">⚙</div>
       <div class="card-titles">
@@ -1638,12 +1638,14 @@ function renderSubtitleProvider(p) {
   const s = state.subtitleProviders[p.id]
   const disabled = p.status === 'soon'
   const root = document.createElement('div')
-  // .is-active = always tracks enabled state (drives the breathing glow).
-  // .open     = expand/collapse state (toggled by head click); start open
-  //             when enabled so the user sees the fields immediately.
+  // .is-active = always tracks enabled state (drives the breathing glow
+  //              + accent bar so user can SEE which providers are live).
+  // .open     = expand/collapse state (head-click toggled). Start closed
+  //             on every provider so the panel stays "nice and neat" —
+  //             user taps to expand details when they need to add a key.
   root.className = 'provider'
     + (disabled ? ' disabled-row' : '')
-    + (s.enabled ? ' is-active open' : '')
+    + (s.enabled ? ' is-active' : '')
   root.dataset.providerId = p.id
 
   const head = document.createElement('div')
@@ -1770,12 +1772,14 @@ function renderTranslationProvider(p) {
   const disabled = p.status === 'soon' || p.status === 'beta'
   const fullyDisabled = p.status === 'soon'
   const root = document.createElement('div')
-  // .is-active = always tracks enabled state (drives the breathing glow).
-  // .open     = expand/collapse state (toggled by head click); start open
-  //             when enabled so the user sees the fields immediately.
+  // .is-active = always tracks enabled state (drives the breathing glow
+  //              + accent bar so user can SEE which providers are live).
+  // .open     = expand/collapse state (head-click toggled). Start closed
+  //             on every provider so the panel stays "nice and neat" —
+  //             user taps to expand details when they need to add a key.
   root.className = 'provider'
     + (fullyDisabled ? ' disabled-row' : '')
-    + (s.enabled ? ' is-active open' : '')
+    + (s.enabled ? ' is-active' : '')
   root.dataset.providerId = p.id
 
   // Up/down arrows show ONLY when this provider is enabled and there are
