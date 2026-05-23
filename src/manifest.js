@@ -14,11 +14,15 @@
 // MAJOR for breaking config-schema changes.
 const VERSION = '1.1.0'
 
+// Manifest ID is permanent — `com.smartsubs.tr` matches what existing
+// Stremio installs already have stored. Changing it would orphan every
+// existing install. The display name (rebranded to "Submarine" per
+// design canon) is what users actually see in their addon list.
 const BASE_MANIFEST = Object.freeze({
   id: 'com.smartsubs.tr',
   version: VERSION,
-  name: 'SmartSubs TR',
-  description: 'AI-translated Turkish subtitles. Mobile-first, single-request, fully translated response.',
+  name: 'Submarine',
+  description: 'AI-translated subtitles for film & TV. Mobile-first, single-request, fully translated response.',
   logo: null, // filled per-request from BASE_URL
   background: null,
   types: ['movie', 'series'],
@@ -43,7 +47,7 @@ function buildConfiguredManifest(cfg, baseUrl) {
   const model = cfg.geminiModel || 'gemini-3.1-flash-lite'
   return {
     ...BASE_MANIFEST,
-    name: `SmartSubs ${target}`,
+    name: `Submarine · ${target}`,
     description:
       `AI-translated ${target} subtitles via ${model}. Mobile-first, single-request, fully translated response.`,
     resources: ['subtitles'],

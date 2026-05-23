@@ -3,48 +3,58 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>SmartSubs TR — Configure</title>
-<!-- Geist Sans + Geist Mono: distinctive yet refined, Vercel's typographic system.
-     Variable fonts so we get the full weight range from one file each. -->
+<title>Submarine — Configure</title>
+<!-- Geist Sans + Geist Mono + Instrument Serif — per Submarine design canon. -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
 <style>
   :root {
-    /* Refined dark editorial palette — warm charcoal with indigo
-       undertones (away from cold gray-blue). Background has subtle
-       depth via the gradient mesh below. */
-    --bg-0: #0A0A14;
-    --bg-1: #101020;
-    --bg-2: #15152A;
-    --bg-3: #1B1B38;
-    --bg-row: rgba(110, 130, 250, 0.04);
-    --border: rgba(140, 150, 230, 0.10);
-    --border-strong: rgba(140, 150, 230, 0.28);
-    --text-0: #F0F1F8;
-    --text-1: #B8BDD2;
-    --text-2: #6E748F;
-    /* Confident two-stop accent — indigo to cyan, used as a gradient
-       rather than two separate colors for cohesion. */
-    --accent: #6E8AFF;
-    --accent-2: #7FE9F4;
-    --accent-glow: rgba(110, 138, 255, 0.40);
-    --success: #43D9AA;
-    --danger: #F87171;
+    /* Submarine design canon — cool-neutral slate base, mint/teal
+       reserved for accent surfaces only (tile, "Sub" hecesi, focus,
+       badges, active glow). Never as ambient page wash. */
+    --bg-0: #0B0E12;          /* page surface — neutral cool-charcoal */
+    --bg-1: #131820;          /* card surface */
+    --bg-2: #1A2029;          /* input / nested surface */
+    --bg-3: #232A35;          /* hover-elevated surface */
+    --bg-row: rgba(180, 200, 220, 0.03);
+    --border:        rgba(150, 160, 180, 0.10);
+    --border-strong: rgba(150, 160, 180, 0.26);
+    --text-0: #ECEEF2;        /* off-white, cool */
+    --text-1: #B5BBC5;        /* secondary */
+    --text-2: #6A7280;        /* tertiary / hint */
+    /* Mint-teal accent — primary brand. Used in: card-icon tile,
+       wordmark "Sub" hecesi, focus ring, active-provider glow,
+       primary button shadow, badges. Never as body text or
+       ordinary border. */
+    --accent:    #2DD4BF;
+    --accent-2:  #93F5DC;
+    --accent-glow: rgba(45, 212, 191, 0.40);
+    --success: #34D399;
+    --danger:  #F87171;
     --warning: #FBBF24;
     --radius: 14px;
     --radius-sm: 10px;
     --radius-xs: 8px;
-    /* Subtle grain SVG — atmospheric noise overlay, ~3% opacity.
-       Encoded inline so it loads instantly with no extra HTTP hit. */
-    --grain: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.4  0 0 0 0 0.4  0 0 0 0 0.6  0 0 0 0.18 0'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>");
+    /* Restrained atmosphere — faint mint hint at the top of the page,
+       no bottom gradient. Grain overlay tinted neutral. */
+    --grain: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.5  0 0 0 0 0.55  0 0 0 0 0.6  0 0 0 0.14 0'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>");
+    /* Shadows + motion canon */
+    --shadow-card-open:  0 0 32px rgba(45, 212, 191, 0.06), 0 2px 8px rgba(0, 0, 0, 0.30);
+    --shadow-button:     0 0 0 1px rgba(45, 212, 191, 0.45), 0 8px 24px -8px rgba(45, 212, 191, 0.55);
+    --shadow-icon:       inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 4px 14px -4px rgba(45, 212, 191, 0.32);
+    --shadow-toggle-off: inset 0 1px 2px rgba(0, 0, 0, 0.40);
+    --shadow-toggle-on:  inset 0 1px 2px rgba(0, 0, 0, 0.15), 0 0 0 3px rgba(45, 212, 191, 0.12), 0 2px 8px -2px var(--accent-glow);
+    --ease-ui:  cubic-bezier(0.4, 0, 0.2, 1);
+    --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   }
   * { box-sizing: border-box; }
   html, body {
     margin: 0; padding: 0;
+    /* Per canon: faint mint hint only at top, no bottom gradient,
+       no teal floor — mostly neutral. */
     background:
-      radial-gradient(ellipse 70% 50% at 50% -10%, rgba(110, 138, 255, 0.16), transparent 65%),
-      radial-gradient(ellipse 90% 70% at 50% 110%, rgba(127, 233, 244, 0.05), transparent 75%),
+      radial-gradient(ellipse 60% 35% at 50% -8%, rgba(45, 212, 191, 0.08), transparent 65%),
       var(--bg-0);
     color: var(--text-0);
     font-family: "Geist", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
@@ -88,7 +98,7 @@
     position: absolute;
     inset: -16px -32px;
     background:
-      radial-gradient(ellipse 60% 80% at 50% 50%, rgba(110, 138, 255, 0.18), transparent 70%);
+      radial-gradient(ellipse 60% 80% at 50% 50%, rgba(45, 212, 191, 0.18), transparent 70%);
     z-index: -1;
     filter: blur(20px);
   }
@@ -98,22 +108,17 @@
     letter-spacing: -1.5px;
     line-height: 1;
     margin: 0;
-    /* Wordmark gets the gradient — confident, off-white to soft indigo. */
-    background: linear-gradient(180deg, #FFFFFF 0%, #C3CBFF 100%);
-    -webkit-background-clip: text; background-clip: text; color: transparent;
-    text-shadow: 0 0 40px rgba(110, 138, 255, 0.12);
+    /* Canon: "marine" hecesi stays neutral off-white. The brand split is
+       in the "Sub" hecesi (.sub-mark below) — never invert. */
+    color: var(--text-0);
   }
-  /* Add an italic serif accent for the "TR" — small typographic moment
-     that makes the wordmark distinctive instead of generic sans. */
-  h1.logo span.tr-mark {
-    font-family: "Instrument Serif", Georgia, serif;
-    font-style: italic;
-    font-weight: 400;
-    font-size: 1.1em;  /* slightly larger to balance the italic's tighter visual weight */
-    background: linear-gradient(135deg, #7FE9F4 0%, #6E8AFF 100%);
+  /* Canon: "Sub" hecesi in mint-teal gradient. Same font, same weight as
+     "marine" — only the color splits. This split is the brand's primary
+     identifying mark and signals "subtitle" in a single glance. */
+  h1.logo span.sub-mark {
+    background: linear-gradient(135deg, var(--accent-2), var(--accent));
     -webkit-background-clip: text; background-clip: text; color: transparent;
-    margin-left: 0.18em;
-    padding-left: 0.06em;
+    font-weight: 700;
   }
   h2.card-title, h3.subsection-title { margin: 0; padding: 0; font-weight: inherit; }
   h2.card-title { font-size: 15.5px; font-weight: 600; color: var(--text-0); letter-spacing: -0.2px; }
@@ -150,7 +155,7 @@
      title, more breathing room between steps. */
   .quickstart {
     background:
-      linear-gradient(180deg, rgba(110, 138, 255, 0.06) 0%, rgba(110, 138, 255, 0.02) 100%);
+      linear-gradient(180deg, rgba(45, 212, 191, 0.06) 0%, rgba(45, 212, 191, 0.02) 100%);
     border: 1px solid var(--border);
     border-radius: var(--radius);
     padding: 20px 22px 22px;
@@ -183,16 +188,16 @@
   .quickstart-num {
     width: 24px; height: 24px; flex-shrink: 0;
     border-radius: 50%;
-    background: linear-gradient(135deg, var(--accent) 0%, #4F6FEA 100%);
+    background: linear-gradient(135deg, var(--accent) 0%, #0FB3A1 100%);
     color: white;
     font-family: "Geist Mono", ui-monospace, monospace;
     font-weight: 600; font-size: 11px;
     display: flex; align-items: center; justify-content: center;
     box-shadow:
-      0 0 0 1px rgba(110, 138, 255, 0.25),
+      0 0 0 1px rgba(45, 212, 191, 0.25),
       inset 0 1px 0 rgba(255, 255, 255, 0.25),
       inset 0 -1px 0 rgba(0, 0, 0, 0.20),
-      0 4px 12px -2px rgba(110, 138, 255, 0.35);
+      0 4px 12px -2px rgba(45, 212, 191, 0.35);
     letter-spacing: -0.5px;
   }
   .quickstart-step strong { color: var(--text-0); }
@@ -249,7 +254,7 @@
   }
   .card.open {
     box-shadow:
-      0 0 32px rgba(110, 138, 255, 0.08),
+      0 0 32px rgba(45, 212, 191, 0.08),
       0 2px 8px rgba(0, 0, 0, 0.25);
     border-color: var(--border-strong);
   }
@@ -265,13 +270,13 @@
     width: 38px; height: 38px;
     display: flex; align-items: center; justify-content: center;
     background:
-      linear-gradient(135deg, rgba(110, 138, 255, 0.22), rgba(127, 233, 244, 0.10));
+      linear-gradient(135deg, rgba(45, 212, 191, 0.22), rgba(147, 245, 220, 0.10));
     border: 1px solid var(--border-strong);
     border-radius: 10px;
     font-size: 18px;
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.10),
-      0 4px 14px -4px rgba(110, 138, 255, 0.30);
+      0 4px 14px -4px rgba(45, 212, 191, 0.30);
   }
   .card-titles { flex: 1; min-width: 0; }
   .card-title { font-size: 15.5px; font-weight: 600; color: var(--text-0); letter-spacing: -0.2px; }
@@ -492,14 +497,14 @@
     border: 1px solid rgba(251, 191, 36, 0.22);
   }
   .badge-tag.soon {
-    background: rgba(140, 150, 230, 0.06);
+    background: rgba(150, 160, 180, 0.06);
     color: var(--text-2);
     border: 1px solid var(--border);
   }
   .badge-tag.recommended {
-    background: rgba(110, 138, 255, 0.14);
+    background: rgba(45, 212, 191, 0.14);
     color: var(--accent-2);
-    border: 1px solid rgba(110, 138, 255, 0.30);
+    border: 1px solid rgba(45, 212, 191, 0.30);
     text-transform: uppercase;
     letter-spacing: 0.8px;
     font-weight: 600;
@@ -566,11 +571,11 @@
                 inset 0 1px 0 rgba(255, 255, 255, 0.15);
   }
   .switch.on {
-    background: linear-gradient(135deg, var(--accent), #4F6FEA);
+    background: linear-gradient(135deg, var(--accent), #0FB3A1);
     border-color: var(--accent);
     box-shadow:
       inset 0 1px 2px rgba(0, 0, 0, 0.15),
-      0 0 0 3px rgba(110, 138, 255, 0.12),
+      0 0 0 3px rgba(45, 212, 191, 0.12),
       0 2px 8px -2px var(--accent-glow);
   }
   .switch.on::after {
@@ -1035,7 +1040,7 @@
   /* Quick Setup CTA — refined inline strip, not a giant button. The
      wordmark below it is the focal point; this CTA is supporting. */
   .quick-setup-cta {
-    background: linear-gradient(135deg, rgba(110, 138, 255, 0.06), rgba(127, 233, 244, 0.04));
+    background: linear-gradient(135deg, rgba(45, 212, 191, 0.06), rgba(147, 245, 220, 0.04));
     border: 1px solid var(--border);
     border-left: 2px solid var(--accent);
     border-radius: 10px;
@@ -1057,7 +1062,7 @@
     transition: all 0.18s ease;
   }
   .quick-setup-cta button:hover {
-    background: rgba(110, 138, 255, 0.10);
+    background: rgba(45, 212, 191, 0.10);
     border-color: var(--accent);
     color: var(--text-0);
   }
@@ -1105,7 +1110,7 @@
   </div>
 
   <div class="header">
-    <div class="logo-wrap"><h1 class="logo">SmartSubs<span class="tr-mark">TR</span></h1></div>
+    <div class="logo-wrap"><h1 class="logo"><span class="sub-mark">Sub</span>marine</h1></div>
     <div class="subtitle">AI-translated Turkish subtitles for Stremio · Mobile-first</div>
     <div class="version-pill" id="versionPill" style="cursor:pointer; user-select:none;" title="Tıkla — son değişiklikler">v…</div>
   </div>
@@ -2340,8 +2345,8 @@ function refreshInstallButtonLabel() {
       hint.style.color = 'var(--text-1)'
       hint.style.lineHeight = '1.5'
       hint.style.padding = '10px 14px'
-      hint.style.background = 'rgba(110, 138, 255, 0.06)'
-      hint.style.border = '1px solid rgba(110, 138, 255, 0.18)'
+      hint.style.background = 'rgba(45, 212, 191, 0.06)'
+      hint.style.border = '1px solid rgba(45, 212, 191, 0.18)'
       hint.style.borderRadius = '10px'
       hint.style.textAlign = 'left'
     }
@@ -3317,7 +3322,7 @@ hydrateFromEncrypted().then(updated => { if (updated) renderAll() })
   const STEPS = [
     // Step 1 — Setup type
     () => `
-      <h3>SmartSubs TR'ye hoş geldin 👋</h3>
+      <h3>Submarine'e hoş geldin 👋</h3>
       <p class="qs-subtitle">Stremio için yapay zekayla Türkçe altyazı üretici. 4 adımda kurulumu bitirelim.</p>
       <p class="qs-subtitle" style="margin-bottom:14px;">Ne yapmak istiyorsun?</p>
       <button type="button" class="qs-choice ${wiz.setupType === 'translate' ? 'selected' : ''}" data-choice="translate">

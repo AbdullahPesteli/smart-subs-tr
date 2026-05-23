@@ -131,7 +131,7 @@ function publicBaseFromReq(req) {
 app.get('/', (req, res) => {
   res.setHeader('Content-Type', 'text/html; charset=utf-8')
   res.end(`<!doctype html>
-<html><head><meta charset="utf-8"><title>SmartSubs TR</title>
+<html><head><meta charset="utf-8"><title>Submarine</title>
 <meta http-equiv="refresh" content="0; url=/configure"></head>
 <body><p>Redirecting to <a href="/configure">/configure</a>…</p></body></html>`)
 })
@@ -711,7 +711,7 @@ sweepStaleTempFiles()
 
 const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`╔══════════════════════════════════════════════╗`)
-  console.log(`║  SmartSubs TR running on port ${PORT}             ║`)
+  console.log(`║  Submarine running on port ${PORT}                ║`)
   console.log(`╠══════════════════════════════════════════════╣`)
   console.log(`║  Configure: ${PUBLIC_BASE}/configure`)
   console.log(`║  Manifest:  ${PUBLIC_BASE}/manifest.json`)

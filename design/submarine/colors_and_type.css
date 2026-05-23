@@ -1,0 +1,270 @@
+/* =============================================================================
+   Submarine — Design Tokens (colors + type + radii + atmosphere)
+   AI-translated subtitles for Stremio. Single-request, mobile-first.
+
+   Cool-neutral slate base. Mint/teal as ACCENT only — used in tiles, the
+   wordmark's "Sub" hecesi, focus rings, badges, and tagline accents.
+   Never as ambient page color.
+   =============================================================================
+*/
+
+/* Geist + Geist Mono + Instrument Serif (italic only). */
+@import url("https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap");
+
+:root {
+  /* ------------------------------------------------------------------------
+     COLORS — cool-neutral slate base, NOT teal-tinted. Mint/teal are
+     reserved for accent surfaces only (tile, "Sub" hecesi, focus, badges).
+     ------------------------------------------------------------------------ */
+  --bg-0: #0B0E12;          /* page surface — neutral cool-charcoal */
+  --bg-1: #131820;          /* card surface */
+  --bg-2: #1A2029;          /* input / nested surface */
+  --bg-3: #232A35;          /* hover-elevated surface */
+  --bg-row: rgba(180, 200, 220, 0.03);
+
+  --text-0: #ECEEF2;        /* off-white, cool */
+  --text-1: #B5BBC5;        /* secondary */
+  --text-2: #6A7280;        /* tertiary / hint */
+
+  --accent:    #2DD4BF;     /* mint-teal — primary brand */
+  --accent-2:  #93F5DC;     /* soft mint — highlight, hover-up state */
+  --accent-glow: rgba(45, 212, 191, 0.40);
+
+  --success: #34D399;       /* slightly warmer emerald to separate from accent */
+  --danger:  #F87171;
+  --warning: #FBBF24;
+
+  --border:        rgba(150, 160, 180, 0.10);   /* hairlines, neutral slate */
+  --border-strong: rgba(150, 160, 180, 0.26);
+
+  /* ------------------------------------------------------------------------
+     RADII
+     ------------------------------------------------------------------------ */
+  --radius:    14px;
+  --radius-sm: 10px;
+  --radius-xs:  8px;
+  --radius-pill: 999px;
+
+  /* ------------------------------------------------------------------------
+     TYPE SCALE
+     ------------------------------------------------------------------------ */
+  --font-sans:    "Geist", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-mono:    "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-serif:   "Instrument Serif", Georgia, serif;
+
+  --type-logo:         38px;
+  --type-h2:           15.5px;
+  --type-h3:           10.5px;
+  --type-body:         14px;
+  --type-body-sm:      13px;
+  --type-body-xs:      12.5px;
+  --type-hint:         11px;
+  --type-mono-sm:      11.5px;
+  --type-badge:        9.5px;
+
+  --tracking-tight:   -1.5px;
+  --tracking-h2:      -0.2px;
+  --tracking-h3:       1.4px;
+  --tracking-badge:    0.6px;
+  --tracking-emph:     0.8px;
+
+  --lh-logo:  1.0;
+  --lh-tight: 1.3;
+  --lh-body:  1.55;
+  --lh-hint:  1.45;
+
+  /* ------------------------------------------------------------------------
+     ATMOSPHERE — restrained. Just a faint mint hint at the top of the page.
+     No bottom gradient. No teal floor. Mostly neutral.
+     ------------------------------------------------------------------------ */
+  --bg-gradient-mesh:
+    radial-gradient(ellipse 60% 35% at 50% -8%, rgba(45, 212, 191, 0.08), transparent 65%),
+    var(--bg-0);
+
+  --grain: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.5  0 0 0 0 0.55  0 0 0 0 0.6  0 0 0 0.14 0'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>");
+
+  /* ------------------------------------------------------------------------
+     SHADOWS
+     ------------------------------------------------------------------------ */
+  --shadow-card-open:  0 0 32px rgba(45, 212, 191, 0.06), 0 2px 8px rgba(0, 0, 0, 0.30);
+  --shadow-button:     0 0 0 1px rgba(45, 212, 191, 0.45), 0 8px 24px -8px rgba(45, 212, 191, 0.55);
+  --shadow-icon:       inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 4px 14px -4px rgba(45, 212, 191, 0.32);
+  --shadow-toast:      0 16px 40px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.04);
+  --shadow-toggle-off: inset 0 1px 2px rgba(0, 0, 0, 0.40);
+  --shadow-toggle-on:  inset 0 1px 2px rgba(0, 0, 0, 0.15),
+                       0 0 0 3px rgba(45, 212, 191, 0.12),
+                       0 2px 8px -2px var(--accent-glow);
+
+  /* ------------------------------------------------------------------------
+     MOTION
+     ------------------------------------------------------------------------ */
+  --ease-ui:    cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-out:   cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-instant: 0.15s;
+  --dur-state:   0.25s;
+  --dur-enter:   0.32s;
+}
+
+/* ===========================================================================
+   BASE RESET + BODY ATMOSPHERE
+   =========================================================================== */
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0; padding: 0;
+  background: var(--bg-gradient-mesh);
+  color: var(--text-0);
+  font-family: var(--font-sans);
+  font-feature-settings: "ss01", "cv11", "cv02";
+  font-size: var(--type-body);
+  line-height: var(--lh-body);
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+body::before {
+  content: "";
+  position: fixed; inset: 0;
+  background-image: var(--grain);
+  opacity: 0.4;
+  pointer-events: none;
+  z-index: 1;
+  mix-blend-mode: overlay;
+}
+
+.container {
+  position: relative; z-index: 2;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 40px 20px 80px;
+}
+
+/* ===========================================================================
+   SEMANTIC TYPE
+   =========================================================================== */
+
+/* Wordmark — Submarine. "Sub" gets the mint gradient, "marine" stays white. */
+h1, .h1, .logo {
+  font-family: var(--font-sans);
+  font-size: var(--type-logo);
+  font-weight: 700;
+  letter-spacing: var(--tracking-tight);
+  line-height: var(--lh-logo);
+  margin: 0;
+  color: var(--text-0);
+}
+.logo .sub-mark {
+  background: linear-gradient(135deg, var(--accent-2), var(--accent));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-weight: 700;
+}
+
+/* Italic-serif accent — kept for taglines + the "Sub" hecesi inside body text */
+.italic-accent, .tr-mark /* legacy class kept for compatibility */ {
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-weight: 400;
+  background: linear-gradient(135deg, var(--accent-2), var(--accent));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+h2, .h2 {
+  font-size: var(--type-h2);
+  font-weight: 600;
+  letter-spacing: var(--tracking-h2);
+  color: var(--text-0);
+  margin: 0;
+  line-height: var(--lh-tight);
+}
+
+h3, .h3, .section-label {
+  font-size: var(--type-h3);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-h3);
+  color: var(--text-2);
+  font-feature-settings: "ss01";
+  margin: 0;
+  line-height: var(--lh-body);
+}
+
+p {
+  font-size: var(--type-body-sm);
+  color: var(--text-1);
+  line-height: var(--lh-body);
+  margin: 0 0 0.8em;
+}
+
+small, .hint {
+  font-size: var(--type-hint);
+  color: var(--text-2);
+  line-height: var(--lh-hint);
+}
+
+.subtitle-serif {
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-size: 15px;
+  color: var(--text-2);
+  letter-spacing: 0.1px;
+  margin-top: 14px;
+}
+
+a {
+  color: var(--accent-2);
+  text-decoration: none;
+}
+a:hover { text-decoration: underline; }
+
+code, kbd, .mono {
+  font-family: var(--font-mono);
+  font-size: var(--type-mono-sm);
+  letter-spacing: 0.3px;
+}
+
+.version-pill, .mono-pill {
+  display: inline-block;
+  padding: 4px 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  color: var(--text-1);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.3px;
+}
+
+/* ===========================================================================
+   FOCUS — keyboard-visible only, mint ring
+   =========================================================================== */
+*:focus { outline: none; }
+*:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+
+/* ===========================================================================
+   MOBILE — iOS Safari zooms inputs <16px on focus
+   =========================================================================== */
+@media (hover: none) and (pointer: coarse) {
+  input, select, textarea, .input { font-size: 16px; }
+  .input.mono { font-size: 14px; }
+}
+
+/* ===========================================================================
+   REDUCED MOTION
+   =========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
