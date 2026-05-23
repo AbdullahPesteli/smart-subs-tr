@@ -2478,6 +2478,51 @@ function setStatus(msg, kind) {
 // BOOT
 // ===========================================================================
 
+// Global delegated handler for ALL external links (target="_blank").
+// iOS WKWebView (used by Omni, Stremio in-app browser, SFSafariViewController
+// in some configs) silently blocks window.open() AND target="_blank" — the
+// user taps "Get key" and nothing happens, no error. Standard mobile web
+// frustration. Three-tier fallback:
+//   1) window.open() in new tab (works in standalone Safari, Chrome, etc.)
+//   2) navigate current view (works in any browser, loses configure context
+//      momentarily but Stremio's back arrow returns)
+//   3) copy URL to clipboard + toast — for tap-and-paste-into-real-browser
+document.addEventListener('click', (e) => {
+  const link = e.target.closest('a[target="_blank"]')
+  if (!link) return
+  // Always let modifier-clicks pass through (cmd-click on Mac → new tab)
+  if (e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) return
+  const href = link.getAttribute('href')
+  if (!href || href.startsWith('#') || href.startsWith('javascript:')) return
+  e.preventDefault()
+  let opened = null
+  try { opened = window.open(href, '_blank', 'noopener,noreferrer') } catch (_) {}
+  if (opened && !opened.closed) return  // worked — leave it
+  // window.open blocked. Try same-window navigation as fallback.
+  try {
+    // Last resort fallback: copy to clipboard so the user can paste in
+    // a "real" browser. This runs only if location.assign also throws,
+    // which shouldn't happen, but iOS WKWebView is unpredictable.
+    const fallbackAndCopy = async () => {
+      try {
+        await navigator.clipboard.writeText(href)
+        setStatus('Link açılamadı — pano\'ya kopyalandı: ' + href.slice(0, 60), 'info')
+      } catch (_) {
+        setStatus('Link açılamadı, manuel kopyala: ' + href, 'error')
+      }
+    }
+    // Try same-window navigation first
+    setTimeout(() => { window.location.href = href }, 50)
+    // If navigation didn't take effect (page still here after 800ms),
+    // fall back to clipboard copy.
+    setTimeout(() => {
+      if (document.visibilityState === 'visible' && window.location.href !== href) {
+        fallbackAndCopy()
+      }
+    }, 800)
+  } catch (_) {}
+}, false)
+
 renderAll()
 
 // Pull encrypted state if present (async, so initial render uses sync v2).
