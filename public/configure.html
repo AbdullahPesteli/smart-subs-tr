@@ -1434,11 +1434,14 @@
     </div>
   </div>
 
-  <!-- Action bar -->
+  <!-- Action bar — button label flips between "Install" (first time) and
+       "Save changes" (subsequent edits) based on state._installedToken
+       presence. See refreshInstallButtonLabel() below. -->
   <div class="action-bar">
     <button type="button" class="btn btn-primary" id="installBtn">⚡ Install in Stremio</button>
     <button type="button" class="btn btn-secondary" id="copyBtn">⧉ Copy Manifest URL</button>
   </div>
+  <div class="hint" id="installModeHint" style="margin-top: 6px; text-align: center; color: var(--text-2); font-size: 12px;"></div>
 
   <div class="status" id="status" role="status" aria-live="polite" aria-atomic="true"></div>
   <div class="url-box" id="urlBox" style="display: none;"></div>
@@ -1751,12 +1754,14 @@ function defaultState() {
     smartSkipTranslation: true,   // SubMaker/Subtito-style: skip AI if TR sub already exists
     singleBatchMode: false,       // experimental: translate whole subtitle in 1 call
     autoPrewarmNext: true,        // series: pre-translate next episode in background
-    // Default: base64 mode (stateless). Render/Fly free tiers wipe the
-    // filesystem on every cold start, which would orphan server-side
-    // tokens; embedding the config in the URL survives restarts. Token
-    // mode is still available as an opt-in for self-host deploys with
-    // persistent storage.
-    useTokenMode: false,
+    // Token mode default (Upstash backend persists across Render restarts).
+    // Tokens enable the invisible-update flow: install once, all subsequent
+    // configure changes get pushed in-place (Stremio sees the same URL).
+    // The previous default was base64 because the filesystem store didn't
+    // survive Render cold starts; with Upstash, that limitation is gone.
+    // Users on self-host without Upstash get an automatic fallback to
+    // filesystem (works fine; just no invisible-update across restarts).
+    useTokenMode: true,
     // Optional output modes
     dualLanguageMode: false,     // EN | TR side-by-side output
     preserveHonorifics: false,   // Auto-on when sourceLang=ja
@@ -1882,6 +1887,16 @@ function mergeConfigInto(fresh, src) {
       token: typeof src.realDebrid.token === 'string' ? src.realDebrid.token : '',
       mode: ['fallback', 'only', 'never'].includes(src.realDebrid.mode) ? src.realDebrid.mode : 'fallback',
     }
+  }
+  // Install token — REQUIRED for the invisible-update flow. We persist
+  // the server-side token across sessions so subsequent saves go through
+  // updateConfig (same URL) instead of storeConfig (new URL → duplicate
+  // addon in Stremio). Only hydrated from local stores; not part of the
+  // URL config (since the URL itself encodes the token already).
+  if (typeof src._installedToken === 'string' && /^[a-f0-9]{32}$/.test(src._installedToken)) {
+    fresh._installedToken = src._installedToken
+    fresh._installedAt = typeof src._installedAt === 'number' ? src._installedAt : Date.now()
+    fresh._lastSavedToServer = typeof src._lastSavedToServer === 'number' ? src._lastSavedToServer : null
   }
   if (Array.isArray(src.translationOrder)) fresh.translationOrder = src.translationOrder.filter(id => typeof id === 'string')
   // Form shape uses `subtitleProviders`/`translationProviders`; wire shape
@@ -2268,7 +2283,40 @@ function renderAll() {
   // Sync Real-Debrid card with state on every render
   syncRealDebridUI()
 
+  // Sync install button label + hint to "Save changes" if user has
+  // previously installed (invisible update flow).
+  refreshInstallButtonLabel()
+
   attachProviderHandlers()
+}
+
+// Toggle install button label between "Install in Stremio" (first time)
+// and "Save changes" (subsequent edits after the user has installed once).
+// Driven by state._installedToken — when present, the next /api/encode
+// call goes through updateConfig and Stremio doesn't see a new URL.
+function refreshInstallButtonLabel() {
+  const btn = document.getElementById('installBtn')
+  const copyBtn = document.getElementById('copyBtn')
+  const hint = document.getElementById('installModeHint')
+  if (!btn) return
+  const hasToken = !!(state._installedToken)
+  if (hasToken) {
+    btn.innerHTML = '💾 Save changes'
+    if (copyBtn) copyBtn.style.display = 'none'  // hide copy when already installed
+    if (hint) {
+      const ageMs = state._lastSavedToServer ? Date.now() - state._lastSavedToServer : null
+      const ageStr = ageMs == null ? 'henüz kaydedilmedi'
+        : ageMs < 60_000 ? 'az önce kaydedildi'
+        : ageMs < 3600_000 ? Math.floor(ageMs / 60_000) + ' dk önce kaydedildi'
+        : ageMs < 86_400_000 ? Math.floor(ageMs / 3600_000) + ' sa önce kaydedildi'
+        : Math.floor(ageMs / 86_400_000) + ' gün önce kaydedildi'
+      hint.textContent = `Stremio'da zaten yüklü · ${ageStr} · değişiklikler Save sonrası otomatik aktif`
+    }
+  } else {
+    btn.innerHTML = '⚡ Install in Stremio'
+    if (copyBtn) copyBtn.style.display = ''
+    if (hint) hint.textContent = ''
+  }
 }
 
 // Mirror state.realDebrid → DOM controls (called from renderAll + after
@@ -2904,6 +2952,15 @@ async function buildInstall() {
     document.querySelector('.subsection[data-subsection="translation"]').dataset.open = 'true'
     return null
   }
+  // INVISIBLE UPDATE FLOW — if the user has previously installed via
+  // token mode, we already have their token in LocalStorage. Pass it
+  // as `updateToken` so the server overwrites the config AT THAT TOKEN
+  // instead of creating a new one. The install URL stays identical →
+  // Stremio doesn't see a "different" addon → no duplicates → seamless.
+  // Server falls back to fresh storeConfig if the token has expired.
+  if (state._installedToken && typeof state._installedToken === 'string') {
+    projected.updateToken = state._installedToken
+  }
   const res = await fetch('/api/encode', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -2913,6 +2970,15 @@ async function buildInstall() {
   if (!data.ok) {
     setStatus('Geçersiz config: ' + (data.errors || []).join(', '), 'error')
     return null
+  }
+  // Persist the token (or update existing) so the next save round-trips
+  // through updateConfig and Stremio never sees a new URL.
+  if (data.token) {
+    state._installedToken = data.token
+    state._installedAt = state._installedAt || Date.now()
+    state._lastSavedToServer = Date.now()
+    saveState()
+    refreshInstallButtonLabel()
   }
   document.getElementById('urlBox').style.display = 'block'
   document.getElementById('urlBox').textContent = data.manifestUrl
@@ -2927,25 +2993,39 @@ const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream
 document.getElementById('installBtn').addEventListener('click', async () => {
   const d = await buildInstall()
   if (!d) return
+
+  // INVISIBLE UPDATE CASE — server already replaced the config at the
+  // user's existing token. Stremio doesn't need to do anything; it'll
+  // pick up the new behavior on the very next subtitle request.
+  if (d.updated) {
+    setStatus('✓ Ayarların kaydedildi. Stremio\'da tekrar install etmen gerekmez — bir sonraki bölüm açışında yeni ayarlar otomatik aktif.', 'success')
+    return
+  }
+
+  // FRESH INSTALL CASE — first time, or token expired/wiped.
   if (IS_IOS) {
-    // Auto-copy manifest URL + show iOS-specific guidance
     try { await navigator.clipboard.writeText(d.manifestUrl) } catch (_) {}
     document.getElementById('urlBox').style.display = 'block'
     document.getElementById('urlBox').textContent = d.manifestUrl
-    setStatus('iOS: Manifest URL kopyalandı. Stremio app → My Add-ons → ⊕ → paste. (iOS Safari\'de stremio:// deeplink çalışmıyor.)', 'info')
+    setStatus('iOS: Manifest URL kopyalandı. Stremio app → My Add-ons → ⊕ → paste. (Bir kere yap — sonraki ayar değişikliklerin otomatik aktif olur.)', 'info')
     return
   }
-  setStatus('Stremio açılıyor — pop-up\'ta "Install" butonuna bas. Sonra dizini aç → altyazı menüsünde "TR · SmartSubs" göreceksin.', 'success')
-  setTimeout(() => setStatus('Stremio açılıyor — pop-up\'ta "Install" butonuna bas. Sonra dizini aç → altyazı menüsünde "TR · SmartSubs" göreceksin.', 'success'), 4500)
+  setStatus('Stremio açılıyor — pop-up\'ta "Install" butonuna bas. Bir kere kuracaksın — sonraki ayar değişikliklerin otomatik aktif olur.', 'success')
   window.location.href = d.stremioUrl
 })
 
 document.getElementById('copyBtn').addEventListener('click', async () => {
   const d = await buildInstall()
   if (!d) return
+  // Copy still surfaces the URL but adds a friendly nudge if it was an
+  // invisible update — most users will rarely need the URL again.
   try {
     await navigator.clipboard.writeText(d.manifestUrl)
-    setStatus('Manifest URL kopyalandı. Stremio → Add-ons → ⊕ → yapıştır.', 'success')
+    if (d.updated) {
+      setStatus('✓ Ayarların kaydedildi + URL kopyalandı (zaten Stremio\'da kayıtlı, yeniden eklemen gerekmez).', 'success')
+    } else {
+      setStatus('Manifest URL kopyalandı. Stremio → Add-ons → ⊕ → yapıştır. Sonraki değişikliklerin otomatik aktif olacak.', 'success')
+    }
   } catch (_) {
     setStatus('Kopyalama desteklenmiyor — URL aşağıda manuel kopyalayabilirsin.', 'info')
   }

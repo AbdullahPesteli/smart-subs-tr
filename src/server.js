@@ -46,11 +46,12 @@ app.use((req, res, next) => {
 // store) and legacy base64 strings transparently. Every downstream handler
 // uses this instead of decodeConfig directly so we can deprecate base64
 // gracefully without rewriting routes.
-function resolveConfigFromPath(cfgPath) {
+// ASYNC since the token backend can be Upstash (network call).
+async function resolveConfigFromPath(cfgPath) {
   if (typeof cfgPath !== 'string') throw new Error('invalid config path')
   if (cfgPath.startsWith('t-')) {
     const token = cfgPath.slice(2)
-    const cfg = secretStore.retrieveConfig(token)
+    const cfg = await secretStore.retrieveConfig(token)
     if (!cfg) throw new Error('token not found or expired')
     return cfg
   }
@@ -193,21 +194,50 @@ app.get('/api/version', (req, res) => {
 //     short opaque token. URL never contains API keys.
 //   - mode=base64 (legacy/stateless): old behavior, base64 JSON in URL.
 // The browser picks the mode via `useTokenMode` field in the request body.
+//
+// Optional `updateToken` field: if present, attempt to UPDATE that existing
+// token's config (so the install URL stays the same and Stremio doesn't
+// see a duplicate addon). Falls through to a fresh storeConfig if the
+// token doesn't exist anymore (Upstash expiry, Render restart in
+// filesystem mode, etc.) so the user always gets a working URL back.
 app.post('/api/encode', async (req, res) => {
   try {
     const cfg = req.body || {}
-    const useToken = cfg.useTokenMode !== false  // default to secure token mode
+    // Server-side override: when the secret store has persistent backing
+    // (Upstash), FORCE token mode regardless of what the client sent. This
+    // immunizes existing users who have a stale `useTokenMode: false`
+    // baked into their LocalStorage from before the Upstash migration —
+    // they get the invisible-update flow automatically on next save.
+    // Without Upstash, honor the client's choice (filesystem tokens are
+    // still useful for self-host scenarios with persistent disk).
+    const useToken = secretStore.USE_UPSTASH
+      ? true
+      : (cfg.useTokenMode !== false)
+    const updateToken = typeof cfg.updateToken === 'string' ? cfg.updateToken : null
     const baseUrl = publicBaseFromReq(req)
     const validation = validateForRuntime(cfg)
 
     let pathSegment, encoded
+    let updatePathTaken = false
     if (useToken) {
-      const { useTokenMode: _omit, ...persisted } = cfg
-      // Bug fix: storeConfig is async (serialized write queue from Cenk #2).
-      // Without await the token resolved to "[object Promise]" → all subsequent
-      // /:cfg/* routes 404'd. Verified via end-to-end tunnel test.
-      const token = await secretStore.storeConfig(persisted)
-      pathSegment = `t-${token}`
+      const { useTokenMode: _omit, updateToken: _omit2, ...persisted } = cfg
+      let finalToken = null
+      if (updateToken) {
+        // Try in-place update — the whole point of "Save changes" UX.
+        // If the token still exists, the install URL is unchanged and
+        // Stremio's next subtitle request reads the new config.
+        const updated = await secretStore.updateConfig(updateToken, persisted)
+        if (updated) {
+          finalToken = updateToken
+          updatePathTaken = true
+        }
+      }
+      if (!finalToken) {
+        // Either no updateToken provided, or token had expired/wiped.
+        // Fresh install URL.
+        finalToken = await secretStore.storeConfig(persisted)
+      }
+      pathSegment = `t-${finalToken}`
       encoded = pathSegment
     } else {
       encoded = encodeConfig(cfg)
@@ -223,6 +253,12 @@ app.post('/api/encode', async (req, res) => {
       encoded,
       manifestUrl,
       stremioUrl,
+      // Tell the client which path we took so the UI can show
+      // "Updated in place" vs "New install URL" feedback.
+      updated: updatePathTaken,
+      // Echo back the token so the client can persist it for the
+      // next round of updates. Only set in token mode.
+      token: useToken ? encoded.slice(2) : null,
     })
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message })
@@ -457,7 +493,7 @@ app.post('/:cfg/api/prewarm', async (req, res) => {
     return res.status(400).json({ ok: false, message: 'episodes array required' })
   }
   let userConfig
-  try { userConfig = resolveConfigFromPath(req.params.cfg) }
+  try { userConfig = await resolveConfigFromPath(req.params.cfg) }
   catch { return res.status(400).json({ ok: false, message: 'invalid config' }) }
   const { handler } = buildAddonForConfig(userConfig)
   const jobId = require('crypto').randomBytes(8).toString('hex')
@@ -489,9 +525,9 @@ app.get('/api/prewarm/:jobId', (req, res) => {
 // Translation provider telemetry — stats come straight off the addon
 // instance (which buildAddonForConfig caches via ADDON_CACHE), so no
 // extra dispatcher Map is needed. Audit finding: ln-626 (dead code).
-app.get('/:cfg/api/translation-stats', (req, res) => {
+app.get('/:cfg/api/translation-stats', async (req, res) => {
   try {
-    const userConfig = resolveConfigFromPath(req.params.cfg)
+    const userConfig = await resolveConfigFromPath(req.params.cfg)
     const addon = buildAddonForConfig(userConfig)
     res.json({ ok: true, enabled: addon._dispatcher?.enabled || [], stats: addon._dispatcher?.getStats?.() || [] })
   } catch (err) {
@@ -505,10 +541,10 @@ app.get('/manifest.json', (req, res) => {
 })
 
 // Configured manifest
-app.get('/:cfg/manifest.json', (req, res) => {
+app.get('/:cfg/manifest.json', async (req, res) => {
   let cfg
   try {
-    cfg = resolveConfigFromPath(req.params.cfg)
+    cfg = await resolveConfigFromPath(req.params.cfg)
   } catch (err) {
     return res.status(400).json({ error: err.message })
   }
@@ -524,7 +560,7 @@ app.get('/:cfg/subtitles/:type/:id/:extra.json', subtitleHandler)
 async function subtitleHandler(req, res) {
   let cfg
   try {
-    cfg = resolveConfigFromPath(req.params.cfg)
+    cfg = await resolveConfigFromPath(req.params.cfg)
   } catch (err) {
     errorLog.recordError('config', err, { path: req.path })
     return res.status(400).json({ subtitles: [], error: err.message })

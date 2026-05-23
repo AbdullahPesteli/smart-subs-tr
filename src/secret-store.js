@@ -18,6 +18,32 @@
 const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
+const upstash = require('./store/upstash')
+
+// Backend choice (logged once at boot):
+//   - Upstash Redis if UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN
+//     env vars are present → survives Render free-tier cold starts so
+//     install URLs stay valid across deploys (the whole point of
+//     token mode being USEFUL).
+//   - Filesystem JSON otherwise → local dev + self-host scenarios.
+//     Tokens get wiped on Render restart with this backend; we surface
+//     a console warning so the operator knows.
+const USE_UPSTASH = upstash.isConfigured()
+if (USE_UPSTASH) {
+  console.log('[SECRET-STORE] backend=Upstash Redis (persistent across restarts)')
+} else {
+  console.log('[SECRET-STORE] backend=filesystem (data/secret-store.json) — tokens wiped on Render free-tier restart; set UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN to enable persistent storage')
+}
+
+// Token TTL — refreshed on every successful read (sliding window). 90 days
+// gives ample time for casual users while keeping abandoned configs from
+// living forever in storage. With Upstash's 256MB free quota that's plenty
+// even at thousands of users.
+const TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60
+
+// Upstash key prefix to avoid clashes with anything else the user might
+// store in the same database.
+const UPSTASH_PREFIX = 'smartsubs:token:'
 
 // Anchor to project root (`__dirname/..`) when no env override, so the
 // store and master key live in a stable location regardless of where the
@@ -129,32 +155,51 @@ function decryptConfig(record) {
 const TOKEN_BYTES = 16
 const TOKEN_RX = new RegExp('^[a-f0-9]{' + (TOKEN_BYTES * 2) + '}$')
 
-function storeConfig(cfg) {
-  return runSerialized(() => {
-    const token = crypto.randomBytes(TOKEN_BYTES).toString('hex')
-    const store = loadStore()
-    // Collision check (paranoid; with 128-bit space practically never trips)
-    let attempts = 0
-    let finalToken = token
-    while (store[finalToken] && attempts < 5) {
-      finalToken = crypto.randomBytes(TOKEN_BYTES).toString('hex')
-      attempts += 1
+// === Backend abstraction ===
+//
+// Both Upstash and filesystem backends expose the same 4 primitives:
+//   _backendSet(token, record)  → Promise<void>
+//   _backendGet(token)          → Promise<record | null>
+//   _backendDel(token)          → Promise<bool>
+//   _backendRefreshTtl(token)   → Promise<void>  (no-op on filesystem)
+// Public storeConfig / retrieveConfig / updateConfig / deleteConfig
+// route through these so the rest of the codebase doesn't know or
+// care which backend is live.
+
+async function _backendSet(token, record) {
+  if (USE_UPSTASH) {
+    await upstash.set(UPSTASH_PREFIX + token, record, { ttlSeconds: TOKEN_TTL_SECONDS })
+  } else {
+    await runSerialized(() => {
+      const store = loadStore()
+      store[token] = record
+      saveStore(store)
+    })
+  }
+}
+
+async function _backendGet(token) {
+  if (USE_UPSTASH) {
+    try { return await upstash.get(UPSTASH_PREFIX + token) }
+    catch (err) {
+      console.error(`[SECRET-STORE] Upstash get failed: ${err.message}`)
+      return null
     }
-    store[finalToken] = { ...encryptConfig(cfg), createdAt: Date.now() }
-    saveStore(store)
-    return finalToken
-  })
-}
-
-function retrieveConfig(token) {
-  if (!TOKEN_RX.test(token)) return null
+  }
   const store = loadStore()
-  const rec = store[token]
-  if (!rec) return null
-  return decryptConfig(rec)
+  return store[token] || null
 }
 
-function deleteConfig(token) {
+async function _backendDel(token) {
+  if (USE_UPSTASH) {
+    try {
+      const n = await upstash.del(UPSTASH_PREFIX + token)
+      return n > 0
+    } catch (err) {
+      console.error(`[SECRET-STORE] Upstash del failed: ${err.message}`)
+      return false
+    }
+  }
   return runSerialized(() => {
     const store = loadStore()
     if (!store[token]) return false
@@ -162,6 +207,69 @@ function deleteConfig(token) {
     saveStore(store)
     return true
   })
+}
+
+async function _backendRefreshTtl(token) {
+  if (USE_UPSTASH) {
+    try { await upstash.expire(UPSTASH_PREFIX + token, TOKEN_TTL_SECONDS) }
+    catch (_) {}  // best-effort; if it fails the key will still survive its current TTL
+  }
+}
+
+// === Public API ===
+
+// Create a brand-new token for this config. Returns the new token string.
+// Used by /api/encode on first install.
+async function storeConfig(cfg) {
+  // 128-bit token: collision impossible in practice, but a small retry
+  // loop costs nothing and handles cosmic-ray paranoia.
+  let attempts = 0
+  let token = crypto.randomBytes(TOKEN_BYTES).toString('hex')
+  while ((await _backendGet(token)) && attempts < 5) {
+    token = crypto.randomBytes(TOKEN_BYTES).toString('hex')
+    attempts += 1
+  }
+  const record = { ...encryptConfig(cfg), createdAt: Date.now() }
+  await _backendSet(token, record)
+  return token
+}
+
+// Update the config stored under an existing token. Returns true if the
+// token existed and was updated, false if not found (caller should fall
+// back to storeConfig in that case). Critical for the "Save changes"
+// flow in configure UI — user installs once, all subsequent edits go
+// through here and Stremio NEVER sees a URL change.
+async function updateConfig(token, cfg) {
+  if (!TOKEN_RX.test(token)) return false
+  const existing = await _backendGet(token)
+  if (!existing) return false
+  const record = {
+    ...encryptConfig(cfg),
+    createdAt: existing.createdAt,  // preserve original install timestamp
+    updatedAt: Date.now(),
+  }
+  await _backendSet(token, record)
+  return true
+}
+
+async function retrieveConfig(token) {
+  if (!TOKEN_RX.test(token)) return null
+  const rec = await _backendGet(token)
+  if (!rec) return null
+  const cfg = decryptConfig(rec)
+  if (cfg && USE_UPSTASH) {
+    // Sliding TTL: every successful read pushes expiry out 90 days. Active
+    // users never lose their install; abandoned configs age out cleanly.
+    // Fire-and-forget so the read latency isn't held hostage to a TTL
+    // refresh.
+    _backendRefreshTtl(token).catch(() => {})
+  }
+  return cfg
+}
+
+async function deleteConfig(token) {
+  if (!TOKEN_RX.test(token)) return false
+  return await _backendDel(token)
 }
 
 // === Cache URL signing ===
@@ -182,10 +290,14 @@ function verifyCacheSignature(filename, sig) {
 
 module.exports = {
   storeConfig,
+  updateConfig,
   retrieveConfig,
   deleteConfig,
   signCacheKey,
   verifyCacheSignature,
+  // Boot-time diagnostics
+  USE_UPSTASH,
+  TOKEN_TTL_SECONDS,
   // Exposed for testing
   _encryptConfig: encryptConfig,
   _decryptConfig: decryptConfig,
