@@ -2290,19 +2290,24 @@ function renderAll() {
   attachProviderHandlers()
 }
 
-// Toggle install button label between "Install in Stremio" (first time)
-// and "Save changes" (subsequent edits after the user has installed once).
-// Driven by state._installedToken — when present, the next /api/encode
-// call goes through updateConfig and Stremio doesn't see a new URL.
+// Toggle install button label between three states:
+//   1. NEW USER (no settings ever saved) → "⚡ Install in Stremio"
+//   2. MIGRATING (has settings but no token — installed under old
+//      base64-mode code) → button stays "Install" but hint explains
+//      this is a ONE-TIME re-install to get on the new flow.
+//   3. INSTALLED via token mode → "💾 Save changes" + age hint.
 function refreshInstallButtonLabel() {
   const btn = document.getElementById('installBtn')
   const copyBtn = document.getElementById('copyBtn')
   const hint = document.getElementById('installModeHint')
   if (!btn) return
   const hasToken = !!(state._installedToken)
+  const hasPriorSettings = !!(state._savedAt)
+
   if (hasToken) {
+    // CASE 3: already migrated, invisible-update flow active
     btn.innerHTML = '💾 Save changes'
-    if (copyBtn) copyBtn.style.display = 'none'  // hide copy when already installed
+    if (copyBtn) copyBtn.style.display = 'none'
     if (hint) {
       const ageMs = state._lastSavedToServer ? Date.now() - state._lastSavedToServer : null
       const ageStr = ageMs == null ? 'henüz kaydedilmedi'
@@ -2310,12 +2315,31 @@ function refreshInstallButtonLabel() {
         : ageMs < 3600_000 ? Math.floor(ageMs / 60_000) + ' dk önce kaydedildi'
         : ageMs < 86_400_000 ? Math.floor(ageMs / 3600_000) + ' sa önce kaydedildi'
         : Math.floor(ageMs / 86_400_000) + ' gün önce kaydedildi'
-      hint.textContent = `Stremio'da zaten yüklü · ${ageStr} · değişiklikler Save sonrası otomatik aktif`
+      hint.innerHTML = `Stremio'da zaten yüklü · ${ageStr} · değişiklikler Save sonrası otomatik aktif`
+      hint.style.color = 'var(--text-2)'
+    }
+  } else if (hasPriorSettings) {
+    // CASE 2: existing user from base64 era — needs one-time migration
+    btn.innerHTML = '🔄 Migrate to new install'
+    if (copyBtn) copyBtn.style.display = ''
+    if (hint) {
+      hint.innerHTML = `<strong style="color: var(--accent);">Bir kerelik kurulum:</strong> Önce Stremio'da eski <em>SmartSubs TR</em>'yi kaldır (My Add-ons → Uninstall), sonra yukarıdaki butona bas. Bundan sonra her değişiklik <strong>otomatik aktif</strong> — bir daha install etmen gerekmez.`
+      hint.style.color = 'var(--text-1)'
+      hint.style.lineHeight = '1.5'
+      hint.style.padding = '10px 14px'
+      hint.style.background = 'rgba(110, 138, 255, 0.06)'
+      hint.style.border = '1px solid rgba(110, 138, 255, 0.18)'
+      hint.style.borderRadius = '10px'
+      hint.style.textAlign = 'left'
     }
   } else {
+    // CASE 1: brand new user
     btn.innerHTML = '⚡ Install in Stremio'
     if (copyBtn) copyBtn.style.display = ''
-    if (hint) hint.textContent = ''
+    if (hint) {
+      hint.innerHTML = ''
+      hint.style.cssText = 'margin-top: 6px; text-align: center; color: var(--text-2); font-size: 12px;'
+    }
   }
 }
 
