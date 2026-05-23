@@ -1209,6 +1209,7 @@
   </div>
 
   <div class="footer">
+    <div id="profileFooter" style="color: var(--text-2); margin-bottom: 6px; font-size: 11px;"></div>
     Made with care · <span style="color: var(--text-2);" id="buildFooter">loading…</span>
   </div>
 
@@ -1566,24 +1567,36 @@ function loadStateSync() {
   // Hydration priority (each falls back to the next):
   //   1. LocalStorage v2 (last-form-in-this-browser)
   //   2. URL-embedded config (`/<base64-cfg>/configure` — survives browser swap)
-  //   3. defaults (truly fresh install)
+  //   3. Cookie backup (iOS Safari ITP wipes LocalStorage; cookie persists)
+  //   4. defaults (truly fresh install)
   try {
     const raw = localStorage.getItem(LS_KEY)
-    if (!raw) {
-      // No LocalStorage yet — try URL config (Stremio Configure button case)
-      const urlCfg = decodeConfigFromUrl()
-      if (urlCfg) {
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (parsed._schema === 2) {
         const fresh = defaultState()
-        mergeConfigInto(fresh, urlCfg)
+        mergeConfigInto(fresh, parsed)
         return fresh
       }
-      return defaultState()
     }
-    const parsed = JSON.parse(raw)
-    if (parsed._schema !== 2) return defaultState()
-    const fresh = defaultState()
-    mergeConfigInto(fresh, parsed)
-    return fresh
+    // No usable LocalStorage — try URL config (Stremio Configure button case)
+    const urlCfg = decodeConfigFromUrl()
+    if (urlCfg) {
+      const fresh = defaultState()
+      mergeConfigInto(fresh, urlCfg)
+      return fresh
+    }
+    // Try cookie backup — iOS Safari ITP / Private mode survival hatch.
+    // User had a config before but storage got wiped; bring it back so
+    // they don't feel like they're starting from scratch each visit.
+    const cookieCfg = readBackupCookie()
+    if (cookieCfg && cookieCfg._schema === 2) {
+      const fresh = defaultState()
+      mergeConfigInto(fresh, cookieCfg)
+      fresh._restoredFromCookie = true  // surface "welcome back" UI hint
+      return fresh
+    }
+    return defaultState()
   } catch (_) {
     return defaultState()
   }
@@ -1644,9 +1657,32 @@ function saveState() {
   // Mirror to both stores during transition. v3 is the canonical home; v2
   // remains as legacy fallback (and lets older builds keep reading the same
   // data). Debounce so rapid-fire input events don't crypto-spam.
+  state._savedAt = Date.now()  // last-saved timestamp for "your config" feel
   try { localStorage.setItem(LS_KEY, JSON.stringify(state)) } catch (_) {}
+  // Belt-and-suspenders: also write a cookie. iOS Safari ITP / Private
+  // browsing / low-storage modes wipe LocalStorage aggressively, but the
+  // user shouldn't feel like "fresh setup every time". Cookie is a sturdy
+  // backup. Domain-scoped, 1-year expiry, SameSite=Lax (works with
+  // Stremio's external navigation).
+  try {
+    const payload = encodeURIComponent(JSON.stringify(state))
+    // 3KB safety limit on cookie size (browsers cap ~4KB)
+    if (payload.length < 3000) {
+      const exp = new Date(Date.now() + 365 * 86400 * 1000).toUTCString()
+      document.cookie = `${LS_KEY}=${payload}; expires=${exp}; path=/; SameSite=Lax`
+    }
+  } catch (_) {}
   if (saveTimer) clearTimeout(saveTimer)
   saveTimer = setTimeout(() => { encryptToLocalStorage(state) }, 250)
+}
+
+// Recover from cookie if LocalStorage was wiped. Returns parsed object or null.
+function readBackupCookie() {
+  try {
+    const m = document.cookie.match(new RegExp('(^| )' + LS_KEY + '=([^;]+)'))
+    if (!m) return null
+    return JSON.parse(decodeURIComponent(m[2]))
+  } catch (_) { return null }
 }
 
 // ===========================================================================
@@ -1925,6 +1961,23 @@ function renderTranslationProvider(p) {
 }
 
 function renderAll() {
+  // Profile footer — "your settings, last saved Xm ago" so users see this
+  // as THEIR config, not a generic shared one. Updates on every render
+  // (cheap), shows nothing if never saved (truly fresh).
+  const pf = document.getElementById('profileFooter')
+  if (pf) {
+    if (state._savedAt) {
+      const ageMs = Date.now() - state._savedAt
+      const ageStr = ageMs < 60_000 ? 'az önce'
+        : ageMs < 3600_000 ? Math.floor(ageMs / 60_000) + ' dk önce'
+        : ageMs < 86_400_000 ? Math.floor(ageMs / 3600_000) + ' sa önce'
+        : Math.floor(ageMs / 86_400_000) + ' gün önce'
+      pf.textContent = `👤 Senin ayarların · son kayıt ${ageStr}`
+    } else {
+      pf.textContent = ''
+    }
+  }
+
   const subRoot = document.getElementById('subtitleProviders')
   subRoot.innerHTML = ''
   for (const p of SUBTITLE_PROVIDERS) subRoot.appendChild(renderSubtitleProvider(p))
@@ -2984,8 +3037,39 @@ hydrateFromEncrypted().then(updated => { if (updated) renderAll() })
       return !ls && !hasUrlCfg
     } catch (_) { return false }
   }
+
+  // Cookie-restored users: don't make them feel like fresh-setup. Show a
+  // toast acknowledging their previous config came back AND keep the
+  // wizard closed. Returning users go straight to working state.
+  if (state._restoredFromCookie) {
+    setTimeout(() => setStatus(
+      '✓ Önceki ayarların geri yüklendi (cookie). Hoş geldin tekrar!',
+      'success'
+    ), 600)
+    if (ctaBox) ctaBox.style.display = 'flex'
+    return  // skip wizard auto-open
+  }
+
   if (isFirstVisit()) {
-    setTimeout(open, 400)
+    // Recommended-defaults pre-fill: instead of dumping the user into a
+    // 4-step wizard for their VERY first visit, pre-configure sensible
+    // anahtarsız defaults (V3 proxy + gtranslate) so they can install
+    // with one tap. The wizard is still available via the CTA button
+    // for users who want to customize.
+    if (state.subtitleProviders?.opensubtitles && !state.subtitleProviders.opensubtitles.enabled) {
+      state.subtitleProviders.opensubtitles.enabled = true
+      state.subtitleProviders.opensubtitles.impl = 'v3'
+    }
+    if (state.translationProviders?.gtranslate && !state.translationProviders.gtranslate.enabled) {
+      state.translationProviders.gtranslate.enabled = true
+    }
+    saveState()
+    renderAll()
+    setTimeout(() => setStatus(
+      '✨ Önerilen ayarlar hazır: OpenSubtitles V3 + Google Translate (anahtarsız). Detaylar için Quick Setup, yoksa direkt Install bas.',
+      'info'
+    ), 600)
+    if (ctaBox) ctaBox.style.display = 'flex'
   } else if (ctaBox) {
     ctaBox.style.display = 'flex'
   }
