@@ -609,16 +609,22 @@
 
   /* Status — floating toast at top so it's always visible regardless of scroll */
   .status {
+    /* Positioned at the BOTTOM of the viewport instead of the top so it
+       isn't hidden by the host app's chrome — Stremio's iOS app and Omni
+       both overlay a "Configure Addon / Done" bar at the top, which
+       covered our status banner completely. Bottom + safe-area-inset
+       respects the iOS home indicator. Tap-to-dismiss for impatient users. */
     position: fixed;
-    top: 16px;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
     left: 50%;
-    transform: translateX(-50%) translateY(-40px);
+    transform: translateX(-50%) translateY(40px);
     width: calc(100vw - 32px);
     max-width: 560px;
     padding: 14px 18px;
     border-radius: var(--radius-sm);
     font-size: 13px;
     font-weight: 500;
+    cursor: pointer;
     line-height: 1.45;
     word-break: break-word;
     opacity: 0;
@@ -2454,8 +2460,14 @@ function setStatus(msg, kind) {
   const el = document.getElementById('status')
   el.textContent = msg
   el.className = `status show ${kind || 'info'}`
+  // Tap-to-dismiss: anywhere on the banner closes it instantly. Helps when
+  // the message is long or the user wants to interact with content behind.
+  el.onclick = () => { el.className = `status ${kind || 'info'}` }
   if (statusTimer) clearTimeout(statusTimer)
-  statusTimer = setTimeout(() => { el.className = `status ${kind || 'info'}` }, 5000)
+  // Error messages need longer dwell time — they have actionable info the
+  // user must read. Success/info still 5s.
+  const dwellMs = kind === 'error' ? 12000 : 5000
+  statusTimer = setTimeout(() => { el.className = `status ${kind || 'info'}` }, dwellMs)
 }
 
 // ===========================================================================
