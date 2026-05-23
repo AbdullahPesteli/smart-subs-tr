@@ -1252,8 +1252,12 @@ const SUBTITLE_PROVIDERS = [
     name: 'Jimaku (Anime)',
     icon: '🍙',
     desc: 'Japonca anime altyazıları. Kitsunekko\'nun halefi. Source = Japanese seçiliyken devreye girer.',
-    keyUrl: 'https://jimaku.cc/profile',
-    keyUrlLabel: 'jimaku.cc/profile',
+    // /profile döndü 404 (Mayıs 2026); API docs sayfası 200, login + key
+    // alma talimatlarını içeriyor. /account 303-redirect — login değilsen
+    // anasayfaya atar, kafa karıştırıcı.
+    keyUrl: 'https://jimaku.cc/api/docs',
+    keyUrlLabel: 'jimaku.cc/api/docs · login + key talimatı',
+    keyNote: 'Önce jimaku.cc/login → ardından profilinde Authorization key görünür',
     status: 'stable',
     defaultEnabled: false,
     needsKey: true,
