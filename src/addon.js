@@ -4,8 +4,56 @@ const crypto = require('crypto')
 const { parseSrt, rebuildSrt } = require('./srt-parser')
 const translationDispatcher = require('./translation')
 const subtitleDispatcher = require('./subtitle')
+const torrentio = require('./stream-source/torrentio')
 const cache = require('./cache')
 const { validateForRuntime } = require('./config')
+
+// Module-level Torrentio probe cache. Stream lists for an imdb id don't
+// churn quickly (releases get uploaded over days, not seconds) — we
+// safely cache for 1 hour to avoid hammering torrentio.strem.fun on
+// every request. Bounded at 500 entries to prevent memory bloat.
+const TORRENTIO_CACHE = new Map()  // canonicalId -> { ts, top: {filename, releaseName, infoHash} | null }
+const TORRENTIO_TTL_MS = 60 * 60 * 1000
+const TORRENTIO_MAX = 500
+
+async function probeReleaseHint(parsed, log) {
+  const key = parsed.kind === 'series'
+    ? `${parsed.imdbId}:${parsed.season}:${parsed.episode}`
+    : parsed.imdbId
+  const cached = TORRENTIO_CACHE.get(key)
+  if (cached && Date.now() - cached.ts < TORRENTIO_TTL_MS) {
+    return cached.top
+  }
+  try {
+    const t0 = Date.now()
+    const res = await torrentio.probeStreams({
+      type: parsed.kind,
+      imdbId: parsed.imdbId,
+      season: parsed.season,
+      episode: parsed.episode,
+    })
+    const top = res.streams[0] || null
+    const summary = top
+      ? { filename: top.filename, releaseName: top.releaseName, infoHash: top.infoHash, quality: top.quality }
+      : null
+    if (TORRENTIO_CACHE.size >= TORRENTIO_MAX) {
+      // Drop oldest entry (Map preserves insertion order)
+      const firstKey = TORRENTIO_CACHE.keys().next().value
+      TORRENTIO_CACHE.delete(firstKey)
+    }
+    TORRENTIO_CACHE.set(key, { ts: Date.now(), top: summary })
+    const dt = Date.now() - t0
+    if (summary) {
+      log('TORRENTIO_HINT', `${parsed.imdbId} -> "${summary.releaseName}" (${summary.quality}, ${res.streams.length} streams, ${dt}ms)`)
+    } else {
+      log('TORRENTIO_MISS', `${parsed.imdbId} -> no streams (${res.reason || 'unknown'}, ${dt}ms)`)
+    }
+    return summary
+  } catch (err) {
+    log('TORRENTIO_ERR', `${parsed.imdbId}: ${err.message}`)
+    return null
+  }
+}
 
 function parseStremioId(rawId) {
   if (!rawId || typeof rawId !== 'string') return null
@@ -251,6 +299,20 @@ function buildAddonForConfig(userConfig) {
     }
 
     const promise = (async () => {
+      // Day 2 fast-path: probe Torrentio for the top release of this
+      // imdb id. Its filename is passed to subtitle providers as a hint
+      // so they can prefer release-matched subs (kills the sync mismatch
+      // between user's debrid file and a generic-popular subtitle).
+      // Cached for 1h per imdb id; non-blocking on failure.
+      //
+      // Skipped when userConfig.releaseNameMatch === false (opt-out).
+      let releaseHint = null
+      if (userConfig.releaseNameMatch !== false) {
+        releaseHint = await probeReleaseHint(parsed, log)
+      }
+      const filenameHint = releaseHint?.filename || null
+      const releaseName = releaseHint?.releaseName || null
+
       // 3a. SMART SKIP: try target-language fetch first. If a human-made
       // Turkish subtitle already exists at any provider, skip AI
       // translation entirely — saves cost + time AND quality is usually
@@ -266,9 +328,10 @@ function buildAddonForConfig(userConfig) {
             episode: parsed.episode,
             hideSDH: userConfig.hideSDH !== false,
             sourceLang: targetLang,  // probe target language
+            filenameHint, releaseName,
           })
           if (tgtSrt?.srtText) {
-            log('SMART_SKIP_HIT', `found existing ${targetLang} sub from ${tgtSrt.source} — skipping translation`)
+            log('SMART_SKIP_HIT', `found existing ${targetLang} sub from ${tgtSrt.source}${tgtSrt.releaseMatched ? ' (release-matched)' : ''} — skipping translation`)
             const outSrt = userConfig.forceSrtOutput !== false
               ? rebuildSrt(parseSrt(tgtSrt.srtText))  // normalize formatting
               : tgtSrt.srtText
@@ -292,8 +355,12 @@ function buildAddonForConfig(userConfig) {
         episode: parsed.episode,
         hideSDH: userConfig.hideSDH !== false,
         sourceLang,
+        filenameHint, releaseName,
       })
       if (!enSrt) throw new Error('no_source')
+      if (enSrt.releaseMatched) {
+        log('RELEASE_MATCHED', `source sub matches release "${releaseHint?.releaseName?.slice(0, 60)}"`)
+      }
 
       // 4. Parse → translate → rebuild
       const blocks = parseSrt(enSrt.srtText)
@@ -421,6 +488,17 @@ async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, use
   }
   log('PREWARM_START', `S${parsed.season}E${nextEpisode}`)
   try {
+    // Probe Torrentio for the next episode's release filename. Same
+    // 1h-TTL cache as the main path; usually a cache hit because the
+    // previous episode just primed it.
+    const nextParsed = { ...parsed, episode: nextEpisode }
+    let nextHint = null
+    if (userConfig.releaseNameMatch !== false) {
+      nextHint = await probeReleaseHint(nextParsed, log)
+    }
+    const filenameHint = nextHint?.filename || null
+    const releaseName = nextHint?.releaseName || null
+
     // Smart Skip first
     if (userConfig.smartSkipTranslation !== false && targetLang !== sourceLang) {
       const tgtSrt = await getSubtitle().fetchSubtitle({
@@ -430,13 +508,14 @@ async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, use
         episode: nextEpisode,
         hideSDH: userConfig.hideSDH !== false,
         sourceLang: targetLang,
+        filenameHint, releaseName,
       })
       if (tgtSrt?.srtText) {
         const outSrt = userConfig.forceSrtOutput !== false
           ? rebuildSrt(parseSrt(tgtSrt.srtText))
           : tgtSrt.srtText
         await cache.writeToCache(nextCanonicalId, targetLang, outSrt, cacheTag)
-        log('PREWARM_SMART_SKIP_HIT', `S${parsed.season}E${nextEpisode} pre-cached from ${tgtSrt.source}`)
+        log('PREWARM_SMART_SKIP_HIT', `S${parsed.season}E${nextEpisode} pre-cached from ${tgtSrt.source}${tgtSrt.releaseMatched ? ' (release-matched)' : ''}`)
         return
       }
     }
@@ -448,6 +527,7 @@ async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, use
       episode: nextEpisode,
       hideSDH: userConfig.hideSDH !== false,
       sourceLang,
+      filenameHint, releaseName,
     })
     if (!enSrt?.srtText) {
       log('PREWARM_NO_SOURCE', `S${parsed.season}E${nextEpisode}`)

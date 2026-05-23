@@ -40,7 +40,25 @@ const { decodeSubtitleBuffer } = require('./decode')
 function decodeBufferToUtf8(buf) { return decodeSubtitleBuffer(buf) }
 
 // V1 (API key) path
-async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode, hideSDH, sourceLang, timeoutMs }) {
+// Extract the "release tag" from a filename. Standard scene/p2p release
+// names end with "-GROUP" before the extension (NTb, FLUX, HONE, RARBG,
+// TrollUHD, etc.). This tag is the most reliable signal that two
+// filenames refer to the same physical release. Returns lowercased tag
+// or null. Examples:
+//   "Show.S01E01.1080p.WEB-DL.x264-NTb.mkv" -> "ntb"
+//   "[SubsPlease] Show - 01 (1080p) [ABCD].mkv" -> "subsplease"
+function extractReleaseTag(filename) {
+  if (!filename || typeof filename !== 'string') return null
+  // Standard scene/p2p tail: -GROUP.ext
+  const sceneMatch = filename.match(/-([A-Za-z0-9]{2,12})\.(mkv|mp4|avi|m4v|webm)$/i)
+  if (sceneMatch) return sceneMatch[1].toLowerCase()
+  // Anime fansub leading bracket
+  const animeMatch = filename.match(/^\[([A-Za-z0-9]+)\]/)
+  if (animeMatch) return animeMatch[1].toLowerCase()
+  return null
+}
+
+async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode, hideSDH, sourceLang, timeoutMs, releaseName, filenameHint }) {
   const numericId = stripTtPrefix(imdbId)
   const lang = (sourceLang || 'en').toLowerCase()
   const params = new URLSearchParams({
@@ -53,6 +71,10 @@ async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode
     if (season != null) params.set('season_number', String(season))
     if (episode != null) params.set('episode_number', String(episode))
   }
+  // Day 2 fast-path: pass releaseName/filename as free-text query so
+  // OpenSubtitles boosts release-matched subs in its result ordering.
+  // This is independent of the imdb_id filter — both signals combine.
+  if (releaseName) params.set('query', releaseName.slice(0, 200))
   const ua = userAgent || 'SmartSubsTR v1.0.0'
   const headers = { 'Api-Key': apiKey, 'User-Agent': ua, 'Accept': 'application/json' }
   const searchRes = await fetchWithRetry(`${API_BASE}/subtitles?${params}`, { headers }, { timeoutMs })
@@ -65,6 +87,28 @@ async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode
   if (hideSDH !== false) {
     data = data.filter(r => !(r.attributes && (r.attributes.hearing_impaired || r.attributes.foreign_parts_only)))
   }
+
+  // Day 2 fast-path re-rank: if we have a release tag hint, boost results
+  // whose `release` attribute contains the same tag. This catches cases
+  // where OpenSubtitles' default ranking puts a popular-but-mismatched
+  // sub above a less-downloaded-but-perfectly-synced one.
+  const wantedTag = extractReleaseTag(filenameHint || releaseName || '')
+  let releaseMatched = false
+  if (wantedTag && data.length > 1) {
+    const matchedIdx = data.findIndex(r => {
+      const rel = String(r.attributes?.release || '').toLowerCase()
+      return rel.includes(wantedTag)
+    })
+    if (matchedIdx > 0) {
+      // Move matched result to front
+      const [m] = data.splice(matchedIdx, 1)
+      data.unshift(m)
+      releaseMatched = true
+    } else if (matchedIdx === 0) {
+      releaseMatched = true
+    }
+  }
+
   const withSrt = data.find(r => r.attributes?.files?.[0]?.file_name?.toLowerCase().endsWith('.srt'))
   const best = withSrt || data[0]
   if (!best) return null
@@ -91,7 +135,14 @@ async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode
     srtText: decodeBufferToUtf8(buf),
     language: lang,
     source: 'opensubtitles',
-    meta: { file_id: fileId, release: best.attributes?.release, downloads: best.attributes?.download_count },
+    releaseMatched,
+    meta: {
+      file_id: fileId,
+      release: best.attributes?.release,
+      downloads: best.attributes?.download_count,
+      releaseTagWanted: wantedTag || null,
+      releaseTagMatched: releaseMatched,
+    },
   }
 }
 
@@ -131,7 +182,7 @@ async function fetchViaV3({ type, imdbId, season, episode, sourceLang, timeoutMs
 }
 
 async function fetchSubtitle(opts) {
-  const { state, type, imdbId, season, episode, hideSDH, sourceLang } = opts
+  const { state, type, imdbId, season, episode, hideSDH, sourceLang, filenameHint, releaseName } = opts
   if (!state) return null
   const impl = state.impl || (state.apiKey ? 'apikey' : 'v3')
   const timeoutMs = state.providerTimeoutMs
@@ -140,6 +191,10 @@ async function fetchSubtitle(opts) {
       return await fetchViaApiKey({
         apiKey: state.apiKey, userAgent: state.userAgent,
         type, imdbId, season, episode, hideSDH, sourceLang, timeoutMs,
+        // Day 2 fast-path hints — only used when state.apiKey is present.
+        // V3 (the proxy fallback) doesn't expose query params, so we
+        // can't apply the hint there; only the API-key path benefits.
+        filenameHint, releaseName,
       })
     }
     return await fetchViaV3({ type, imdbId, season, episode, sourceLang, timeoutMs })

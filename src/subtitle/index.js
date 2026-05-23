@@ -43,11 +43,12 @@ function buildDispatcher(cfg) {
   ))
 
   async function fetchAny(opts) {
-    const { type, imdbId, season, episode, hideSDH, sourceLang } = opts
+    const { type, imdbId, season, episode, hideSDH, sourceLang, filenameHint, releaseName } = opts
     let lastErr
     for (const slot of enabled) {
       try {
-        console.log(`[SUB] Trying ${slot.id} for ${type} ${imdbId} (sourceLang=${sourceLang || 'en'}, timeout=${providerTimeoutMs}ms)`)
+        const hintInfo = releaseName ? ` (releaseHint="${releaseName.slice(0, 60)}")` : ''
+        console.log(`[SUB] Trying ${slot.id} for ${type} ${imdbId} (sourceLang=${sourceLang || 'en'}, timeout=${providerTimeoutMs}ms)${hintInfo}`)
         const result = await slot.module.fetchSubtitle({
           // Augment state with the user-configurable timeout so individual
           // provider modules can pass it through to safeFetch without
@@ -57,9 +58,16 @@ function buildDispatcher(cfg) {
           // Pass sourceLang so providers can request the right language
           // (Hira's finding #2 — Japanese setting was a lie before).
           sourceLang: sourceLang || 'en',
+          // Day 2 fast-path: filename/release hint from Torrentio probe.
+          // Providers that support free-text query (OpenSubtitles V1) use
+          // this to surface release-matched subtitles — kills the sync
+          // mismatch between user's debrid file and a generic-popular
+          // subtitle release.
+          filenameHint: filenameHint || null,
+          releaseName: releaseName || null,
         })
         if (result?.srtText) {
-          console.log(`[SUB] ${slot.id} returned ${result.srtText.length} chars (lang=${result.language || '?'})`)
+          console.log(`[SUB] ${slot.id} returned ${result.srtText.length} chars (lang=${result.language || '?'}${result.releaseMatched ? ', releaseMatched=true' : ''})`)
           return result
         }
         console.log(`[SUB] ${slot.id} returned null; trying next`)

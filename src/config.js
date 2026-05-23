@@ -31,6 +31,15 @@ const DEFAULTS = Object.freeze({
   hideSDH: true,
   forceSrtOutput: true,
 
+  // Day 2 fast-path: probe Torrentio for the top release filename of
+  // each requested imdb id, pass it to subtitle providers as a hint
+  // so they prefer release-matched subs. Default ON — adds ~500ms
+  // first-time latency per imdb id but kills the sync mismatch problem
+  // for the ~80% of cases where Torrentio returns a popular release
+  // matching what the user is watching. Opt-out for users on flaky
+  // connections.
+  releaseNameMatch: true,
+
   // Real-Debrid integration for embedded subtitle extraction. When the
   // user has a Real-Debrid Premium account, we can fetch the actual video
   // file's first ~200KB via Range request, parse the MKV container, and
