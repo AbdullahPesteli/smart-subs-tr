@@ -62,17 +62,54 @@ async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang 
 
 async function testKey({ apiKey }) {
   if (!apiKey) return { ok: false, message: 'API key gerekli' }
-  const url = `${BASE}/search?id=tt1375666&language=eng&format=srt&key=${encodeURIComponent(apiKey)}`
-  const res = await fetch(url)
-  if (res.status === 401 || res.status === 403) {
-    return { ok: false, message: `Auth reddedildi (HTTP ${res.status})` }
+  // Trim whitespace before sending — copy-paste from browsers sometimes
+  // includes a trailing newline or surrounding space.
+  const cleanKey = String(apiKey).trim()
+  if (cleanKey !== apiKey) {
+    return {
+      ok: false,
+      message: 'Key başında veya sonunda boşluk var — kopyalarken extra karakter alındı. Temizleyip tekrar yapıştır.',
+    }
+  }
+  const url = `${BASE}/search?id=tt1375666&language=eng&format=srt&key=${encodeURIComponent(cleanKey)}`
+  let res
+  try {
+    res = await fetch(url, {
+      headers: { 'User-Agent': 'SmartSubsTR/1.1.0' },
+    })
+  } catch (err) {
+    return { ok: false, message: `Wyzie ulaşılamadı (${err.code || err.message}). Network kontrol et.` }
+  }
+  if (res.status === 401) {
+    return {
+      ok: false,
+      message: 'Wyzie 401: Key geçersiz veya silinmiş. store.wyzie.io/redeem\'den yeni bir tane al.',
+    }
+  }
+  if (res.status === 403) {
+    return {
+      ok: false,
+      message: 'Wyzie 403: Key reddedildi. (a) Key süresi dolmuş, (b) bu key başka uygulamada kullanılmış, ya da (c) Wyzie bu IP\'yi geçici banlamış olabilir. store.wyzie.io/redeem\'den yeni key dene.',
+    }
+  }
+  if (res.status === 429) {
+    return {
+      ok: false,
+      message: 'Wyzie 429: Rate limit (1000 istek/gün). Yarına kadar bekle veya başka key kullan.',
+    }
   }
   if (!res.ok) {
     const text = await res.text()
-    return { ok: false, message: `HTTP ${res.status}: ${text.slice(0, 120)}` }
+    return { ok: false, message: `Wyzie HTTP ${res.status}: ${text.slice(0, 120)}` }
   }
   const json = await res.json()
   const count = Array.isArray(json) ? json.length : (json?.subtitles?.length || 0)
+  if (count === 0) {
+    return {
+      ok: true,
+      message: 'Key geçerli ✓ ama Inception için sonuç dönmedi (boş aggregator — geçici olabilir). Başka film/dizide tekrar dene.',
+    }
+  }
   return { ok: true, message: `OK. Inception için ${count} altyazı bulundu (Wyzie aggregator).` }
 }
 

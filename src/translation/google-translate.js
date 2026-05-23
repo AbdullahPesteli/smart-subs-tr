@@ -3,25 +3,70 @@
 // Unofficial Google Translate endpoint. No API key required, but quality
 // is mediocre and the endpoint isn't supported by Google for production
 // use — they may rate-limit or block at any time. Best as a no-cost fallback.
+//
+// IMPORTANT: gtranslate accepts multi-line input separated by \n and
+// returns translations preserving the line breaks. We batch ~20 lines
+// per HTTP request (down from 1-line-per-request) to drop the request
+// count by 20× and avoid hitting Google's IP-based rate limit on long
+// subtitles. With 1190-line Inception: was 1190 requests → now ~60.
 
 const fetch = require('node-fetch')
 
 const BASE = 'https://translate.googleapis.com/translate_a/single'
 
-async function translateText(text, sourceLang, targetLang) {
+// Each HTTP call sends up to this many lines. Google's endpoint accepts
+// ~5K chars in the query string; 20 subtitle lines ≈ 1-1.5K chars on
+// average, well under the limit.
+const LINES_PER_REQUEST = 20
+// Separator that survives Google's translation engine (it preserves
+// line breaks in multi-line input). We use a triple-newline to avoid
+// collisions with intra-line breaks the subtitle file may contain.
+const LINE_SEP = '\n\n\n'
+
+async function translateBatch(lines, sourceLang, targetLang) {
+  // Join with explicit separator; Google preserves line breaks across
+  // the translation engine, so we get the same number of segments back.
+  const joined = lines.join(LINE_SEP)
   const params = new URLSearchParams({
     client: 'gtx',
     sl: sourceLang,
     tl: targetLang,
     dt: 't',
-    q: text,
+    q: joined,
+  })
+  const res = await fetch(`${BASE}?${params.toString()}`, {
+    headers: { 'User-Agent': 'Mozilla/5.0 SmartSubsTR/1.0' },
+  })
+  if (!res.ok) {
+    if (res.status === 429 || res.status === 503) {
+      throw new Error(`Google Translate rate-limited (HTTP ${res.status}) — bekleyip tekrar dene`)
+    }
+    throw new Error(`HTTP ${res.status}`)
+  }
+  const json = await res.json()
+  // Response shape: [[[translatedChunk, originalChunk, null, null, ...], ...], ...]
+  // Google may split our joined string into multiple chunks (it segments
+  // by sentence boundaries). Concatenate, then split by our separator.
+  const chunks = json?.[0] || []
+  const fullText = chunks.map(c => c[0]).filter(Boolean).join('')
+  const split = fullText.split(LINE_SEP)
+  if (split.length === lines.length) return split.map(s => s.trim())
+  // Fallback: Google sometimes collapses adjacent empty translations.
+  // If counts don't match, fall back to per-line retry caller.
+  throw new Error(`Line count mismatch (sent ${lines.length}, got ${split.length})`)
+}
+
+// Per-line fallback used when batch parse mismatches. Single line in,
+// single line out. Slower but reliable.
+async function translateOneLine(text, sourceLang, targetLang) {
+  const params = new URLSearchParams({
+    client: 'gtx', sl: sourceLang, tl: targetLang, dt: 't', q: text,
   })
   const res = await fetch(`${BASE}?${params.toString()}`, {
     headers: { 'User-Agent': 'Mozilla/5.0 SmartSubsTR/1.0' },
   })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   const json = await res.json()
-  // Response shape: [[[translatedChunk, originalChunk, null, null, ...], ...], ...]
   const chunks = json?.[0] || []
   return chunks.map(c => c[0]).filter(Boolean).join('')
 }
@@ -31,53 +76,84 @@ function build(cfg) {
   const targetLang = cfg.targetLang || 'tr'
   const maxParallel = Math.max(1, cfg.maxParallelBatches || 5)
 
-  // For gtranslate each "chunk" is a single line — easier mental model
-  // and lets the dispatcher retry per-line on failures.
-  function makeChunks(blocks) { return blocks.map(b => [b]) }
+  // Chunk into LINES_PER_REQUEST-sized batches so the dispatcher's
+  // failure semantics (per-chunk) map cleanly onto our HTTP requests.
+  function makeChunks(blocks) {
+    const out = []
+    for (let i = 0; i < blocks.length; i += LINES_PER_REQUEST) {
+      out.push(blocks.slice(i, i + LINES_PER_REQUEST))
+    }
+    return out
+  }
 
   async function translateBlocks(blocks, onProgress) {
     if (!blocks || blocks.length === 0) {
       return { blocks: [], failedIndices: [], stats: { batches: 0, successes: 0, failures: 0 } }
     }
-    const results = new Array(blocks.length)
+    const chunks = makeChunks(blocks)
+    const results = new Array(chunks.length)
     const failedIndices = []
     let nextIdx = 0, completed = 0, successes = 0, failures = 0
+
     async function worker() {
       while (true) {
         const i = nextIdx++
-        if (i >= blocks.length) return
+        if (i >= chunks.length) return
+        const chunk = chunks[i]
+        const lines = chunk.map(b => b.text)
         try {
-          const translated = await translateText(blocks[i].text, sourceLang, targetLang)
-          if (!translated) throw new Error('empty response')
-          results[i] = { ...blocks[i], text: translated, _ok: true }
-          successes += 1
+          let translatedLines
+          try {
+            translatedLines = await translateBatch(lines, sourceLang, targetLang)
+          } catch (batchErr) {
+            // Batch failed (rate-limit OR line count mismatch).
+            // Fall back to per-line within this chunk so we don't lose
+            // 20 lines because one returned weird.
+            if (/Line count mismatch/.test(batchErr.message)) {
+              translatedLines = await Promise.all(lines.map(async line => {
+                try { return await translateOneLine(line, sourceLang, targetLang) }
+                catch (_) { return null }
+              }))
+              if (translatedLines.every(t => !t)) throw batchErr
+            } else {
+              throw batchErr
+            }
+          }
+          results[i] = chunk.map((b, j) => translatedLines[j]
+            ? { ...b, text: translatedLines[j], _ok: true }
+            : { ...b, _ok: false, _err: 'per-line fallback failed' }
+          )
+          // Chunk counts as success if ANY line translated; partial
+          // failures within chunk are marked per-block (the consumer
+          // can still surface mixed EN/TR meaningfully).
+          if (results[i].some(b => b._ok)) successes += 1
+          else { failedIndices.push(i); failures += 1 }
         } catch (err) {
-          results[i] = { ...blocks[i], _ok: false, _err: err.message }
+          results[i] = chunk.map(b => ({ ...b, _ok: false, _err: err.message }))
           failedIndices.push(i)
           failures += 1
         }
         completed += 1
-        if (onProgress && completed % 25 === 0) onProgress(completed, blocks.length)
+        if (onProgress) onProgress(completed, chunks.length)
       }
     }
-    const workerCount = Math.min(maxParallel * 2, 12, blocks.length)
+    // Lower parallelism than before (12→6) to stay under Google's
+    // per-IP rate limit. With 20-line batches the effective throughput
+    // is still much higher (~120 lines/sec vs 20 lines/sec before).
+    const workerCount = Math.min(maxParallel, 6, chunks.length)
     await Promise.all(Array.from({ length: workerCount }, () => worker()))
-    if (onProgress) onProgress(blocks.length, blocks.length)
     return {
-      blocks: results,
+      blocks: results.flat(),
       failedIndices,
-      chunks: results.map(b => [b]),
-      stats: { batches: blocks.length, successes, failures, provider: 'gtranslate' },
+      chunks,
+      stats: { batches: chunks.length, successes, failures, provider: 'gtranslate' },
     }
   }
 
   async function translateChunks(chunks, indices, onProgress) {
-    // CRITICAL FIX (Cenk-rerun #5): when gtranslate runs as a fallback,
-    // the `chunks` array comes from the PRIMARY provider (e.g., Gemini
-    // with 50-line chunks). The previous implementation assumed each
-    // chunk had a single block (gtranslate's own makeChunks output) and
-    // only translated `chunks[i][0]`, silently dropping the other 49
-    // lines per chunk. Now we translate EVERY block in the chunk.
+    // Fallback path: the primary provider failed on these chunk indices.
+    // The chunks here can be ANY size (Gemini's 50-line chunks, our own
+    // 20-line chunks, etc.) — use translateBatch with line-count fallback.
     const results = []
     let nextIdx = 0, completed = 0, successes = 0, failures = 0
     async function worker() {
@@ -86,20 +162,23 @@ function build(cfg) {
         if (k >= indices.length) return
         const i = indices[k]
         const chunk = chunks[i]
-        // Translate every line in the chunk in parallel (each is a single
-        // gtranslate call). If ANY line fails, the whole chunk is marked
-        // failed so an even-lower-priority provider can retry it.
-        let anyFailed = false
-        const translatedBlocks = await Promise.all(chunk.map(async block => {
-          try {
-            const translated = await translateText(block.text, sourceLang, targetLang)
-            if (!translated) throw new Error('empty')
-            return { ...block, text: translated, _ok: true }
-          } catch (err) {
-            anyFailed = true
-            return { ...block, _ok: false, _err: err.message }
-          }
-        }))
+        const lines = chunk.map(b => b.text)
+        let translatedLines = null
+        try {
+          translatedLines = await translateBatch(lines, sourceLang, targetLang)
+        } catch (batchErr) {
+          // Fall back to per-line if batch returned wrong line count or
+          // hit rate limit. Slower but reliable.
+          translatedLines = await Promise.all(lines.map(async line => {
+            try { return await translateOneLine(line, sourceLang, targetLang) }
+            catch (_) { return null }
+          }))
+        }
+        const translatedBlocks = chunk.map((b, j) => translatedLines && translatedLines[j]
+          ? { ...b, text: translatedLines[j], _ok: true }
+          : { ...b, _ok: false, _err: 'gtranslate fallback failed' }
+        )
+        const anyFailed = translatedBlocks.some(b => !b._ok)
         if (anyFailed) {
           results.push({ chunkIndex: i, blocks: translatedBlocks, failed: true })
           failures += 1
@@ -111,7 +190,7 @@ function build(cfg) {
         if (onProgress) onProgress(completed, indices.length)
       }
     }
-    const workerCount = Math.min(maxParallel * 2, 12, indices.length)
+    const workerCount = Math.min(maxParallel, 6, indices.length)
     await Promise.all(Array.from({ length: workerCount }, () => worker()))
     return { results, stats: { batches: indices.length, successes, failures, provider: 'gtranslate' } }
   }
@@ -122,7 +201,7 @@ function build(cfg) {
 async function testKey() {
   // No key — try a minimal translation
   try {
-    const out = await translateText('Hello', 'en', 'tr')
+    const out = await translateOneLine('Hello', 'en', 'tr')
     if (!out) return { ok: false, message: 'Boş yanıt — endpoint rate-limited olabilir' }
     return { ok: true, message: `OK. Test çevirisi: "Hello" → "${out}"` }
   } catch (err) {
