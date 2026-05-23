@@ -203,16 +203,16 @@ app.get('/api/version', (req, res) => {
 app.post('/api/encode', async (req, res) => {
   try {
     const cfg = req.body || {}
-    // Server-side override: when the secret store has persistent backing
-    // (Upstash), FORCE token mode regardless of what the client sent. This
-    // immunizes existing users who have a stale `useTokenMode: false`
-    // baked into their LocalStorage from before the Upstash migration —
-    // they get the invisible-update flow automatically on next save.
-    // Without Upstash, honor the client's choice (filesystem tokens are
-    // still useful for self-host scenarios with persistent disk).
-    const useToken = secretStore.USE_UPSTASH
-      ? true
-      : (cfg.useTokenMode !== false)
+    // Server-side override: ALWAYS use token mode regardless of what
+    // the client sent. Existing users have `useTokenMode: false` baked
+    // into their LocalStorage from the legacy default — without forcing
+    // they'd stay on base64 URLs forever and never benefit from the
+    // invisible-update flow. With Upstash backed, tokens are durable;
+    // without Upstash, they live in the filesystem JSON store (which
+    // resets on Render cold starts but is still better UX than base64
+    // copy-paste loops because at least within a session, updates are
+    // invisible).
+    const useToken = true
     const updateToken = typeof cfg.updateToken === 'string' ? cfg.updateToken : null
     const baseUrl = publicBaseFromReq(req)
     const validation = validateForRuntime(cfg)
