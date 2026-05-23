@@ -173,8 +173,22 @@ function buildAddonForConfig(userConfig) {
         log('REQ_SYNC_META', JSON.stringify(sync))
       }
       log('REQ_EXTRA', JSON.stringify(extra).slice(0, 500))
+      // Also surface to /errors UI so the user can see hash availability
+      // from their phone without trawling Render Dashboard logs.
+      try {
+        require('./error-log').recordInfo('sync-diag',
+          Object.keys(sync).length > 0
+            ? `Stremio sent SYNC META (hash=${!!extra.videoHash}, size=${!!extra.videoSize}, filename=${!!extra.filename}) for ${id}`
+            : `Stremio sent extra but no sync fields for ${id}`,
+          { type, id, extra })
+      } catch (_) {}
     } else {
       log('REQ_EXTRA', 'empty')
+      try {
+        require('./error-log').recordInfo('sync-diag',
+          `Stremio sent NO extra for ${id} — hash-based lookup not possible from this client`,
+          { type, id })
+      } catch (_) {}
     }
 
     if (!ready) {
