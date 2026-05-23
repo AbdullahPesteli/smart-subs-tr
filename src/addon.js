@@ -93,9 +93,10 @@ function ts() { return new Date().toISOString().replace('T', ' ').slice(0, 19) }
 function log(tag, msg) { console.log(`[${ts()}] [${tag}] ${msg}`) }
 
 // Display names per language. Stremio iOS falls back to "Unknown" when a
-// `name` field is missing because its bundled label table only covers a
-// handful of 2-letter codes — sending the display name explicitly fixes
-// the picker label across iOS / Android / Desktop / Web.
+// `name` field is missing AND when the `lang` code isn't in its lookup
+// table. Modern Stremio expects ISO 639-2/B 3-letter codes (e.g. "tur"
+// not "tr"). We send both: 3-letter `lang` (correct per Stremio addon
+// SDK) + explicit `name` (belt-and-braces for older clients).
 const LANG_DISPLAY = {
   tr: 'Türkçe', en: 'English', es: 'Español', fr: 'Français',
   de: 'Deutsch', it: 'Italiano', pt: 'Português', ru: 'Русский',
@@ -108,18 +109,32 @@ const LANG_DISPLAY = {
   sr: 'Srpski', fa: 'فارسی', ur: 'اردو', bn: 'বাংলা',
 }
 
+// ISO 639-1 (2-letter) → ISO 639-2/B (3-letter) for Stremio's lang field.
+// Stremio addon SDK spec mandates 3-letter; iOS Stremio renders "Unknown"
+// when given 2-letter codes that aren't in its tiny fallback table.
+const LANG_ISO3 = {
+  tr: 'tur', en: 'eng', es: 'spa', fr: 'fre', de: 'ger', it: 'ita',
+  pt: 'por', ru: 'rus', ja: 'jpn', ko: 'kor', zh: 'chi', ar: 'ara',
+  hi: 'hin', nl: 'dut', pl: 'pol', sv: 'swe', no: 'nor', da: 'dan',
+  fi: 'fin', el: 'gre', he: 'heb', th: 'tha', vi: 'vie', id: 'ind',
+  ro: 'rum', hu: 'hun', cs: 'cze', uk: 'ukr', bg: 'bul', hr: 'hrv',
+  sk: 'slo', sl: 'slv', sr: 'srp', fa: 'per', ur: 'urd', bn: 'ben',
+}
+
 // Build a subtitle entry that Stremio (iOS / Android / Desktop / Web)
-// will render with a proper language label. Two quirks handled:
-//   1. iOS Stremio shows "Unknown" if no `name` field — always set one.
-//   2. Colons in id confuse the iOS resolver — sanitize with underscores.
-function buildSubtitleEntry({ canonicalId, targetLang, url }) {
+// will render with a proper language label. Three quirks handled:
+//   1. lang: use ISO 639-2/B (3-letter) — Stremio's required format
+//   2. name: explicit display string for clients that read it
+//   3. Colons in id confuse iOS resolver — sanitize with underscores
+function buildSubtitleEntry({ canonicalId, targetLang, url, suffix }) {
   const cleanId = String(canonicalId).replace(/:/g, '_')
   const displayName = LANG_DISPLAY[targetLang] || targetLang.toUpperCase()
+  const langCode3 = LANG_ISO3[targetLang] || targetLang
   return {
-    id: `smartsubs-${targetLang}-${cleanId}`,
+    id: `smartsubs-${targetLang}-${cleanId}${suffix ? '-' + suffix : ''}`,
     url,
-    lang: targetLang,
-    name: `${displayName} (AI)`,
+    lang: langCode3,
+    name: suffix ? `${displayName} (AI · ${suffix})` : `${displayName} (AI)`,
   }
 }
 
