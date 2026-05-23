@@ -546,7 +546,14 @@ app.get('/:cfg/manifest.json', async (req, res) => {
   try {
     cfg = await resolveConfigFromPath(req.params.cfg)
   } catch (err) {
-    return res.status(400).json({ error: err.message })
+    // Token expired or unknown — instead of HTTP 400 (which makes Stremio
+    // mark the addon "broken"), serve the unconfigured manifest. Stremio
+    // will show a "Configure" button → user lands on /configure → hits
+    // "Re-install" → new token. Soft-fail recovery loop.
+    errorLog.recordWarning('config',
+      `Manifest request fell back to unconfigured — ${err.message}`,
+      { path: req.path })
+    return res.json(buildUnconfiguredManifest(publicBaseFromReq(req)))
   }
   res.json(buildConfiguredManifest(cfg, publicBaseFromReq(req)))
 })
@@ -562,8 +569,16 @@ async function subtitleHandler(req, res) {
   try {
     cfg = await resolveConfigFromPath(req.params.cfg)
   } catch (err) {
-    errorLog.recordError('config', err, { path: req.path })
-    return res.status(400).json({ subtitles: [], error: err.message })
+    // Graceful soft-fail: when token expired (Render restart wiped the
+    // filesystem secret-store, or Upstash key TTL'd) we used to return
+    // HTTP 400 which made Stremio treat the addon as "broken" and skip
+    // it entirely. Returning HTTP 200 + empty subtitles lets Stremio
+    // simply show no sub from us (cleaner UX) and the user can re-install
+    // from /configure to refresh their token.
+    errorLog.recordWarning('config',
+      `Subtitle request rejected — ${err.message}. User should re-install from /configure to refresh token.`,
+      { path: req.path })
+    return res.json({ subtitles: [], err: 'token_expired', recover: 'Re-install your addon at /configure to refresh' })
   }
 
   const addon = getAddonForConfig(cfg)
