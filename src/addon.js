@@ -48,6 +48,16 @@ async function probeReleaseHint(parsed, log) {
     } else {
       log('TORRENTIO_MISS', `${parsed.imdbId} -> no streams (${res.reason || 'unknown'}, ${dt}ms)`)
     }
+    // Surface to /errors UI for mobile inspection — same pattern as
+    // sync-diag (Day 2 visibility). Lets the user verify from iPhone
+    // whether Torrentio is finding their release.
+    try {
+      require('./error-log').recordInfo('torrentio-probe',
+        summary
+          ? `Top release: "${summary.releaseName}" (${summary.quality}, ${res.streams.length} streams, ${dt}ms) for ${key}`
+          : `No streams found for ${key} (${res.reason || 'unknown'}, ${dt}ms)`,
+        { key, top: summary, totalStreams: res.streams.length, latencyMs: dt })
+    } catch (_) {}
     return summary
   } catch (err) {
     log('TORRENTIO_ERR', `${parsed.imdbId}: ${err.message}`)
@@ -360,6 +370,11 @@ function buildAddonForConfig(userConfig) {
       if (!enSrt) throw new Error('no_source')
       if (enSrt.releaseMatched) {
         log('RELEASE_MATCHED', `source sub matches release "${releaseHint?.releaseName?.slice(0, 60)}"`)
+        try {
+          require('./error-log').recordInfo('release-match',
+            `Release-matched ${enSrt.source} sub found for ${canonicalId} — sync should be perfect`,
+            { canonicalId, source: enSrt.source, release: releaseHint?.releaseName, tag: enSrt.meta?.releaseTagWanted })
+        } catch (_) {}
       }
 
       // 4. Parse → translate → rebuild
