@@ -1136,6 +1136,30 @@
       </div>
 
       <div class="switch-row">
+        <div class="switch-text" id="lbl-smartskip">
+          <div class="label">🎯 Smart Skip — varsa hazır TR altyazıyı kullan</div>
+          <div class="hint">Önce hedef dilde altyazı ara (varsa direkt onu verir — çeviri YAPMAZ). Yoksa İngilizceyi çek + çevir. <strong>Maliyet + zaman tasarrufu</strong>, çoğu zaman insan çevirisi geldiği için kalite daha yüksek.</div>
+        </div>
+        <button type="button" class="switch on" role="switch" aria-checked="true" aria-labelledby="lbl-smartskip" data-pref="smartSkipTranslation"></button>
+      </div>
+
+      <div class="switch-row">
+        <div class="switch-text" id="lbl-prewarm">
+          <div class="label">⏭ Auto-prewarm next episode (TV dizileri)</div>
+          <div class="hint">Şu anki bölüm bitince bir sonraki bölüm çevirisi arkada başlar, sen bölümü bitirdiğinde çeviri hazır. Sadece <code>tt..:S:E</code> formatlı dizi id'leri için.</div>
+        </div>
+        <button type="button" class="switch on" role="switch" aria-checked="true" aria-labelledby="lbl-prewarm" data-pref="autoPrewarmNext"></button>
+      </div>
+
+      <div class="switch-row">
+        <div class="switch-text" id="lbl-singlebatch">
+          <div class="label">🧪 Single Batch mode (deneysel)</div>
+          <div class="hint">Tüm altyazıyı <strong>tek istek</strong>'le çevir (chunking yok). Kısa içerikte diyalog tutarlılığı maksimum, AMA uzun altyazılarda provider token limitini aşabilir. Sadece kısa videolar için aç.</div>
+        </div>
+        <button type="button" class="switch" role="switch" aria-checked="false" aria-labelledby="lbl-singlebatch" data-pref="singleBatchMode"></button>
+      </div>
+
+      <div class="switch-row">
         <div class="switch-text" id="lbl-dual">
           <div class="label">📚 Dual-language mode (Learn)</div>
           <div class="hint">Çeviri ile birlikte orijinal İngilizce satırı küçük renkle alta yazar — yabancı dil öğrenenler için.</div>
@@ -1481,6 +1505,9 @@ function defaultState() {
     providerTimeoutSec: 20,
     contextTailSize: 4,
     mismatchRetries: 2,
+    smartSkipTranslation: true,   // SubMaker/Subtito-style: skip AI if TR sub already exists
+    singleBatchMode: false,       // experimental: translate whole subtitle in 1 call
+    autoPrewarmNext: true,        // series: pre-translate next episode in background
     // Default: base64 mode (stateless). Render/Fly free tiers wipe the
     // filesystem on every cold start, which would orphan server-side
     // tokens; embedding the config in the URL survives restarts. Token
@@ -1580,6 +1607,9 @@ function mergeConfigInto(fresh, src) {
   fresh.providerTimeoutSec = src.providerTimeoutSec ?? fresh.providerTimeoutSec
   fresh.contextTailSize = src.contextTailSize ?? fresh.contextTailSize
   fresh.mismatchRetries = src.mismatchRetries ?? fresh.mismatchRetries
+  fresh.smartSkipTranslation = src.smartSkipTranslation ?? fresh.smartSkipTranslation
+  fresh.singleBatchMode = src.singleBatchMode ?? fresh.singleBatchMode
+  fresh.autoPrewarmNext = src.autoPrewarmNext ?? fresh.autoPrewarmNext
   if (Array.isArray(src.translationOrder)) fresh.translationOrder = src.translationOrder.filter(id => typeof id === 'string')
   // Form shape uses `subtitleProviders`/`translationProviders`; wire shape
   // (the encoded URL config) uses `_providers.subtitle`/`_providers.translation`.
@@ -2381,6 +2411,9 @@ function projectStateToBackend() {
     providerTimeoutSec: state.providerTimeoutSec,
     contextTailSize: state.contextTailSize,
     mismatchRetries: state.mismatchRetries,
+    smartSkipTranslation: state.smartSkipTranslation !== false,
+    singleBatchMode: !!state.singleBatchMode,
+    autoPrewarmNext: state.autoPrewarmNext !== false,
     // Full provider state — this is the canonical config now; flat fields
     // above are legacy fallback for older builds.
     _providers: {

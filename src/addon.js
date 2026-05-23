@@ -192,7 +192,37 @@ function buildAddonForConfig(userConfig) {
     }
 
     const promise = (async () => {
-      // 3. Fetch source subtitle from configured providers (in order, first
+      // 3a. SMART SKIP: try target-language fetch first. If a human-made
+      // Turkish subtitle already exists at any provider, skip AI
+      // translation entirely — saves cost + time AND quality is usually
+      // higher than machine translation. SubMaker / Subtito pattern.
+      // Opt-in via userConfig.smartSkipTranslation (default true).
+      if (userConfig.smartSkipTranslation !== false && targetLang !== sourceLang) {
+        try {
+          log('SMART_SKIP_CHECK', `looking for existing ${targetLang} subtitle first`)
+          const tgtSrt = await getSubtitle().fetchSubtitle({
+            type: parsed.kind,
+            imdbId: parsed.imdbId,
+            season: parsed.season,
+            episode: parsed.episode,
+            hideSDH: userConfig.hideSDH !== false,
+            sourceLang: targetLang,  // probe target language
+          })
+          if (tgtSrt?.srtText) {
+            log('SMART_SKIP_HIT', `found existing ${targetLang} sub from ${tgtSrt.source} — skipping translation`)
+            const outSrt = userConfig.forceSrtOutput !== false
+              ? rebuildSrt(parseSrt(tgtSrt.srtText))  // normalize formatting
+              : tgtSrt.srtText
+            await cache.writeToCache(canonicalId, targetLang, outSrt, cacheTag)
+            return cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag)
+          }
+          log('SMART_SKIP_MISS', `no existing ${targetLang} — proceeding with translation`)
+        } catch (err) {
+          log('SMART_SKIP_ERR', `${err.message} — falling back to translation`)
+        }
+      }
+
+      // 3b. Fetch source subtitle from configured providers (in order, first
       //    one that returns content wins). Pass sourceLang so providers can
       //    request the right language (Hira's finding #2).
       log('FETCH', `${parsed.kind} ${parsed.imdbId} S${parsed.season || '-'}E${parsed.episode || '-'} sourceLang=${sourceLang}`)
@@ -244,6 +274,26 @@ function buildAddonForConfig(userConfig) {
     try {
       const url = await promise
       log('DONE', `${canonicalId} → ${url}`)
+      // Auto-prewarm next episode (TV series only). Fire-and-forget after
+      // returning the response — user gets their subtitle immediately, and
+      // by the time they finish this episode and click next, that next
+      // episode's translation is already in cache. Inception-style movies
+      // (no season:episode) are skipped — there's no "next" to prewarm.
+      if (userConfig.autoPrewarmNext !== false &&
+          parsed.kind === 'series' &&
+          parsed.season != null && parsed.episode != null) {
+        setImmediate(() => prewarmNextEpisode({
+          parsed,
+          targetLang,
+          sourceLang,
+          baseUrl,
+          userConfig,
+          log,
+          getSubtitle,
+          getTranslation,
+          cacheTag,
+        }).catch(err => log('PREWARM_ERR', err.message)))
+      }
       return {
         subtitles: [{
           id: `smartsubs-${targetLang}-${canonicalId}`,
@@ -274,9 +324,75 @@ function buildAddonForConfig(userConfig) {
   }
 }
 
+// Prewarm the next episode in the background. Same logic as the main
+// handler but for nextEpisode = {imdbId, season, episode+1}. Skips if
+// already cached. Won't fight the user's current request — runs async
+// after the response is sent. AIO Subtitle PRO ergonomics.
+async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, userConfig, log, getSubtitle, getTranslation, cacheTag }) {
+  const cache = require('./cache')
+  const { parseSrt, rebuildSrt } = require('./srt-parser')
+  const nextEpisode = parsed.episode + 1
+  const nextCanonicalId = `${parsed.imdbId}:${parsed.season}:${nextEpisode}`
+  // Already cached? skip silently.
+  if (await cache.existsInCache(nextCanonicalId, targetLang, cacheTag)) {
+    log('PREWARM_HIT', `next episode S${parsed.season}E${nextEpisode} already cached`)
+    return
+  }
+  log('PREWARM_START', `S${parsed.season}E${nextEpisode}`)
+  try {
+    // Smart Skip first
+    if (userConfig.smartSkipTranslation !== false && targetLang !== sourceLang) {
+      const tgtSrt = await getSubtitle().fetchSubtitle({
+        type: 'series',
+        imdbId: parsed.imdbId,
+        season: parsed.season,
+        episode: nextEpisode,
+        hideSDH: userConfig.hideSDH !== false,
+        sourceLang: targetLang,
+      })
+      if (tgtSrt?.srtText) {
+        const outSrt = userConfig.forceSrtOutput !== false
+          ? rebuildSrt(parseSrt(tgtSrt.srtText))
+          : tgtSrt.srtText
+        await cache.writeToCache(nextCanonicalId, targetLang, outSrt, cacheTag)
+        log('PREWARM_SMART_SKIP_HIT', `S${parsed.season}E${nextEpisode} pre-cached from ${tgtSrt.source}`)
+        return
+      }
+    }
+    // Translation path
+    const enSrt = await getSubtitle().fetchSubtitle({
+      type: 'series',
+      imdbId: parsed.imdbId,
+      season: parsed.season,
+      episode: nextEpisode,
+      hideSDH: userConfig.hideSDH !== false,
+      sourceLang,
+    })
+    if (!enSrt?.srtText) {
+      log('PREWARM_NO_SOURCE', `S${parsed.season}E${nextEpisode}`)
+      return
+    }
+    const blocks = parseSrt(enSrt.srtText)
+    if (blocks.length === 0) return
+    const translatedRaw = await getTranslation().translateBlocks(blocks)
+    const translated = userConfig.dualLanguageMode
+      ? translatedRaw.map((b, i) => {
+          const original = blocks[i]?.text
+          if (!original || original === b.text) return b
+          return { ...b, text: `${b.text}\n<font size="70%" color="#888888">${original}</font>` }
+        })
+      : translatedRaw
+    const outSrt = rebuildSrt(translated)
+    await cache.writeToCache(nextCanonicalId, targetLang, outSrt, cacheTag)
+    log('PREWARM_DONE', `S${parsed.season}E${nextEpisode} cached, ${blocks.length} blocks`)
+  } catch (err) {
+    log('PREWARM_FAIL', `S${parsed.season}E${nextEpisode}: ${err.message}`)
+  }
+}
+
 module.exports = {
   buildAddonForConfig,
   parseStremioId,
   mapKitsuToImdb,
-  _internal: { KITSU_CACHE },
+  _internal: { KITSU_CACHE, prewarmNextEpisode },
 }

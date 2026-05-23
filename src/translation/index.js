@@ -83,12 +83,21 @@ function buildDispatcher(cfg) {
 
   function getInstance(slot) {
     if (slot.instance) return slot.instance
+    // Single Batch mode: ignore batchSize, send the whole subtitle in
+    // ONE call. Max coherence (model sees everything) but risks token
+    // limits on long content. User opt-in via cfg.singleBatchMode.
+    const effectiveBatchSize = cfg.singleBatchMode
+      ? 100_000   // larger than any plausible subtitle length
+      : cfg.batchSize
+    const effectiveParallel = cfg.singleBatchMode
+      ? 1         // only 1 batch makes only 1 worker meaningful
+      : cfg.maxParallelBatches
     const fullCfg = {
       ...slot.state,
       sourceLang: cfg.sourceLang,
       targetLang: cfg.targetLang,
-      batchSize: cfg.batchSize,
-      maxParallelBatches: cfg.maxParallelBatches,
+      batchSize: effectiveBatchSize,
+      maxParallelBatches: effectiveParallel,
       // Translation tuning (SubMaker-style configurables)
       contextTailSize: cfg.contextTailSize,   // batch context window size
       mismatchRetries: cfg.mismatchRetries,   // count-mismatch retry budget
