@@ -2320,10 +2320,10 @@ function refreshInstallButtonLabel() {
     }
   } else if (hasPriorSettings) {
     // CASE 2: existing user from base64 era — needs one-time migration
-    btn.innerHTML = '🔄 Migrate to new install'
+    btn.innerHTML = '🔄 Re-install in Stremio (tek seferlik)'
     if (copyBtn) copyBtn.style.display = ''
     if (hint) {
-      hint.innerHTML = `<strong style="color: var(--accent);">Bir kerelik kurulum:</strong> Önce Stremio'da eski <em>SmartSubs TR</em>'yi kaldır (My Add-ons → Uninstall), sonra yukarıdaki butona bas. Bundan sonra her değişiklik <strong>otomatik aktif</strong> — bir daha install etmen gerekmez.`
+      hint.innerHTML = `<strong style="color: var(--accent);">Tek seferlik kurulum.</strong> Yukarıdaki butona bas → Stremio açılacak, "Replace" prompt'unda Yes/Install bas. Bundan sonra her ayar değişikliği <strong>tek tıkla otomatik aktif</strong> olur, Stremio'ya bir daha dokunman gerekmez.`
       hint.style.color = 'var(--text-1)'
       hint.style.lineHeight = '1.5'
       hint.style.padding = '10px 14px'
@@ -3021,21 +3021,39 @@ document.getElementById('installBtn').addEventListener('click', async () => {
   // INVISIBLE UPDATE CASE — server already replaced the config at the
   // user's existing token. Stremio doesn't need to do anything; it'll
   // pick up the new behavior on the very next subtitle request.
+  // NO clipboard, NO deeplink — just confirm.
   if (d.updated) {
-    setStatus('✓ Ayarların kaydedildi. Stremio\'da tekrar install etmen gerekmez — bir sonraki bölüm açışında yeni ayarlar otomatik aktif.', 'success')
+    setStatus('✓ Ayarların kaydedildi. Stremio\'da hiçbir şey yapmana gerek yok — bir sonraki bölüm açışında yeni ayarlar otomatik aktif.', 'success')
     return
   }
 
-  // FRESH INSTALL CASE — first time, or token expired/wiped.
-  if (IS_IOS) {
-    try { await navigator.clipboard.writeText(d.manifestUrl) } catch (_) {}
-    document.getElementById('urlBox').style.display = 'block'
-    document.getElementById('urlBox').textContent = d.manifestUrl
-    setStatus('iOS: Manifest URL kopyalandı. Stremio app → My Add-ons → ⊕ → paste. (Bir kere yap — sonraki ayar değişikliklerin otomatik aktif olur.)', 'info')
-    return
-  }
-  setStatus('Stremio açılıyor — pop-up\'ta "Install" butonuna bas. Bir kere kuracaksın — sonraki ayar değişikliklerin otomatik aktif olur.', 'success')
+  // FRESH INSTALL / MIGRATION CASE — try the stremio:// deeplink as the
+  // primary action. On iOS Stremio (when installed) the OS hands the
+  // URL to the app, which shows an "Install" or "Replace" prompt for
+  // an addon with the same id. One tap → done, no copy/paste.
+  // We also pre-stash the URL in clipboard as a silent fallback, and
+  // use the visibility API to detect whether Stremio actually opened
+  // (page becomes hidden) — if it didn't open within 1.5s, we show
+  // the manual paste fallback.
+  try { await navigator.clipboard.writeText(d.manifestUrl) } catch (_) {}
+  document.getElementById('urlBox').style.display = 'block'
+  document.getElementById('urlBox').textContent = d.manifestUrl
+
+  let leftPage = false
+  const onVis = () => { if (document.hidden) leftPage = true }
+  document.addEventListener('visibilitychange', onVis)
+
+  setStatus('Stremio açılıyor — "Install" (veya "Replace") butonuna bas. Tek seferlik — sonraki ayar değişikliklerin otomatik aktif olacak.', 'success')
   window.location.href = d.stremioUrl
+
+  // Fallback after 1.5s — if we're still on this page, deeplink didn't
+  // open Stremio (app not installed, or OS blocked the redirect).
+  setTimeout(() => {
+    document.removeEventListener('visibilitychange', onVis)
+    if (!leftPage) {
+      setStatus('Stremio deeplink açılmadı. URL kopyalandı — Stremio app → My Add-ons → ⊕ → paste. (Bir kere — sonraki değişikliklerin otomatik aktif olur.)', 'info')
+    }
+  }, 1500)
 })
 
 document.getElementById('copyBtn').addEventListener('click', async () => {
