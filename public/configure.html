@@ -1215,12 +1215,9 @@
         <strong>Güvenlik:</strong> Token base64-encoded config URL'inde, biz <strong>saklamayız</strong> (stateless). API erişimi <strong>read-only</strong> — file silme/ekleme yapmıyoruz.
       </div>
 
-      <div style="display: flex; gap: 10px; align-items: center; margin-bottom: 12px;">
-        <label class="switch">
-          <input type="checkbox" id="realDebridEnabled">
-          <span class="slider"></span>
-        </label>
-        <div>
+      <div style="display: flex; gap: 12px; align-items: center; margin-bottom: 12px;">
+        <button type="button" class="switch" role="switch" aria-checked="false" id="realDebridEnabledBtn" aria-labelledby="lbl-rd-enabled"></button>
+        <div id="lbl-rd-enabled">
           <div style="font-weight: 600; color: var(--text-0);">Real-Debrid integration</div>
           <div style="font-size: 12px; color: var(--text-2);">Aç → token gir → test et</div>
         </div>
@@ -2278,11 +2275,14 @@ function renderAll() {
 // hydration). Pure read-from-state; doesn't trigger saves.
 function syncRealDebridUI() {
   const rd = state.realDebrid || { enabled: false, token: '', mode: 'fallback' }
-  const enabledEl = document.getElementById('realDebridEnabled')
+  const enabledBtn = document.getElementById('realDebridEnabledBtn')
   const tokenEl = document.getElementById('realDebridToken')
   const modeEl = document.getElementById('realDebridMode')
   const bodyEl = document.getElementById('realDebridBody')
-  if (enabledEl) enabledEl.checked = !!rd.enabled
+  if (enabledBtn) {
+    enabledBtn.classList.toggle('on', !!rd.enabled)
+    enabledBtn.setAttribute('aria-checked', rd.enabled ? 'true' : 'false')
+  }
   if (tokenEl) tokenEl.value = rd.token || ''
   if (modeEl) modeEl.value = rd.mode || 'fallback'
   if (bodyEl) bodyEl.style.display = rd.enabled ? '' : 'none'
@@ -2549,16 +2549,24 @@ document.getElementById('targetLang').addEventListener('change', e => { state.ta
 //
 // State shape: state.realDebrid = { enabled, token, mode }
 // UI elements (defined in the Real-Debrid card markup):
-//   #realDebridEnabled  — master on/off toggle (checkbox)
-//   #realDebridBody     — collapsible body (shown only when enabled)
-//   #realDebridToken    — password input for the API token
-//   #rdToggleVis        — eye button to flip token visibility
-//   #realDebridMode     — fallback / only / never select
-//   #rdTestBtn          — POSTs to /api/test-rd
-//   #rdTestResult       — inline status pill
+//   #realDebridEnabledBtn — master on/off toggle (uses the existing
+//                           .switch button pattern with .on class for state)
+//   #realDebridBody       — collapsible body (shown only when enabled)
+//   #realDebridToken      — password input for the API token
+//   #rdToggleVis          — eye button to flip token visibility
+//   #realDebridMode       — fallback / only / never select
+//   #rdTestBtn            — POSTs to /api/test-rd
+//   #rdTestResult         — inline status pill
+//
+// IMPORTANT: leading semicolon below is INTENTIONAL — defensive ASI.
+// The previous statement (`document.getElementById('targetLang')
+// .addEventListener(...)` returns undefined). Without the `;`, JS sees
+// `undefined(function(){...})()` and throws TypeError, halting the
+// ENTIRE rest of the script (presets, cache mgmt, install builder
+// all dead). This bug shipped to prod once — never again.
 
-(function wireRealDebridCard() {
-  const enabledEl = document.getElementById('realDebridEnabled')
+;(function wireRealDebridCard() {
+  const enabledBtn = document.getElementById('realDebridEnabledBtn')
   const bodyEl = document.getElementById('realDebridBody')
   const tokenEl = document.getElementById('realDebridToken')
   const visBtn = document.getElementById('rdToggleVis')
@@ -2566,14 +2574,29 @@ document.getElementById('targetLang').addEventListener('change', e => { state.ta
   const testBtn = document.getElementById('rdTestBtn')
   const resultEl = document.getElementById('rdTestResult')
 
-  if (!enabledEl) return  // card not in DOM (shouldn't happen)
+  if (!enabledBtn) return  // card not in DOM (shouldn't happen)
 
-  // Master enable toggle — show/hide body, persist state
-  enabledEl.addEventListener('change', () => {
+  // Master enable toggle — uses the existing .switch button pattern.
+  // We toggle the `.on` class for the visual state and update
+  // state.realDebrid.enabled. Also flips Body visibility so the
+  // token/mode/test controls only appear when the user has opted in.
+  function setEnabled(next) {
     state.realDebrid = state.realDebrid || { enabled: false, token: '', mode: 'fallback' }
-    state.realDebrid.enabled = enabledEl.checked
-    bodyEl.style.display = enabledEl.checked ? '' : 'none'
+    state.realDebrid.enabled = !!next
+    enabledBtn.classList.toggle('on', !!next)
+    enabledBtn.setAttribute('aria-checked', next ? 'true' : 'false')
+    bodyEl.style.display = next ? '' : 'none'
     saveState()
+  }
+  enabledBtn.addEventListener('click', () => {
+    setEnabled(!enabledBtn.classList.contains('on'))
+  })
+  // Space/Enter for keyboard accessibility (matches other switches).
+  enabledBtn.addEventListener('keydown', e => {
+    if (e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault()
+      setEnabled(!enabledBtn.classList.contains('on'))
+    }
   })
 
   // Token input — sanitize (trim, strip whitespace) before persist
