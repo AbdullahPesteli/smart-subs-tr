@@ -18,6 +18,7 @@ const translationProviders = require('./translation')
 const subtitleProvidersNew = require('./subtitle')
 const secretStore = require('./secret-store')
 const cache = require('./cache')
+const errorLog = require('./error-log')
 
 const PORT = Number(process.env.PORT || 7050)
 const PUBLIC_BASE = process.env.BASE_URL || `http://localhost:${PORT}`
@@ -489,11 +490,16 @@ async function subtitleHandler(req, res) {
   try {
     cfg = resolveConfigFromPath(req.params.cfg)
   } catch (err) {
+    errorLog.recordError('config', err, { path: req.path })
     return res.status(400).json({ subtitles: [], error: err.message })
   }
 
   const addon = getAddonForConfig(cfg)
   if (!addon.ready) {
+    errorLog.recordWarning('config', 'Config invalid — no providers ready', {
+      path: req.path,
+      reasons: addon.errors,
+    })
     return res.json({ subtitles: [], err: 'config_invalid', errors: addon.errors })
   }
 
@@ -509,9 +515,21 @@ async function subtitleHandler(req, res) {
       extra,
       baseUrl,
     })
+    // If addon returned subtitles[] empty AND had translation telemetry,
+    // record a warning so the operator sees pattern (e.g., "all 5 requests
+    // for tt1234567 returned empty"). Successful runs aren't logged to
+    // avoid filling the ring buffer with noise.
+    if (!result?.subtitles || result.subtitles.length === 0) {
+      errorLog.recordWarning('subtitle-handler', `Empty result for ${req.params.type} ${rawId}`, {
+        type: req.params.type, id: rawId,
+      })
+    }
     res.json(result)
   } catch (err) {
     console.error('[SERVER] handler error:', err)
+    errorLog.recordError('subtitle-handler', err, {
+      type: req.params.type, id: rawId,
+    })
     res.json({ subtitles: [] })
   }
 }
@@ -550,6 +568,29 @@ app.use('/cache', (req, res, next) => {
   },
   fallthrough: false,
 }))
+
+// Error inbox — last 50 server-side errors as JSON. Used by the /errors
+// page (mobile-friendly UI) so the operator can see what's failing
+// without trawling Render Dashboard logs.
+app.get('/api/errors', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.json({
+    ok: true,
+    count: errorLog.size(),
+    max: errorLog.MAX_ENTRIES,
+    entries: errorLog.list(),
+  })
+})
+app.post('/api/errors/clear', (req, res) => {
+  const cleared = errorLog.clear()
+  res.json({ ok: true, cleared })
+})
+
+// /errors HTML page — mobile-optimized error inbox. Live-polls /api/errors.
+app.get('/errors', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.sendFile(path.join(__dirname, '..', 'public', 'errors.html'))
+})
 
 // Health + readiness probes — let the platform tell apart "cold-starting"
 // from "crashed" and surface a structured error when boot validation

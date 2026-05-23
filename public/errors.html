@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B0F1A">
+<title>SmartSubs TR · Hatalar</title>
+<style>
+  :root {
+    --bg-0: #0B0F1A;
+    --bg-1: #131829;
+    --bg-2: #1A2138;
+    --bg-row: #161B2D;
+    --text-0: #E8ECF5;
+    --text-1: #B5BBCC;
+    --text-2: #6B7388;
+    --accent: #4F8CFF;
+    --accent-2: #6E5BFF;
+    --success: #34D399;
+    --warning: #FBBF24;
+    --danger: #F87171;
+    --border: rgba(255,255,255,0.06);
+    --border-strong: rgba(255,255,255,0.12);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg-0);
+    color: var(--text-0);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+    min-height: 100vh;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  .container {
+    max-width: 720px;
+    margin: 0 auto;
+    padding: 16px 14px 32px;
+  }
+  .header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 14px 4px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 16px;
+  }
+  .header h1 {
+    margin: 0; font-size: 18px; font-weight: 600;
+    background: linear-gradient(90deg, #4F8CFF, #B57BFF);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    flex: 1;
+  }
+  .stats {
+    font-size: 11.5px;
+    color: var(--text-2);
+    margin-left: auto;
+    text-align: right;
+  }
+  .controls {
+    display: flex; gap: 8px; flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+  .btn {
+    padding: 8px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-row);
+    color: var(--text-0);
+    font-size: 12.5px; font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .btn:hover { border-color: var(--accent); }
+  .btn.primary {
+    background: linear-gradient(135deg, #4F8CFF, #6E5BFF);
+    border-color: transparent;
+    color: white;
+  }
+  .btn.danger {
+    color: var(--danger);
+    border-color: rgba(248, 113, 113, 0.3);
+  }
+  .filter {
+    display: flex; gap: 6px; flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+  .filter-chip {
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--bg-row);
+    color: var(--text-2);
+    font-size: 11.5px;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .filter-chip.active {
+    background: rgba(79, 140, 255, 0.18);
+    color: var(--accent);
+    border-color: rgba(79, 140, 255, 0.4);
+  }
+  .entry {
+    background: var(--bg-row);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin-bottom: 8px;
+    transition: border-color 0.15s;
+  }
+  .entry.error { border-left: 3px solid var(--danger); }
+  .entry.warn  { border-left: 3px solid var(--warning); }
+  .entry.info  { border-left: 3px solid var(--accent); }
+  .entry-head {
+    display: flex; align-items: center; gap: 8px;
+    margin-bottom: 6px;
+    font-size: 11px;
+    color: var(--text-2);
+  }
+  .entry-source {
+    background: var(--bg-2);
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-weight: 600;
+    color: var(--text-1);
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 10.5px;
+  }
+  .entry-severity {
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-weight: 600;
+    font-size: 10px;
+    letter-spacing: 0.3px;
+    text-transform: uppercase;
+  }
+  .entry.error  .entry-severity { background: rgba(248, 113, 113, 0.15); color: var(--danger); }
+  .entry.warn   .entry-severity { background: rgba(251, 191, 36, 0.15); color: var(--warning); }
+  .entry.info   .entry-severity { background: rgba(79, 140, 255, 0.15); color: var(--accent); }
+  .entry-time { margin-left: auto; }
+  .entry-message {
+    color: var(--text-0);
+    font-size: 13px;
+    line-height: 1.45;
+    word-break: break-word;
+  }
+  .entry-context {
+    margin-top: 8px;
+    padding: 8px 10px;
+    background: var(--bg-2);
+    border-radius: 6px;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 10.5px;
+    color: var(--text-2);
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .empty {
+    text-align: center;
+    padding: 60px 20px;
+    color: var(--text-2);
+    font-size: 13.5px;
+  }
+  .empty .icon { font-size: 36px; margin-bottom: 12px; opacity: 0.5; }
+  .footer {
+    text-align: center;
+    margin-top: 24px;
+    padding: 14px;
+    color: var(--text-2);
+    font-size: 11px;
+  }
+  .footer a { color: var(--text-1); text-decoration: none; }
+  .toast {
+    position: fixed;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    left: 50%; transform: translateX(-50%);
+    background: var(--bg-1);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    padding: 10px 16px;
+    font-size: 12.5px;
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.2s;
+    z-index: 1000;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <h1>🚨 Hata Inbox'ı</h1>
+    <div class="stats" id="stats">…</div>
+  </div>
+
+  <div class="controls">
+    <button class="btn primary" id="copyBtn">📋 Hepsini Kopyala (Claude için)</button>
+    <button class="btn" id="refreshBtn">🔄 Yenile</button>
+    <button class="btn danger" id="clearBtn">🗑 Temizle</button>
+  </div>
+
+  <div class="filter" id="filter">
+    <span class="filter-chip active" data-sev="all">Hepsi</span>
+    <span class="filter-chip" data-sev="error">🔴 Error</span>
+    <span class="filter-chip" data-sev="warn">🟡 Warn</span>
+    <span class="filter-chip" data-sev="info">🔵 Info</span>
+  </div>
+
+  <div id="entries"></div>
+
+  <div class="footer">
+    <a href="/configure">← Configure'a dön</a> · Live poll 10 sn · v<span id="ver">…</span>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+'use strict'
+
+let currentFilter = 'all'
+let entries = []
+
+const toast = document.getElementById('toast')
+function showToast(msg) {
+  toast.textContent = msg
+  toast.classList.add('show')
+  setTimeout(() => toast.classList.remove('show'), 2200)
+}
+
+function fmtTime(iso) {
+  const d = new Date(iso)
+  const now = new Date()
+  const diffSec = Math.floor((now - d) / 1000)
+  if (diffSec < 60) return diffSec + 'sn önce'
+  if (diffSec < 3600) return Math.floor(diffSec / 60) + 'dk önce'
+  if (diffSec < 86400) return Math.floor(diffSec / 3600) + 'sa önce'
+  return d.toLocaleString('tr-TR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+}
+
+function escapeHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[c]))
+}
+
+function render() {
+  const root = document.getElementById('entries')
+  const filtered = currentFilter === 'all'
+    ? entries
+    : entries.filter(e => e.severity === currentFilter)
+  if (filtered.length === 0) {
+    root.innerHTML = `
+      <div class="empty">
+        <div class="icon">${entries.length === 0 ? '🎉' : '🔍'}</div>
+        <div>${entries.length === 0 ? 'Hiç hata yok. Her şey yolunda!' : 'Bu filtreyle eşleşen kayıt yok.'}</div>
+      </div>
+    `
+    return
+  }
+  root.innerHTML = filtered.map(e => `
+    <div class="entry ${escapeHtml(e.severity)}">
+      <div class="entry-head">
+        <span class="entry-source">${escapeHtml(e.source)}</span>
+        <span class="entry-severity">${escapeHtml(e.severity)}</span>
+        <span class="entry-time">${escapeHtml(fmtTime(e.ts))}</span>
+      </div>
+      <div class="entry-message">${escapeHtml(e.message)}</div>
+      ${e.context ? `<div class="entry-context">${escapeHtml(JSON.stringify(e.context, null, 2))}</div>` : ''}
+    </div>
+  `).join('')
+}
+
+async function loadErrors() {
+  try {
+    const r = await fetch('/api/errors', { cache: 'no-store' })
+    const j = await r.json()
+    entries = j.entries || []
+    document.getElementById('stats').textContent = `${j.count}/${j.max} kayıt`
+    render()
+  } catch (err) {
+    document.getElementById('stats').textContent = 'fetch failed'
+  }
+}
+
+async function loadVersion() {
+  try {
+    const r = await fetch('/api/version', { cache: 'no-store' })
+    const j = await r.json()
+    document.getElementById('ver').textContent = (j.version || '?') + ' · ' + (j.commit || 'dev')
+  } catch (_) {}
+}
+
+// Filter chips
+document.querySelectorAll('.filter-chip').forEach(c => {
+  c.addEventListener('click', () => {
+    document.querySelectorAll('.filter-chip').forEach(x => x.classList.remove('active'))
+    c.classList.add('active')
+    currentFilter = c.dataset.sev
+    render()
+  })
+})
+
+document.getElementById('refreshBtn').addEventListener('click', loadErrors)
+
+document.getElementById('copyBtn').addEventListener('click', async () => {
+  if (entries.length === 0) { showToast('Kopyalanacak kayıt yok'); return }
+  const lines = entries.map(e => {
+    const ctx = e.context ? ' | ' + JSON.stringify(e.context) : ''
+    return `[${e.ts}] [${e.severity.toUpperCase()}] ${e.source}: ${e.message}${ctx}`
+  }).join('\n')
+  const header = `SmartSubs TR error log (${entries.length} entries)\n` +
+                 `Pano: bunu Claude'a yapıştır\n\n`
+  try {
+    await navigator.clipboard.writeText(header + lines)
+    showToast('✓ Pano\'ya kopyalandı (' + entries.length + ' kayıt)')
+  } catch (_) {
+    // Fallback: select + execCommand
+    const ta = document.createElement('textarea')
+    ta.value = header + lines
+    document.body.appendChild(ta)
+    ta.select()
+    try { document.execCommand('copy'); showToast('✓ Kopyalandı') }
+    catch (e) { showToast('Pano\'ya erişim yok — manuel seç') }
+    document.body.removeChild(ta)
+  }
+})
+
+document.getElementById('clearBtn').addEventListener('click', async () => {
+  if (!confirm('Tüm hata kayıtları silinecek. Emin misin?')) return
+  await fetch('/api/errors/clear', { method: 'POST' })
+  await loadErrors()
+  showToast('✓ Temizlendi')
+})
+
+// Initial load + poll every 10s
+loadErrors()
+loadVersion()
+setInterval(loadErrors, 10_000)
+</script>
+</body>
+</html>
