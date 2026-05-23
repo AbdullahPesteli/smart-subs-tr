@@ -8,6 +8,169 @@ const streamSourceDispatcher = require('./stream-source')
 const cache = require('./cache')
 const { validateForRuntime } = require('./config')
 
+// === Day 3: Embedded subtitle extraction via Real-Debrid ===
+//
+// Module-level in-flight Set: prevents launching the same expensive
+// (2-5 min) extraction twice for the same canonical id when concurrent
+// subtitle requests land. Lives at module scope so it's shared across
+// per-user addon instances — a torrent at a specific imdb id is a
+// global resource, not per-user.
+const EMBED_INFLIGHT = new Set()
+
+// Suffix appended to cacheTag for embedded-extracted subs, so they
+// live in a separate cache slot from imdb-based subs and the addon
+// can prefer the higher-quality embedded version when available.
+const EMBED_CACHE_SUFFIX = '_embedded'
+
+// Background job: find the user's RD torrent for this episode, get the
+// debrid file URL, enumerate MKV tracks, full-download + extract the
+// embedded text subtitle, translate, cache. Runs after the synchronous
+// addon response so Stremio doesn't wait for it. The cached result
+// becomes available for the NEXT subtitle request (typically when the
+// user re-opens or rewinds).
+//
+// Idempotent — if an extraction is already in flight or the embedded
+// cache is populated, returns early. Safe to call on every request.
+async function extractEmbeddedAsync({ parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation }) {
+  if (!userConfig.realDebrid?.enabled || !userConfig.realDebrid?.token) return
+  const canonicalId = parsed.kind === 'series'
+    ? `${parsed.imdbId}:${parsed.season ?? 1}:${parsed.episode ?? 1}`
+    : parsed.imdbId
+
+  if (EMBED_INFLIGHT.has(canonicalId)) {
+    log('EMBED_SKIP_INFLIGHT', canonicalId)
+    return
+  }
+  const embeddedTag = cacheTag + EMBED_CACHE_SUFFIX
+  if (await cache.existsInCache(canonicalId, targetLang, embeddedTag)) {
+    return  // already cached, nothing to do
+  }
+
+  EMBED_INFLIGHT.add(canonicalId)
+  const errLog = (() => { try { return require('./error-log') } catch { return null } })()
+  log('EMBED_START', canonicalId)
+
+  try {
+    const matcher = require('./debrid/torrent-matcher')
+    const rd = require('./debrid/realdebrid')
+    const trackEnum = require('./mkv/track-enum')
+    const extract = require('./mkv/subtitle-extract')
+
+    // 1. Find user's RD torrent for this episode
+    const found = await matcher.findTorrentForImdb(userConfig.realDebrid.token, {
+      imdbId: parsed.imdbId, season: parsed.season, episode: parsed.episode,
+      kind: parsed.kind,
+    })
+    if (!found?.torrent) {
+      log('EMBED_NO_TORRENT', `${canonicalId}: ${found?.error || 'no match'} (checked ${found?.candidatesChecked || 0})`)
+      errLog?.recordInfo('embed-extract',
+        `No matching torrent in user's RD for ${canonicalId} — start streaming the episode first so RD has it`,
+        { canonicalId, error: found?.error })
+      return
+    }
+    log('EMBED_TORRENT', `${found.torrent.filename} (score=${found.score}, runnerUp=${found.runnerUp})`)
+
+    // 2. Get torrent info + select all files (required even for cached) + extract links
+    let info = await rd.getTorrentInfo(userConfig.realDebrid.token, found.torrent.id)
+    if (!info.links || info.links.length === 0) {
+      try { await rd.selectFiles(userConfig.realDebrid.token, found.torrent.id, 'all') } catch (_) {}
+      info = await rd.getTorrentInfo(userConfig.realDebrid.token, found.torrent.id)
+    }
+    if (!Array.isArray(info.links) || info.links.length === 0) {
+      log('EMBED_NO_LINKS', `torrent status=${info.status}, files=${info.files?.length || 0}`)
+      return
+    }
+
+    // 3. Pick the largest selected video file. links[] ordering matches
+    // path-sorted selected files; map the chosen file's index → link.
+    const selected = (info.files || []).filter(f => f.selected)
+    const videos = selected
+      .filter(f => /\.(mkv|mp4|avi|m4v|webm)$/i.test(f.path))
+      .sort((a, b) => (b.bytes || 0) - (a.bytes || 0))
+    if (videos.length === 0) {
+      log('EMBED_NO_VIDEO', `no .mkv/.mp4 in ${selected.length} selected files`)
+      return
+    }
+    const chosen = videos[0]
+    // Find chosen file's index within the path-sorted selected list
+    const pathSorted = selected.slice().sort((a, b) => String(a.path).localeCompare(String(b.path)))
+    const linkIdx = Math.max(0, pathSorted.findIndex(f => f.id === chosen.id))
+    const debridLink = info.links[linkIdx] || info.links[0]
+
+    // 4. Unrestrict → direct CDN URL (supports Range requests)
+    const unrestricted = await rd.unrestrictLink(userConfig.realDebrid.token, debridLink)
+    if (!unrestricted?.download) {
+      log('EMBED_UNRESTRICT_FAIL', 'no download URL')
+      return
+    }
+    const fileUrl = unrestricted.download
+    const fileSize = Number(unrestricted.filesize || chosen.bytes || 0)
+    log('EMBED_URL_OK', `${unrestricted.filename} (${(fileSize / 1024 / 1024).toFixed(0)} MB)`)
+
+    // 5. Range-fetch first ~30MB to enumerate tracks (cheap)
+    const enumRes = await trackEnum.enumerateTracks(fileUrl)
+    if (!enumRes.ok) {
+      log('EMBED_ENUM_FAIL', enumRes.message)
+      return
+    }
+    log('EMBED_ENUM', enumRes.summary)
+    if (!enumRes.hasTextSubs) {
+      log('EMBED_NO_TEXT_SUBS', `image-only (${enumRes.imageTracks?.length || 0}) — needs OCR, skipping`)
+      errLog?.recordInfo('embed-extract',
+        `${canonicalId}: file has only image-based subs (PGS/VobSub) — OCR not supported, falling back to imdb-based`,
+        { canonicalId, codecs: enumRes.imageTracks?.map(t => t.codec) })
+      return
+    }
+
+    // 6. Pick best text track, full extract
+    const best = trackEnum.pickBestTrack(enumRes.textTracks, { sourceLang })
+    if (!best) { log('EMBED_NO_BEST', ''); return }
+    log('EMBED_EXTRACT_START', `track ${best.id} ${best.codec} lang=${best.lang}`)
+    const ex = await extract.extractSrtFromUrl(fileUrl, {
+      trackNumber: best.id,
+      sourceLang,
+      onProgress: (b) => {
+        // Log every ~50MB to keep noise down
+        if (Math.floor(b / (50 * 1024 * 1024)) > Math.floor((b - 1024 * 1024) / (50 * 1024 * 1024))) {
+          log('EMBED_PROGRESS', `${(b / 1024 / 1024).toFixed(0)} MB downloaded`)
+        }
+      },
+    })
+    if (!ex.ok) {
+      log('EMBED_EXTRACT_FAIL', ex.message)
+      errLog?.recordWarning('embed-extract',
+        `Extraction failed for ${canonicalId}: ${ex.message}`,
+        { canonicalId })
+      return
+    }
+    log('EMBED_EXTRACT_OK', `${ex.cueCount} cues, ${(ex.bytesDownloaded / 1024 / 1024).toFixed(0)} MB, ${(ex.elapsedMs / 1000).toFixed(1)}s`)
+
+    // 7. Parse → translate → cache (with EMBED_CACHE_SUFFIX tag)
+    const blocks = parseSrt(ex.srt)
+    if (blocks.length === 0) { log('EMBED_PARSE_EMPTY', ''); return }
+    log('EMBED_TX_START', `${blocks.length} blocks`)
+    const tx = getTranslation()
+    const translatedRaw = await tx.translateBlocks(blocks)
+    if (translatedRaw._partialFailure) {
+      log('EMBED_TX_PARTIAL', `${translatedRaw._partialFailure.failedLines} lines failed — NOT caching broken embedded sub`)
+      return
+    }
+    const outSrt = rebuildSrt(translatedRaw)
+    await cache.writeToCache(canonicalId, targetLang, outSrt, embeddedTag)
+    log('EMBED_CACHED', `✓ ${canonicalId} embedded sub ready for next request`)
+    errLog?.recordInfo('embed-extract',
+      `✓ Embedded sub extracted + translated for ${canonicalId} (${blocks.length} lines, ${(ex.elapsedMs / 1000).toFixed(0)}s download). Next subtitle request will serve this perfect-sync version.`,
+      { canonicalId, lines: blocks.length, downloadMs: ex.elapsedMs, fileSize })
+  } catch (err) {
+    log('EMBED_FAIL', `${canonicalId}: ${err.message}`)
+    errLog?.recordWarning('embed-extract',
+      `Embedded extraction errored for ${canonicalId}: ${err.message}`,
+      { canonicalId })
+  } finally {
+    EMBED_INFLIGHT.delete(canonicalId)
+  }
+}
+
 // Module-level Torrentio probe cache. Stream lists for an imdb id don't
 // churn quickly (releases get uploaded over days, not seconds) — we
 // safely cache for 1 hour to avoid hammering torrentio.strem.fun on
@@ -303,9 +466,35 @@ function buildAddonForConfig(userConfig) {
       ? `${parsed.imdbId}:${parsed.season ?? 1}:${parsed.episode ?? 1}`
       : parsed.imdbId
 
+    // Day 3 priority cache check: an embedded-extracted sub (background
+    // job from a previous request) is higher quality than imdb-based —
+    // serve it first when available. Falls through to regular cache
+    // and the normal flow otherwise.
+    if (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token) {
+      const embedTag = cacheTag + EMBED_CACHE_SUFFIX
+      if (await cache.existsInCache(canonicalId, targetLang, embedTag)) {
+        log('EMBED_CACHE_HIT', canonicalId)
+        return {
+          subtitles: [buildSubtitleEntry({
+            canonicalId, targetLang,
+            url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, embedTag),
+            suffix: 'embedded',
+          })],
+          cacheMaxAge: 86400,
+        }
+      }
+    }
+
     // 1. Cache check (now keyed by canonical id + provider+model)
     if (await cache.existsInCache(canonicalId, targetLang, cacheTag)) {
       log('CACHE_HIT', canonicalId)
+      // Even on cache hit, fire embedded extraction async so next time
+      // the user gets the perfect-sync version. Idempotent + dedup'd.
+      if (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token) {
+        setImmediate(() => extractEmbeddedAsync({
+          parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation,
+        }).catch(err => log('EMBED_BG_ERR', err.message)))
+      }
       return {
         subtitles: [buildSubtitleEntry({
           canonicalId, targetLang,
@@ -482,6 +671,16 @@ function buildAddonForConfig(userConfig) {
           getTranslation,
           cacheTag,
         }).catch(err => log('PREWARM_ERR', err.message)))
+      }
+
+      // Day 3: Kick off embedded extraction async so the NEXT request
+      // for this same episode gets the perfect-sync embedded sub.
+      // No-op if RD isn't configured. Idempotent + dedup'd at the
+      // module level via EMBED_INFLIGHT.
+      if (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token) {
+        setImmediate(() => extractEmbeddedAsync({
+          parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation,
+        }).catch(err => log('EMBED_BG_ERR', err.message)))
       }
       return {
         subtitles: [buildSubtitleEntry({ canonicalId, targetLang, url })],
