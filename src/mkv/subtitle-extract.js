@@ -26,6 +26,7 @@
 //     episode), ~5 min for 4K REMUX.
 
 const https = require('https')
+const http = require('http')
 const { URL } = require('url')
 const { SubtitleParser } = require('matroska-subtitles')
 
@@ -90,6 +91,10 @@ async function extractSrtFromUrl(url, {
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return { ok: false, message: 'unsupported protocol' }
   }
+  // Pick the right transport based on protocol. Production RD CDN is
+  // HTTPS but allowing HTTP makes local testing + future-proofs against
+  // hosts that downgrade or use plain HTTP for internal mirrors.
+  const httpClient = parsed.protocol === 'https:' ? https : http
 
   return new Promise((resolve) => {
     const startTime = Date.now()
@@ -159,7 +164,7 @@ async function extractSrtFromUrl(url, {
       done({ ok: false, message: `timeout after ${timeoutMs}ms (downloaded ${bytesDownloaded} bytes)` })
     }, timeoutMs)
 
-    const req = https.get(url, (res) => {
+    const req = httpClient.get(url, (res) => {
       if (res.statusCode !== 200 && res.statusCode !== 206) {
         done({ ok: false, message: `http ${res.statusCode}` })
         return
