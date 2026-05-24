@@ -2077,6 +2077,17 @@ function renderSubtitleProvider(p) {
         <div class="provider-field-hint">${escapeHtml(p.keyUrlLabel || p.keyUrl)}${p.keyNote ? ' · ' + escapeHtml(p.keyNote) : ''}</div>
       ` : '')}
     </div>`
+  } else if (p.testable && !p.needsKey) {
+    // Auth-less providers (Podnapisi, turkcealtyazi) still need a Test
+    // button so the user can verify upstream availability before relying
+    // on them. Render a standalone "Test connection" row when there's no
+    // key field to attach to.
+    body.innerHTML += `<div class="provider-field">
+      <button type="button" class="btn btn-secondary btn-secondary-sm" data-action="test" style="display:inline-flex;align-items:center;gap:6px;padding:8px 14px;">
+        ⚡ Test connection
+      </button>
+      <div class="provider-field-hint" style="margin-top: 6px;">Auth yok — bu kaynak için sadece bağlantı kontrolü yapılır.</div>
+    </div>`
   }
 
   // User-Agent only applies in API Key mode (V3 proxy doesn't use it).
