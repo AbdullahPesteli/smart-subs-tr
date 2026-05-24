@@ -438,6 +438,16 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   const displayName = LANG_DISPLAY[targetLang] || targetLang.toUpperCase()
   const langCode3 = LANG_ISO3[targetLang] || targetLang
 
+  // Sanitize source/suffix/kind for the display name — strict subtitle
+  // clients (Omni iOS) truncate display strings at colons. So replace
+  // any inbound colons with hyphens before composing the parenthetical.
+  // Affects retroactively too — cache meta sidecars written before the
+  // wyzie.js fix still have "wyzie:charlie" and need normalizing here.
+  const safe = (s) => s == null ? s : String(s).replace(/:/g, '-')
+  source = safe(source)
+  suffix = safe(suffix)
+  kind = safe(kind)
+
   // Compose the parenthetical tag
   let tag
   if (suffix) {

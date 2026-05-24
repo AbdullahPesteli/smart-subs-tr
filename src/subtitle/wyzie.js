@@ -55,7 +55,11 @@ async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang 
   return {
     srtText: decodeBufferToUtf8(buf),
     language: langCode,
-    source: `wyzie:${pick.source || 'unknown'}`,
+    // Use `-` separator (not `:`) so the eventual subtitle label
+    // "Türkçe (TR · wyzie-charlie)" survives strict subtitle clients.
+    // User report: Omni iOS truncates display name at colons, so the
+    // provider name was being silently cut off in the picker.
+    source: `wyzie-${pick.source || 'unknown'}`,
     meta: { source_provider: pick.source, url: pick.url },
   }
 }
