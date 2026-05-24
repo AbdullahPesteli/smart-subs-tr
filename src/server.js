@@ -370,6 +370,41 @@ app.post('/api/test-rd', rateLimitTestProvider, async (req, res) => {
   })
 })
 
+// Stream-source manifest validator. Used by the configure UI's
+// AIOStreams / MediaFusion input fields' Test buttons to verify the
+// URL works end-to-end (manifest reachable + streams returned for a
+// universal test fixture) BEFORE saving. Same rate limit as test-rd
+// so paste-attack patterns are capped.
+//
+// Request body: { manifestUrl: "https://aiostreams.elfhosted.com/.../manifest.json" }
+// Response:
+//   ok=true  -> { ok, message, addonName, streamCount, host }
+//   ok=false -> { ok, message }
+app.post('/api/test-stream-source', rateLimitTestProvider, async (req, res) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+  res.set('Pragma', 'no-cache')
+  res.set('Expires', '0')
+  const { manifestUrl } = req.body || {}
+  if (!manifestUrl) return res.status(400).json({ ok: false, message: 'manifestUrl param required' })
+
+  let result
+  try {
+    const ss = require('./stream-source')
+    result = await ss.mediafusion.testStreamSource(manifestUrl)
+  } catch (err) {
+    // URL bodies leak tokens; log only the host + error class
+    let host = '?'
+    try { host = new URL(manifestUrl).hostname } catch (_) {}
+    errorLog.recordError('stream-source-test', err, { host })
+    result = { ok: false, message: `Test hatası: ${err.message}` }
+  }
+  res.json({
+    ...result,
+    _ts: new Date().toISOString(),
+    _build: BUILD_INFO.commit,
+  })
+})
+
 // Turn raw HTTP error bodies into a clean single-line message. Providers
 // return things like `HTTP 400: { "error": { "message": "..." } }` — we
 // extract the inner message text. Falls back to the original if we can't

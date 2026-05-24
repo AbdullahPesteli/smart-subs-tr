@@ -69,11 +69,22 @@ const DEFAULTS = Object.freeze({
   },
 
   // Stream-source provider preferences. Dispatcher tries enabled sources
-  // in order; first non-empty result wins. Currently driven by realDebrid
-  // settings above; can be expanded later for non-debrid scenarios.
+  // in priority order (aiostreams → mediafusion → torrentio); first
+  // non-empty result wins. All Stremio addons share the same protocol
+  // (/stream/{type}/{id}.json → {streams[]}) so the underlying probe is
+  // generic — the per-source split here is just for ordering + per-source
+  // enable/disable + per-source manifest URLs (which embed the user's
+  // debrid token, treated as credentials).
+  //
+  // AIOStreams is typically broader-coverage (it itself aggregates
+  // Torrentio + Comet + MediaFusion + others internally) so we try it
+  // first when configured. MediaFusion as a direct option for users who
+  // only have it set up. Torrentio as the unauthenticated fallback that
+  // happens to be Cloudflare-blocked from Render's IP range.
   streamSources: {
+    aiostreams: { enabled: false, manifestUrl: '' },
     mediafusion: { enabled: false, manifestUrl: '' },
-    torrentio: { enabled: true },  // fallback; effective only off-Render
+    torrentio: { enabled: true },
   },
 
   // Full provider state from the configure UI (Phase 2 wiring will read

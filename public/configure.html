@@ -1308,13 +1308,47 @@
         </div>
 
         <div style="margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--border);">
-          <label class="label">MediaFusion Manifest URL <span style="color: var(--accent); font-size: 11px;">(stream-source for embedded extraction)</span></label>
-          <input type="text" class="input" id="mediafusionManifestUrl" placeholder="https://mediafusion.elfhosted.com/D-eyJ.../manifest.json" autocomplete="off" spellcheck="false" style="font-family: 'Geist Mono', monospace; font-size: 11.5px;">
-          <div class="hint" style="margin-top: 6px;">
-            <strong>Neden lazım?</strong> Render IP'si Torrentio'yu (default stream kaynağı) Cloudflare-block yiyor.
-            MediaFusion'ı <a href="https://mediafusion.elfhosted.com/configure" target="_blank" rel="noopener" style="color: var(--accent);">elfhosted.com</a> üzerinden RD token'ınla kur, oluşan kişisel manifest URL'i buraya yapıştır. Biz onunla stream listesi çekeriz.
-            <br>
-            <span style="color: var(--text-2);">URL kişisel debrid token içerir — başkasıyla paylaşma.</span>
+          <label class="label">Stream-source Manifest URL'leri <span style="color: var(--accent); font-size: 11px;">(embedded extraction için)</span></label>
+          <div class="hint" style="margin-top: 4px; margin-bottom: 10px;">
+            Sırayla denenir: <strong>AIOStreams → MediaFusion → Torrentio</strong>.
+            İlk stream döndüren kazanır. AIOStreams kendisi içinde birden çok kaynağı (Torrentio + Comet + MediaFusion + ...) birleştirir, dolayısıyla en geniş kapsama sahip.
+            <br><span style="color: var(--text-2);">URL'ler kişisel debrid token içerir — başkasıyla paylaşma.</span>
+          </div>
+
+          <!-- AIOStreams (priority 1) -->
+          <div style="margin-top: 12px;">
+            <label class="label" style="font-size: 12px;">
+              <span style="color: var(--accent); font-weight: 600;">1.</span> AIOStreams Manifest URL
+              <span style="color: var(--text-2); font-size: 11px; font-weight: 400;">— önerilen, en geniş kapsama</span>
+            </label>
+            <div class="key-row" style="margin-top: 6px;">
+              <input type="text" class="input mono" id="aiostreamsManifestUrl"
+                     placeholder="https://aiostreams.elfhosted.com/.../manifest.json"
+                     autocomplete="off" spellcheck="false"
+                     style="font-family: 'Geist Mono', monospace; font-size: 11.5px;">
+              <button type="button" class="btn-icon" id="testAiostreamsBtn" title="Test connection">⚡</button>
+            </div>
+            <div class="hint" style="margin-top: 4px;">
+              <a href="https://aiostreams.elfhosted.com/" target="_blank" rel="noopener" style="color: var(--accent);">aiostreams.elfhosted.com</a> → configure → RD'ni bağla → kişisel manifest URL'i yapıştır.
+            </div>
+          </div>
+
+          <!-- MediaFusion (priority 2) -->
+          <div style="margin-top: 16px;">
+            <label class="label" style="font-size: 12px;">
+              <span style="color: var(--accent); font-weight: 600;">2.</span> MediaFusion Manifest URL
+              <span style="color: var(--text-2); font-size: 11px; font-weight: 400;">— AIOStreams yoksa kullanılır</span>
+            </label>
+            <div class="key-row" style="margin-top: 6px;">
+              <input type="text" class="input mono" id="mediafusionManifestUrl"
+                     placeholder="https://mediafusion.elfhosted.com/D-eyJ.../manifest.json"
+                     autocomplete="off" spellcheck="false"
+                     style="font-family: 'Geist Mono', monospace; font-size: 11.5px;">
+              <button type="button" class="btn-icon" id="testMediafusionBtn" title="Test connection">⚡</button>
+            </div>
+            <div class="hint" style="margin-top: 4px;">
+              <a href="https://mediafusion.elfhosted.com/configure" target="_blank" rel="noopener" style="color: var(--accent);">mediafusion.elfhosted.com</a> → configure → RD'ni bağla → manifest URL'i yapıştır.
+            </div>
           </div>
         </div>
       </div>
@@ -1864,6 +1898,7 @@ function defaultState() {
       token: '',
       mode: 'fallback',  // fallback | only | never
       mediafusionManifestUrl: '',  // user's personal MediaFusion manifest URL (Cloudflare bypass for Torrentio)
+      aiostreamsManifestUrl: '',   // user's personal AIOStreams manifest URL (priority 1, broadest coverage)
     },
   }
   for (const p of SUBTITLE_PROVIDERS) {
@@ -1977,6 +2012,7 @@ function mergeConfigInto(fresh, src) {
       token: typeof src.realDebrid.token === 'string' ? src.realDebrid.token : '',
       mode: ['fallback', 'only', 'never'].includes(src.realDebrid.mode) ? src.realDebrid.mode : 'fallback',
       mediafusionManifestUrl: typeof src.realDebrid.mediafusionManifestUrl === 'string' ? src.realDebrid.mediafusionManifestUrl : '',
+      aiostreamsManifestUrl: typeof src.realDebrid.aiostreamsManifestUrl === 'string' ? src.realDebrid.aiostreamsManifestUrl : '',
     }
   }
   // Install token — REQUIRED for the invisible-update flow. We persist
@@ -2495,11 +2531,12 @@ function refreshInstallButtonLabel() {
 // Mirror state.realDebrid → DOM controls (called from renderAll + after
 // hydration). Pure read-from-state; doesn't trigger saves.
 function syncRealDebridUI() {
-  const rd = state.realDebrid || { enabled: false, token: '', mode: 'fallback', mediafusionManifestUrl: '' }
+  const rd = state.realDebrid || { enabled: false, token: '', mode: 'fallback', mediafusionManifestUrl: '', aiostreamsManifestUrl: '' }
   const enabledBtn = document.getElementById('realDebridEnabledBtn')
   const tokenEl = document.getElementById('realDebridToken')
   const modeEl = document.getElementById('realDebridMode')
   const mfEl = document.getElementById('mediafusionManifestUrl')
+  const aioEl = document.getElementById('aiostreamsManifestUrl')
   const bodyEl = document.getElementById('realDebridBody')
   if (enabledBtn) {
     enabledBtn.classList.toggle('on', !!rd.enabled)
@@ -2508,6 +2545,7 @@ function syncRealDebridUI() {
   if (tokenEl) tokenEl.value = rd.token || ''
   if (modeEl) modeEl.value = rd.mode || 'fallback'
   if (mfEl) mfEl.value = rd.mediafusionManifestUrl || ''
+  if (aioEl) aioEl.value = rd.aiostreamsManifestUrl || ''
   if (bodyEl) bodyEl.style.display = rd.enabled ? '' : 'none'
 }
 
@@ -2842,14 +2880,53 @@ document.getElementById('targetLang').addEventListener('change', e => { state.ta
     saveState()
   })
 
-  // MediaFusion manifest URL — debounce + trim + persist
-  const mfEl = document.getElementById('mediafusionManifestUrl')
-  if (mfEl) {
-    mfEl.addEventListener('input', () => {
-      state.realDebrid = state.realDebrid || { enabled: false, token: '', mode: 'fallback', mediafusionManifestUrl: '' }
-      state.realDebrid.mediafusionManifestUrl = mfEl.value.trim()
-      saveState()
-    })
+  // Stream-source manifest URL inputs — persist on input + Test button
+  // pings /api/test-stream-source which validates the manifest + tries a
+  // stream probe for Inception (tt1375666). Same pattern for both AIO
+  // and MF since both are generic Stremio addons under the hood.
+  bindStreamSourceInput('mediafusionManifestUrl', 'mediafusionManifestUrl', 'testMediafusionBtn')
+  bindStreamSourceInput('aiostreamsManifestUrl',  'aiostreamsManifestUrl',  'testAiostreamsBtn')
+
+  function bindStreamSourceInput(inputId, stateKey, testBtnId) {
+    const el = document.getElementById(inputId)
+    const testBtn = document.getElementById(testBtnId)
+    if (el) {
+      el.addEventListener('input', () => {
+        state.realDebrid = state.realDebrid || { enabled: false, token: '', mode: 'fallback' }
+        state.realDebrid[stateKey] = el.value.trim()
+        saveState()
+      })
+    }
+    if (testBtn) {
+      testBtn.addEventListener('click', async () => {
+        const url = (el?.value || '').trim()
+        if (!url) {
+          showRdResult(false, 'Önce manifest URL gir.')
+          return
+        }
+        if (!/^https:\/\/.+\/manifest\.json(\?.*)?$/.test(url)) {
+          showRdResult(false, 'URL formatı: https://.../manifest.json ile bitmeli')
+          return
+        }
+        testBtn.disabled = true
+        const origText = testBtn.textContent
+        testBtn.textContent = '⌛'
+        try {
+          const res = await fetch('/api/test-stream-source', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ manifestUrl: url }),
+          })
+          const data = await res.json()
+          showRdResult(!!data.ok, data.message || (data.ok ? 'OK' : 'Test başarısız'))
+        } catch (err) {
+          showRdResult(false, `Network: ${err.message}`)
+        } finally {
+          testBtn.disabled = false
+          testBtn.textContent = origText
+        }
+      })
+    }
   }
 
   // Test button — hits /api/test-rd with the current token, surfaces result

@@ -18,7 +18,15 @@ const mediafusion = require('./mediafusion')
 // Build a dispatcher closure over user config. Caller passes in
 // userConfig (the resolved config object), we read the relevant
 // stream-source settings from it.
+//
+// Priority order: aiostreams → mediafusion → torrentio.
+// Rationale: AIOStreams typically aggregates multiple sources internally
+// (Torrentio + Comet + MediaFusion + others), so it has broader
+// coverage. MediaFusion is the next-best dedicated source. Torrentio
+// remains as a fallback that's effective only off-Render (Cloudflare
+// blocks Render's IP range from the public Torrentio endpoint).
 function buildDispatcher(userConfig) {
+  const aioManifestUrl = userConfig.streamSources?.aiostreams?.manifestUrl || null
   const mfManifestUrl = userConfig.streamSources?.mediafusion?.manifestUrl
     || userConfig.realDebrid?.mediafusionManifestUrl
     || null
@@ -28,15 +36,21 @@ function buildDispatcher(userConfig) {
     const opts = { type, imdbId, season, episode }
     const tried = []
 
-    // Try MediaFusion first if configured (user opted in by giving us
-    // their manifest URL, so they likely have RD/debrid set up there too)
+    // 1. AIOStreams — broadest coverage when configured
+    if (aioManifestUrl) {
+      const r = await mediafusion.probeStreams({ ...opts, manifestUrl: aioManifestUrl })
+      tried.push({ source: 'aiostreams', host: r.host, reason: r.reason, count: r.streams.length })
+      if (r.streams.length > 0) return { ...r, sourceUsed: 'aiostreams', tried }
+    }
+
+    // 2. MediaFusion — direct option for users who set it up specifically
     if (mfManifestUrl) {
       const r = await mediafusion.probeStreams({ ...opts, manifestUrl: mfManifestUrl })
       tried.push({ source: 'mediafusion', host: r.host, reason: r.reason, count: r.streams.length })
       if (r.streams.length > 0) return { ...r, sourceUsed: 'mediafusion', tried }
     }
 
-    // Torrentio fallback — works on self-hosted / non-Render deploys
+    // 3. Torrentio fallback — works on self-hosted / non-Render deploys
     if (enableTorrentio) {
       const r = await torrentio.probeStreams(opts)
       tried.push({ source: 'torrentio', reason: r.reason, count: r.streams.length })
@@ -49,6 +63,7 @@ function buildDispatcher(userConfig) {
   return {
     probeStreams,
     enabled: {
+      aiostreams: !!aioManifestUrl,
       mediafusion: !!mfManifestUrl,
       torrentio: enableTorrentio,
     },

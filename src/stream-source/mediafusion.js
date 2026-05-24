@@ -151,9 +151,86 @@ async function probeStreams({ manifestUrl, type, imdbId, season, episode }) {
   return { streams: normalized, reason: null, totalRaw: raw.length, host }
 }
 
+// Validate a Stremio addon manifest URL by fetching it and checking
+// shape. Returns { ok, addonName, version, types[], resources[], error }.
+// Used by the /api/test-stream-source endpoint so the configure UI can
+// give the user a real "✓ AIOStreams · 5 streams for Inception" status
+// before they save. Generic — works for any Stremio addon (AIOStreams,
+// MediaFusion, Comet, custom self-hosted) since they all conform to the
+// same /manifest.json contract.
+async function probeManifest(manifestUrl) {
+  if (!isValidManifestUrl(manifestUrl)) {
+    return { ok: false, error: 'Geçersiz manifest URL — /manifest.json ile bitmeli (HTTPS)' }
+  }
+  let host
+  try { host = new URL(manifestUrl).hostname }
+  catch { return { ok: false, error: 'URL parse hatası' } }
+
+  try {
+    const res = await safeFetch(manifestUrl, {
+      headers: {
+        'Accept': 'application/json',
+        'User-Agent': 'SmartSubsTR/1.1.0 (manifest probe)',
+      },
+    }, { provider: 'mediafusion', timeoutMs: DEFAULT_TIMEOUT_MS, allowAnyPublicHost: true })
+    if (!res.ok) {
+      return { ok: false, error: `Manifest HTTP ${res.status}`, host }
+    }
+    const json = await res.json()
+    if (!json || typeof json !== 'object' || !json.id) {
+      return { ok: false, error: 'Geçerli Stremio manifest değil (id alanı yok)', host }
+    }
+    const types = Array.isArray(json.types) ? json.types : []
+    const resources = Array.isArray(json.resources)
+      ? json.resources.map(r => typeof r === 'string' ? r : r?.name).filter(Boolean)
+      : []
+    return {
+      ok: true,
+      addonName: json.name || 'Stremio addon',
+      version: json.version || '?',
+      types,
+      resources,
+      hasStreams: resources.includes('stream') || resources.includes('streams'),
+      host,
+    }
+  } catch (err) {
+    return { ok: false, error: `Network: ${err.message}`, host }
+  }
+}
+
+// Test a stream-source manifest end-to-end: validate manifest, then fire
+// a stream probe for a universal test fixture (Inception, tt1375666 —
+// universally cached/indexed across stream sources). Returns a single
+// pass/fail status plus a count for the configure UI.
+async function testStreamSource(manifestUrl) {
+  const m = await probeManifest(manifestUrl)
+  if (!m.ok) return { ok: false, message: m.error || 'Manifest doğrulanamadı' }
+  if (!m.hasStreams) {
+    return { ok: false, message: `${m.addonName}: 'stream' resource yok — bu addon stream döndürmüyor` }
+  }
+  const TEST_IMDB = 'tt1375666'  // Inception
+  const probe = await probeStreams({ manifestUrl, type: 'movie', imdbId: TEST_IMDB })
+  if (probe.streams.length === 0) {
+    return {
+      ok: false,
+      message: `${m.addonName} manifest OK ama Inception (${TEST_IMDB}) için stream dönmedi — token süresi dolmuş olabilir (${probe.reason || 'unknown'})`,
+    }
+  }
+  const qualities = [...new Set(probe.streams.map(s => s.quality))].slice(0, 4).join(', ')
+  return {
+    ok: true,
+    message: `${m.addonName} v${m.version} · Inception için ${probe.streams.length} stream (${qualities || 'mixed'})`,
+    addonName: m.addonName,
+    streamCount: probe.streams.length,
+    host: m.host,
+  }
+}
+
 module.exports = {
   probeStreams,
   isValidManifestUrl,
   deriveStreamUrl,
   detectQuality,
+  probeManifest,
+  testStreamSource,
 }
