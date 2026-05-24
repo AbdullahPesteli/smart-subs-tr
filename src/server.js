@@ -140,6 +140,58 @@ app.get('/', (req, res) => {
 app.get('/configure', serveConfigure)
 app.get('/:cfg/configure', serveConfigure)
 
+// Diagnostic endpoint — what's ACTUALLY in the user's encrypted token?
+// Secrets redacted (token lengths only). Used to debug "I pressed Save
+// but the dispatcher still doesn't see my AIOStreams URL" loops where
+// we can't tell whether the issue is config flow, save validation, or
+// dispatcher reading the wrong field. User hits this URL from a browser
+// and reads the JSON.
+//
+// Returns presence + host (NOT full URL since the URL contains the
+// debrid token in its path).
+app.get('/:cfg/diag', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  let cfg
+  try {
+    cfg = await resolveConfigFromPath(req.params.cfg)
+  } catch (err) {
+    return res.status(400).json({ ok: false, error: err.message })
+  }
+  function urlHost(u) {
+    if (!u) return null
+    try { return new URL(u).host } catch (_) { return 'INVALID-URL-FORMAT' }
+  }
+  const tx = cfg._providers?.translation
+  const sub = cfg._providers?.subtitle
+  res.json({
+    ok: true,
+    targetLang: cfg.targetLang,
+    schemaVersion: cfg._v,
+    translationProviders: tx
+      ? Object.entries(tx).filter(([_, v]) => v?.enabled).map(([id]) => id)
+      : (cfg.geminiKeys?.length ? ['gemini (legacy)'] : []),
+    geminiKeyCount: (cfg.geminiKeys || []).filter(Boolean).length,
+    subtitleProviders: sub
+      ? Object.entries(sub).filter(([_, v]) => v?.enabled).map(([id]) => id)
+      : [],
+    realDebrid: {
+      enabled: !!cfg.realDebrid?.enabled,
+      hasToken: !!cfg.realDebrid?.token,
+      mode: cfg.realDebrid?.mode,
+      aiostreamsManifest: {
+        viaRealDebrid: !!cfg.realDebrid?.aiostreamsManifestUrl,
+        viaStreamSources: !!cfg.streamSources?.aiostreams?.manifestUrl,
+        host: urlHost(cfg.streamSources?.aiostreams?.manifestUrl || cfg.realDebrid?.aiostreamsManifestUrl),
+      },
+      mediafusionManifest: {
+        viaRealDebrid: !!cfg.realDebrid?.mediafusionManifestUrl,
+        viaStreamSources: !!cfg.streamSources?.mediafusion?.manifestUrl,
+        host: urlHost(cfg.streamSources?.mediafusion?.manifestUrl || cfg.realDebrid?.mediafusionManifestUrl),
+      },
+    },
+  })
+})
+
 function serveConfigure(req, res) {
   res.setHeader('Cache-Control', 'no-store')
   res.sendFile(path.join(__dirname, '..', 'public', 'configure.html'))
