@@ -3240,21 +3240,32 @@ window.addEventListener('unhandledrejection', e => {
 
 // Global delegated handler for ALL external links (target="_blank").
 //
-// User feedback (recurring): "get key butonları harici olarak açmıyo,
-// direk safariye yönlendirsin aktif panelin üzerinde açmasın."
+// Three runtimes to handle:
 //
-// Stremio iOS uses WKWebView which by default opens target="_blank"
-// links INSIDE the app's own sandbox webview — no URL bar, no tab
-// management, kullanıcı configure panelinden kopuyor. The x-safari-
-// https:// URL scheme is iOS-specific and forces the system Safari
-// app to handle the URL, bypassing any in-app webview.
+//   1. Real iOS Safari — target="_blank" works natively, opens in new tab.
+//      ❌ DO NOT use x-safari-https://. In Safari, x-safari-https://
+//         opens a NEW TAB (Safari intercepts its own scheme), but our
+//         ORIGINAL tab stays put. The 1.2s watchdog sees no navigation
+//         and fires a misleading "Link açılamadı" red toast even though
+//         the link DID open. User reported this exactly.
+//      ✅ Just let target="_blank" fire natively. No interception.
 //
-// Strategy:
-//   - iOS + https link → rewrite to x-safari-https:// and navigate.
-//     iOS hands the URL to Safari externally; our page stays put.
-//   - Anything else → native target="_blank" (works on desktop / web)
-//   - Watchdog: if 1.2s later we're still here AND focus is here,
-//     the URL scheme wasn't recognized; copy to clipboard + toast.
+//   2. iOS in-app webview (Stremio, Chrome, Firefox iOS, Brave) —
+//      WKWebView. target="_blank" opens in-app, inside a sandboxed
+//      sub-webview with no URL bar. User wants real Safari instead.
+//      ✅ x-safari-https:// scheme escapes WKWebView → system Safari.
+//         Works on iOS 15/17/18/26 (broken on iOS 16 per WebKit docs;
+//         clipboard fallback covers that case).
+//
+//   3. Desktop / Android — target="_blank" natively opens new tab.
+//      ✅ No interception needed.
+//
+// Detection: real iOS Safari UA includes "Safari/<version>" suffix;
+// WKWebView-based in-app browsers do NOT have this suffix (they have
+// AppleWebKit but no Safari/ token).
+const IS_IOS_SAFARI = IS_IOS && / Safari\/\d/.test(navigator.userAgent)
+const IS_IOS_WEBVIEW = IS_IOS && !IS_IOS_SAFARI
+
 document.addEventListener('click', (e) => {
   const link = e.target.closest('a[target="_blank"]')
   if (!link) return
@@ -3264,12 +3275,11 @@ document.addEventListener('click', (e) => {
   const href = link.getAttribute('href')
   if (!href || href.startsWith('#') || href.startsWith('javascript:')) return
 
-  // iOS-only: force-open in system Safari via x-safari-https:// scheme.
-  // This is the only reliable way to escape Stremio iOS / Omni / Safari
-  // ITP-restricted webviews where target="_blank" opens in-app.
-  if (IS_IOS && href.startsWith('https://')) {
+  // iOS WKWebView only: force escape via x-safari-https://.
+  // Real Safari + everything else: native target="_blank" works fine.
+  if (IS_IOS_WEBVIEW && href.startsWith('https://')) {
     e.preventDefault()
-    const safariUrl = 'x-safari-' + href  // → x-safari-https://...
+    const safariUrl = 'x-safari-' + href
     const hrefBefore = window.location.href
     let leftPage = false
     const onVis = () => { if (document.hidden) leftPage = true }
@@ -3280,26 +3290,19 @@ document.addEventListener('click', (e) => {
       if (leftPage || window.location.href !== hrefBefore) return  // Safari opened
       try {
         navigator.clipboard.writeText(href).then(() => {
-          setStatus(`🔗 Safari açılmadı — link pano'ya kopyalandı: ${href.slice(0, 50)}…`, 'info')
+          setStatus(`🔗 Safari açılmadı (iOS 16?) — link pano'ya kopyalandı, Safari'de yapıştır: ${href.slice(0, 50)}…`, 'info')
         }).catch(() => setStatus(`🔗 Link açılamadı. URL: ${href}`, 'error'))
       } catch (_) { setStatus(`🔗 Link açılamadı. URL: ${href}`, 'error') }
-    }, 1200)
+    }, 1500)
     return
   }
 
-  // Non-iOS: let the browser handle target="_blank" natively (desktop
-  // and Android both open in new tab without help). Same clipboard
-  // fallback after 1.2s in case the click silently fails.
-  const hrefBefore = window.location.href
-  setTimeout(() => {
-    if (document.hidden) return
-    if (window.location.href !== hrefBefore) return
-    try {
-      navigator.clipboard.writeText(href).then(() => {
-        setStatus(`🔗 Link pano'ya kopyalandı (tarayıcıda yapıştır): ${href.slice(0, 50)}…`, 'info')
-      }).catch(() => setStatus(`🔗 Link açılamadı. URL: ${href}`, 'error'))
-    } catch (_) { setStatus(`🔗 Link açılamadı. URL: ${href}`, 'error') }
-  }, 1200)
+  // Real Safari + desktop + Android: native target="_blank" handles it
+  // (opens new tab). NO preventDefault, NO watchdog — false-positive
+  // "Link açılamadı" toasts were misleading users into thinking the
+  // link failed when in reality a new tab had already opened in the
+  // background. Trust the native open + let user switch tabs if they
+  // want to see it.
 }, false)
 
 renderAll()
