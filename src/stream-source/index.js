@@ -26,7 +26,15 @@ const mediafusion = require('./mediafusion')
 // remains as a fallback that's effective only off-Render (Cloudflare
 // blocks Render's IP range from the public Torrentio endpoint).
 function buildDispatcher(userConfig) {
-  const aioManifestUrl = userConfig.streamSources?.aiostreams?.manifestUrl || null
+  // Read each manifest URL with a fallback to the realDebrid flat field
+  // (where the configure UI initially writes it). The mirror at save
+  // time SHOULD copy these into streamSources.*, but the fallback path
+  // protects against old install URLs (encrypted tokens minted before
+  // the AIOStreams mirror fix) — old tokens still only carry the URL
+  // in realDebrid, not in streamSources.
+  const aioManifestUrl = userConfig.streamSources?.aiostreams?.manifestUrl
+    || userConfig.realDebrid?.aiostreamsManifestUrl
+    || null
   const mfManifestUrl = userConfig.streamSources?.mediafusion?.manifestUrl
     || userConfig.realDebrid?.mediafusionManifestUrl
     || null

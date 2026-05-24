@@ -3191,13 +3191,25 @@ function projectStateToBackend() {
         token: state.realDebrid.token,
         mode: state.realDebrid.mode || 'fallback',
         mediafusionManifestUrl: state.realDebrid.mediafusionManifestUrl || '',
+        aiostreamsManifestUrl: state.realDebrid.aiostreamsManifestUrl || '',
       },
-      // Also mirror to the dedicated streamSources structure so the
-      // stream-source dispatcher picks it up cleanly (without having
-      // to dig through realDebrid).
-      ...(state.realDebrid.mediafusionManifestUrl ? {
+      // Mirror BOTH manifest URLs into the dedicated streamSources
+      // structure so the dispatcher picks them up without digging
+      // through realDebrid. AIOStreams is priority 1 (broader coverage),
+      // MediaFusion priority 2, Torrentio fallback.
+      // BUG FIX: previously only mediafusion was mirrored — AIOStreams
+      // URL was saved to realDebrid.aiostreamsManifestUrl but the
+      // dispatcher reads from streamSources.aiostreams.manifestUrl, so
+      // it never got picked up. User reported "torrentio=http_403"
+      // even after adding AIO URL — this is why.
+      ...((state.realDebrid.mediafusionManifestUrl || state.realDebrid.aiostreamsManifestUrl) ? {
         streamSources: {
-          mediafusion: { enabled: true, manifestUrl: state.realDebrid.mediafusionManifestUrl },
+          ...(state.realDebrid.aiostreamsManifestUrl ? {
+            aiostreams: { enabled: true, manifestUrl: state.realDebrid.aiostreamsManifestUrl },
+          } : {}),
+          ...(state.realDebrid.mediafusionManifestUrl ? {
+            mediafusion: { enabled: true, manifestUrl: state.realDebrid.mediafusionManifestUrl },
+          } : {}),
           torrentio: { enabled: true },  // keep as fallback
         },
       } : {}),
