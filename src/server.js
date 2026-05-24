@@ -179,6 +179,11 @@ app.get('/logo.svg', (req, res) => {
 // can do. URLs include a timestamp param so Stremio doesn't aggressively
 // cache the wrong placeholder across refreshes.
 const PLACEHOLDER_CUES = {
+  translating: [
+    { time: 0,  dur: 8, text: '⏳ Altyazı çevriliyor (30sn-3dk)' },
+    { time: 8,  dur: 8, text: '✨ Submarine AI arka planda çalışıyor.' },
+    { time: 16, dur: 8, text: 'Birazdan altyazı menüsünü tekrar aç' },
+  ],
   extracting: [
     { time: 0,  dur: 8, text: '⏳ MKV dosyasından altyazı çıkarılıyor (2-5 dk)' },
     { time: 8,  dur: 8, text: '✨ Submarine arka planda çalışıyor.' },

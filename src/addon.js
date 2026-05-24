@@ -45,6 +45,32 @@ function raceWithTimeout(promise, timeoutMs) {
   ])
 }
 
+// Settle-or-timeout: like raceWithTimeout but distinguishes between
+// "promise settled (value)", "promise rejected (error)", and "timeout
+// fired (promise still pending)". Needed by the main subtitle handler
+// so we can keep a still-running translation alive in the inflight
+// map when we time out and return a placeholder.
+//
+// Returns: { kind: 'settled', value } | { kind: 'rejected', error } | { kind: 'timeout' }
+function settleOrTimeout(promise, timeoutMs) {
+  let timer
+  return Promise.race([
+    promise.then(value => ({ kind: 'settled', value }),
+                 error => ({ kind: 'rejected', error })),
+    new Promise(resolve => {
+      timer = setTimeout(() => resolve({ kind: 'timeout' }), timeoutMs)
+    }),
+  ]).finally(() => { if (timer) clearTimeout(timer) })
+}
+
+// How long the synchronous subtitle response holds before falling back
+// to a 'translating' placeholder. Stremio iOS subtitle requests
+// typically time out around 30-60s; we respond well below that so the
+// connection doesn't get cancelled mid-translation. The translation
+// promise stays alive in the inflight map; cache populates when it
+// settles; user's NEXT picker open serves the real entry.
+const TRANSLATION_GRACE_MS = 25_000
+
 // Status-placeholder subtitle entry. Used so Stremio always shows
 // SOMETHING in the picker — even when we have no real subtitle to
 // offer — so the user knows whether the addon is still working, has
@@ -62,6 +88,7 @@ function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind }) {
   const cleanId = String(canonicalId || 'unknown').replace(/:/g, '_')
   const langCode3 = LANG_ISO3[targetLang] || targetLang || 'tur'
   const labels = {
+    translating: '⏳ Çevriliyor — 1-2 dk içinde tekrar aç',
     extracting: '⏳ MKV çıkarılıyor — bekle + tekrar aç',
     no_source: '❌ Altyazı kaynağı yok — config kontrol',
     no_streams: '❌ Stream kaynağı yok — AIOStreams URL ekle',
@@ -838,8 +865,33 @@ function buildAddonForConfig(userConfig) {
     })()
     inflight.set(inflightKey, promise)
 
+    // ✨ Race the catalog promise against TRANSLATION_GRACE_MS. If it
+    // takes longer than ~25s (rate-limit retries, slow upstream, etc.),
+    // return a 'translating' placeholder and let the work continue in
+    // background. Stremio iOS' subtitle request timeout sits at ~30-60s;
+    // we deliberately respond well under that floor so the connection
+    // never gets cancelled mid-translation (user reported "bekledim
+    // bekledim hiçbişey gelmedi" because iOS cut the connection at 30s).
+    const outcome = await settleOrTimeout(promise, TRANSLATION_GRACE_MS)
+
+    if (outcome.kind === 'timeout') {
+      // Translation still in flight — keep promise alive (defer cleanup
+      // until it settles), return placeholder now so user sees something.
+      promise.then(
+        () => inflight.delete(inflightKey),
+        () => inflight.delete(inflightKey),
+      )
+      log('TRANSLATION_DEFERRED', `${canonicalId} > ${TRANSLATION_GRACE_MS}ms, returning translating placeholder`)
+      const entries = [buildPlaceholderEntry({
+        canonicalId, targetLang, baseUrl,
+        kind: userConfig.realDebrid?.enabled ? 'extracting' : 'translating',
+      })]
+      return { subtitles: entries, cacheMaxAge: 0 }
+    }
+
     try {
-      const result = await promise
+      if (outcome.kind === 'rejected') throw outcome.error
+      const result = outcome.value
       // Promise now resolves to { url, kind, source } — unpack defensively
       // (handle legacy string return shape for safety during rollout).
       const url = typeof result === 'string' ? result : result.url
