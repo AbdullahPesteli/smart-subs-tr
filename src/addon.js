@@ -156,7 +156,11 @@ async function extractEmbeddedAsync({ parsed, userConfig, targetLang, sourceLang
       return
     }
     const outSrt = rebuildSrt(translatedRaw)
-    await cache.writeToCache(canonicalId, targetLang, outSrt, embeddedTag)
+    // Embedded extraction is its own "source" — store it as such so the
+    // EMBED_CACHE_HIT label says "Türkçe (AI · embedded)" without needing
+    // the suffix= shim. Track codec too (subrip/ass/etc) for diagnostics.
+    await cache.writeToCache(canonicalId, targetLang, outSrt, embeddedTag,
+      { kind: 'AI', source: 'embedded', codec: ex.codec, trackLang: ex.language })
     log('EMBED_CACHED', `✓ ${canonicalId} embedded sub ready for next request`)
     errLog?.recordInfo('embed-extract',
       `✓ Embedded sub extracted + translated for ${canonicalId} (${blocks.length} lines, ${(ex.elapsedMs / 1000).toFixed(0)}s download). Next subtitle request will serve this perfect-sync version.`,
@@ -296,15 +300,52 @@ const LANG_ISO3 = {
 //   1. lang: use ISO 639-2/B (3-letter) — Stremio's required format
 //   2. name: explicit display string for clients that read it
 //   3. Colons in id confuse iOS resolver — sanitize with underscores
-function buildSubtitleEntry({ canonicalId, targetLang, url, suffix }) {
+//
+// Labels surface WHERE the sub came from so the user can tell whether
+// it was AI-translated from OpenSubtitles, AI-translated from an MKV
+// embedded track, or a native Turkish hit that bypassed translation:
+//   Türkçe (AI)                         → fallback, source unknown
+//   Türkçe (AI · gestdown)              → AI-translated from Gestdown
+//   Türkçe (AI · embedded · opensubs)   → AI-translated from MKV (Day 3),
+//                                          with the prior catalog hint
+//   Türkçe (TR · subdl)                 → native TR sub from SubDL,
+//                                          no translation needed (smart-skip)
+//
+// `suffix` is the legacy parameter (just appends to "AI · " prefix);
+// new code uses `kind` + `source` for cleaner composition. Both work.
+function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source }) {
   const cleanId = String(canonicalId).replace(/:/g, '_')
   const displayName = LANG_DISPLAY[targetLang] || targetLang.toUpperCase()
   const langCode3 = LANG_ISO3[targetLang] || targetLang
+
+  // Compose the parenthetical tag
+  let tag
+  if (suffix) {
+    // Legacy callers: suffix always paired with "AI ·" prefix
+    tag = source ? `AI · ${suffix} · ${source}` : `AI · ${suffix}`
+  } else if (kind && source) {
+    tag = `${kind} · ${source}`
+  } else if (kind) {
+    tag = kind
+  } else if (source) {
+    tag = `AI · ${source}`
+  } else {
+    tag = 'AI'
+  }
+
+  // Stable id per (lang, episode, distinct-source) so Stremio's per-sub
+  // preference memory survives across requests. Old IDs (no suffix/source)
+  // stay unchanged to avoid breaking existing user prefs.
+  const idTagRaw = suffix || source
+  const id = idTagRaw
+    ? `smartsubs-${targetLang}-${cleanId}-${idTagRaw.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
+    : `smartsubs-${targetLang}-${cleanId}`
+
   return {
-    id: `smartsubs-${targetLang}-${cleanId}${suffix ? '-' + suffix : ''}`,
+    id,
     url,
     lang: langCode3,
-    name: suffix ? `${displayName} (AI · ${suffix})` : `${displayName} (AI)`,
+    name: `${displayName} (${tag})`,
   }
 }
 
@@ -478,7 +519,7 @@ function buildAddonForConfig(userConfig) {
           subtitles: [buildSubtitleEntry({
             canonicalId, targetLang,
             url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, embedTag),
-            suffix: 'embedded',
+            suffix: 'embedded',  // "Türkçe (AI · embedded)"
           })],
           cacheMaxAge: 86400,
         }
@@ -495,10 +536,16 @@ function buildAddonForConfig(userConfig) {
           parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation,
         }).catch(err => log('EMBED_BG_ERR', err.message)))
       }
+      // Pull provider/kind metadata from sidecar if we wrote one when this
+      // cache entry was originally produced. Older entries (pre-suffix
+      // feature) have no meta → fall back to bare "Türkçe (AI)".
+      const meta = await cache.readMetadata(canonicalId, targetLang, cacheTag)
       return {
         subtitles: [buildSubtitleEntry({
           canonicalId, targetLang,
           url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag),
+          kind: meta?.kind,
+          source: meta?.source,
         })],
         cacheMaxAge: 86400,
       }
@@ -509,9 +556,14 @@ function buildAddonForConfig(userConfig) {
     if (inflight.has(inflightKey)) {
       log('DEDUP', `joining in-flight translation for ${inflightKey}`)
       try {
-        const url = await inflight.get(inflightKey)
+        const result = await inflight.get(inflightKey)
+        // Promise resolves to either a string URL (legacy) or an object
+        // { url, kind, source } — handle both for safety during rollout.
+        const url = typeof result === 'string' ? result : result.url
+        const kind = typeof result === 'object' ? result.kind : undefined
+        const source = typeof result === 'object' ? result.source : undefined
         return {
-          subtitles: [buildSubtitleEntry({ canonicalId, targetLang, url })],
+          subtitles: [buildSubtitleEntry({ canonicalId, targetLang, url, kind, source })],
           cacheMaxAge: 86400,
         }
       } catch (_) {
@@ -556,8 +608,16 @@ function buildAddonForConfig(userConfig) {
             const outSrt = userConfig.forceSrtOutput !== false
               ? rebuildSrt(parseSrt(tgtSrt.srtText))  // normalize formatting
               : tgtSrt.srtText
-            await cache.writeToCache(canonicalId, targetLang, outSrt, cacheTag)
-            return cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag)
+            // Smart-skip = native TR sub, no translation. Label kind is "TR"
+            // so the user can tell this came straight from the catalog
+            // (higher fidelity than AI translation).
+            await cache.writeToCache(canonicalId, targetLang, outSrt, cacheTag,
+              { kind: 'TR', source: tgtSrt.source })
+            return {
+              url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag),
+              kind: 'TR',
+              source: tgtSrt.source,
+            }
           }
           log('SMART_SKIP_MISS', `no existing ${targetLang} — proceeding with translation`)
         } catch (err) {
@@ -638,19 +698,35 @@ function buildAddonForConfig(userConfig) {
         // each fresh request from Stremio gets a fresh translation
         // (Stremio fetches the manifest each time, gets the new tag).
         const tempTag = cacheTag + '_partial_' + Date.now()
-        await cache.writeToCache(canonicalId, targetLang, outSrt, tempTag)
-        return cache.getCacheUrl(canonicalId, targetLang, baseUrl, tempTag)
+        await cache.writeToCache(canonicalId, targetLang, outSrt, tempTag,
+          { kind: 'AI', source: enSrt.source, partial: true })
+        return {
+          url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, tempTag),
+          kind: 'AI',
+          source: enSrt.source,
+        }
       }
 
-      // Healthy translation — cache it for future requests.
-      await cache.writeToCache(canonicalId, targetLang, outSrt, cacheTag)
+      // Healthy translation — cache it for future requests, with provider
+      // metadata so cache hits keep showing "Türkçe (AI · <source>)".
+      await cache.writeToCache(canonicalId, targetLang, outSrt, cacheTag,
+        { kind: 'AI', source: enSrt.source })
       log('CACHE_WRITE', cache.getCachePath(canonicalId, targetLang, cacheTag))
-      return cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag)
+      return {
+        url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag),
+        kind: 'AI',
+        source: enSrt.source,
+      }
     })()
     inflight.set(inflightKey, promise)
 
     try {
-      const url = await promise
+      const result = await promise
+      // Promise now resolves to { url, kind, source } — unpack defensively
+      // (handle legacy string return shape for safety during rollout).
+      const url = typeof result === 'string' ? result : result.url
+      const kind = typeof result === 'object' ? result.kind : undefined
+      const source = typeof result === 'object' ? result.source : undefined
       log('DONE', `${canonicalId} → ${url}`)
       // Auto-prewarm next episode (TV series only). Fire-and-forget after
       // returning the response — user gets their subtitle immediately, and
@@ -683,7 +759,7 @@ function buildAddonForConfig(userConfig) {
         }).catch(err => log('EMBED_BG_ERR', err.message)))
       }
       return {
-        subtitles: [buildSubtitleEntry({ canonicalId, targetLang, url })],
+        subtitles: [buildSubtitleEntry({ canonicalId, targetLang, url, kind, source })],
         cacheMaxAge: 86400,
       }
     } catch (err) {
@@ -750,7 +826,10 @@ async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, use
         const outSrt = userConfig.forceSrtOutput !== false
           ? rebuildSrt(parseSrt(tgtSrt.srtText))
           : tgtSrt.srtText
-        await cache.writeToCache(nextCanonicalId, targetLang, outSrt, cacheTag)
+        // Native TR sub, no translation → label will be "Türkçe (TR · <source>)"
+        // when the user opens the prewarmed episode.
+        await cache.writeToCache(nextCanonicalId, targetLang, outSrt, cacheTag,
+          { kind: 'TR', source: tgtSrt.source })
         log('PREWARM_SMART_SKIP_HIT', `S${parsed.season}E${nextEpisode} pre-cached from ${tgtSrt.source}${tgtSrt.releaseMatched ? ' (release-matched)' : ''}`)
         return
       }
@@ -788,7 +867,9 @@ async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, use
       return
     }
     const outSrt = rebuildSrt(translated)
-    await cache.writeToCache(nextCanonicalId, targetLang, outSrt, cacheTag)
+    // AI translation of EN sub → "Türkçe (AI · <source>)" on next-ep open.
+    await cache.writeToCache(nextCanonicalId, targetLang, outSrt, cacheTag,
+      { kind: 'AI', source: enSrt.source })
     log('PREWARM_DONE', `S${parsed.season}E${nextEpisode} cached, ${blocks.length} blocks`)
   } catch (err) {
     log('PREWARM_FAIL', `S${parsed.season}E${nextEpisode}: ${err.message}`)

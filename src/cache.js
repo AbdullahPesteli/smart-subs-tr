@@ -60,7 +60,7 @@ async function existsInCache(stremioId, targetLang, extra) {
   } catch (_) { return false }
 }
 
-async function writeToCache(stremioId, targetLang, srtContent, extra) {
+async function writeToCache(stremioId, targetLang, srtContent, extra, meta) {
   await ensureCacheDirAsync()
   const p = getCachePath(stremioId, targetLang, extra)
   // Selin #3 fix: atomic write to avoid serving a partially-written file
@@ -68,6 +68,20 @@ async function writeToCache(stremioId, targetLang, srtContent, extra) {
   const tmp = `${p}.tmp.${process.pid}.${Date.now()}`
   await fsp.writeFile(tmp, srtContent, { encoding: 'utf8' })
   await fsp.rename(tmp, p)
+  // Optional metadata sidecar — used so cache hits can still surface
+  // "Türkçe (AI · gestdown)" labels (which provider originally sourced
+  // the EN sub, AI vs native-TR mode, when it was cached). Stored
+  // beside the .srt with the same key + ".meta.json" suffix. Best-effort:
+  // failure to write meta MUST NOT bubble — the SRT is the canonical
+  // artifact, the meta is just a nice-to-have label hint.
+  if (meta && typeof meta === 'object') {
+    try {
+      const metaPath = p + '.meta.json'
+      const tmpMeta = `${metaPath}.tmp.${process.pid}.${Date.now()}`
+      await fsp.writeFile(tmpMeta, JSON.stringify({ ...meta, writtenAt: Date.now() }), { encoding: 'utf8' })
+      await fsp.rename(tmpMeta, metaPath)
+    } catch (_) {}
+  }
   return p
 }
 
@@ -75,6 +89,17 @@ async function readFromCache(stremioId, targetLang, extra) {
   const p = getCachePath(stremioId, targetLang, extra)
   try { return await fsp.readFile(p, { encoding: 'utf8' }) }
   catch (_) { return null }
+}
+
+// Read metadata sidecar (kind, source, writtenAt) if it exists.
+// Returns null on missing/broken meta — caller falls back to defaults.
+async function readMetadata(stremioId, targetLang, extra) {
+  const p = getCachePath(stremioId, targetLang, extra) + '.meta.json'
+  try {
+    const raw = await fsp.readFile(p, { encoding: 'utf8' })
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch (_) { return null }
 }
 
 function getCacheUrl(stremioId, targetLang, baseUrl, extra) {
@@ -147,6 +172,7 @@ module.exports = {
   existsInCache,
   writeToCache,
   readFromCache,
+  readMetadata,
   getCacheUrl,
   deleteFromCache,
   listCacheFiles,
