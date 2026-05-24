@@ -10,18 +10,23 @@ const PROVIDERS = {
   subdl: require('./subdl'),
   wyzie: require('./wyzie'),
   jimaku: require('./jimaku'),
-  // Day-4 research adds (2026-05-24):
-  subsource: require('./subsource'),       // Subscene archive successor, free X-API-Key
-  podnapisi: require('./podnapisi'),       // No auth, EU-language strong
-  turkcealtyazi: require('./turkcealtyazi'), // TR-native via gorlev proxy
+  // Day-4 research add (2026-05-24): SubSource = Subscene archive successor.
+  // Free X-API-Key, stable JSON API, ~60 req/min limit. Recommended add for
+  // generic catalog gap-filling.
+  subsource: require('./subsource'),
+  // PROVIDERS NOT SHIPPED (intentionally removed after Chrome-MCP live test):
+  //   - podnapisi: podnapisi.net domain DNS dead, .com is squatter parking.
+  //     If user wants Podnapisi, Wyzie aggregator includes it.
+  //   - turkcealtyazi (via gorlev proxy): persistent HTTP 504 from upstream,
+  //     no alternative public proxies found. Direct scraping blocked by
+  //     Cloudflare Bot Management. Users wanting TR-native subs should
+  //     install the gorlev addon directly in Stremio instead.
 }
 
-// Priority order: TR-specific first (when source is TR), then proven
-// aggregators, then individual sources, then niche.
+// Priority order — proven aggregators first, then individual sources, then niche.
 const PRIORITY_ORDER = [
-  'turkcealtyazi',  // top for TR source
   'opensubtitles', 'subdl', 'wyzie',
-  'subsource', 'podnapisi',
+  'subsource',  // newly added gap-filler for Subscene archive
   'jimaku',
 ]
 

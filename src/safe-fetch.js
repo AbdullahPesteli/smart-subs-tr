@@ -45,11 +45,8 @@ const HOST_ALLOWLISTS = {
   cinemeta: ['v3-cinemeta.strem.io', 'cinemeta.strem.io', 'strem.io'],
   // Day-4 subtitle source additions (2026-05-24).
   subsource: ['api.subsource.net', 'subsource.net'],
-  podnapisi: ['podnapisi.net', 'www.podnapisi.net'],
-  // turkcealtyazi via gorlev's hosted Stremio addon. BeamUp is the
-  // community Stremio addon hosting platform; many other addons live
-  // here too. Allow the parent domain so future proxy moves still work.
-  turkcealtyazi: ['baby-beamup.club', 'beamup.club'],
+  // podnapisi + turkcealtyazi entries removed — see src/subtitle/index.js
+  // for rationale (dead backends as of live test).
 }
 
 function hostMatches(host, allowSuffixes) {

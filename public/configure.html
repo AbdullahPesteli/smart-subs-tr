@@ -1544,7 +1544,7 @@ const SUBTITLE_PROVIDERS = [
     needsKey: true,
     testable: true,
   },
-  // Day-4 research adds (2026-05-24) — see design/research/subtitle-sources.md
+  // Day-4 research add (2026-05-24) — Subscene archive successor.
   {
     id: 'subsource',
     name: 'SubSource',
@@ -1558,26 +1558,12 @@ const SUBTITLE_PROVIDERS = [
     needsKey: true,
     testable: true,
   },
-  {
-    id: 'podnapisi',
-    name: 'Podnapisi.NET',
-    icon: '🌐',
-    desc: 'Avrupa dilleri (TR dahil) — auth gerekmiyor. ⚠️ Şu an DNS sorunu var (May 2026 live test), açmadan önce Test ile doğrula.',
-    status: 'beta',
-    defaultEnabled: false,
-    needsKey: false,
-    testable: true,
-  },
-  {
-    id: 'turkcealtyazi',
-    name: 'Türkçe Altyazı',
-    icon: '🇹🇷',
-    desc: 'Türk çevirmen scene\'i (turkcealtyazi.org via gorlev proxy). Target=TR iken devreye girer. ⚠️ Proxy bazen 504 dönüyor (free hosted), Test ile durum kontrol et.',
-    status: 'beta',
-    defaultEnabled: false,
-    needsKey: false,
-    testable: true,
-  },
+  // REMOVED after live test (2026-05-24):
+  //   - Podnapisi.NET: domain DNS dead, .com is squatter parking page.
+  //     If you want Podnapisi, Wyzie aggregator already includes it.
+  //   - Türkçe Altyazı (gorlev proxy): persistent HTTP 504 from upstream,
+  //     no alternative public proxy. For TR-native subs, install the
+  //     gorlev addon directly in Stremio as a separate addon.
 ]
 
 const TRANSLATION_PROVIDERS = [
