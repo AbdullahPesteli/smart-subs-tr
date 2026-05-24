@@ -45,6 +45,38 @@ function raceWithTimeout(promise, timeoutMs) {
   ])
 }
 
+// Status-placeholder subtitle entry. Used so Stremio always shows
+// SOMETHING in the picker — even when we have no real subtitle to
+// offer — so the user knows whether the addon is still working, has
+// failed, or needs config attention.
+//
+// Each placeholder URL hits /placeholder/{kind}.srt which generates a
+// 3-cue SRT explaining the state ("MKV extraction in progress",
+// "no source found, add AIOStreams URL", etc.). The cache-busting `t=`
+// query param keeps Stremio from serving a stale placeholder when the
+// state changes between picker opens.
+//
+// kind ∈ extracting | no_source | no_streams | no_translation
+//        | partial_translation | token_expired
+function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind }) {
+  const cleanId = String(canonicalId || 'unknown').replace(/:/g, '_')
+  const langCode3 = LANG_ISO3[targetLang] || targetLang || 'tur'
+  const labels = {
+    extracting: '⏳ MKV çıkarılıyor — bekle + tekrar aç',
+    no_source: '❌ Altyazı kaynağı yok — config kontrol',
+    no_streams: '❌ Stream kaynağı yok — AIOStreams URL ekle',
+    no_translation: '⚠️ Çeviri sağlayıcısı kapalı — Gemini aç',
+    partial_translation: '⚠️ Çeviri yarım kaldı — 3-4 Gemini key ekle',
+    token_expired: '🔒 Token expired — re-install et',
+  }
+  return {
+    id: `submarine-status-${kind}-${cleanId}`,
+    url: `${(baseUrl || '').replace(/\/+$/, '')}/placeholder/${kind}.srt?t=${Date.now()}`,
+    lang: langCode3,
+    name: `ℹ️ Submarine: ${labels[kind] || 'durum bilinmiyor'}`,
+  }
+}
+
 // Suffix appended to cacheTag for embedded-extracted subs, so they
 // live in a separate cache slot from imdb-based subs and the addon
 // can prefer the higher-quality embedded version when available.
@@ -848,8 +880,12 @@ function buildAddonForConfig(userConfig) {
           suffix: 'embedded',  // "Türkçe (AI · embedded)"
         }))
         log('EMBED_INCLUDED', `returning catalog (${source || 'unknown'}) + embedded`)
-      } else if (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token) {
-        log('EMBED_DEFERRED', `embed not ready in ${EMBED_GRACE_MS}ms, continues BG (next request gets it)`)
+      } else if (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token && EMBED_INFLIGHT.has(canonicalId)) {
+        // Embed still running — add a status placeholder so the user can
+        // see "MKV çıkarılıyor (2-5 dk)" in the picker. They'll know to
+        // come back in a bit instead of thinking the addon is stuck.
+        entries.push(buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind: 'extracting' }))
+        log('EMBED_DEFERRED', `embed not ready in ${EMBED_GRACE_MS}ms, continues BG + placeholder shown`)
       }
       return {
         subtitles: entries,
@@ -879,7 +915,19 @@ function buildAddonForConfig(userConfig) {
         }
         log('EMBED_LAST_HOPE_FAIL', `catalog AND embed both failed for ${canonicalId}`)
       }
-      return { subtitles: [] }
+      // ✨ Total failure — return a placeholder explaining what happened
+      // instead of an empty array. Pick the most diagnostic kind based
+      // on what we know: if RD is configured but no torrent was found,
+      // surface 'no_streams' (likely missing AIOStreams/MF URL); else
+      // a generic 'no_source' message.
+      const kind = (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token)
+        ? 'no_streams'
+        : 'no_source'
+      log('PLACEHOLDER_RETURN', `kind=${kind} for ${canonicalId}`)
+      return {
+        subtitles: [buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind })],
+        cacheMaxAge: 0,
+      }
     } finally {
       inflight.delete(inflightKey)
     }

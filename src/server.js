@@ -166,6 +166,77 @@ app.get('/logo.svg', (req, res) => {
   res.sendFile(path.join(__dirname, '..', 'public', 'logo.svg'))
 })
 
+// Placeholder/status SRTs — generated on-the-fly so the addon can drop a
+// "we're working on it" entry into the Stremio subtitle picker instead
+// of returning an empty subtitles[] (which Stremio renders as nothing
+// → user can't tell if our addon is running, failed, or still trying).
+//
+// User feedback: "şuan bi proses var mı yok mu anlamıyorum, başarısız mı
+// oldu, atıyorum 'sunucularda srt aranıyor' veya 'mkv konteynerdan srt
+// çıkarılıyor biraz sürebilir' gibi"
+//
+// Each placeholder is a 2-3 cue SRT explaining the state + what user
+// can do. URLs include a timestamp param so Stremio doesn't aggressively
+// cache the wrong placeholder across refreshes.
+const PLACEHOLDER_CUES = {
+  extracting: [
+    { time: 0,  dur: 8, text: '⏳ MKV dosyasından altyazı çıkarılıyor (2-5 dk)' },
+    { time: 8,  dur: 8, text: '✨ Submarine arka planda çalışıyor.' },
+    { time: 16, dur: 8, text: 'Birazdan altyazı menüsünü tekrar aç' },
+  ],
+  no_source: [
+    { time: 0,  dur: 8, text: '❌ Bu bölüm için altyazı kaynağı bulunamadı' },
+    { time: 8,  dur: 8, text: 'Panelde: AIOStreams URL ekle (RD için)' },
+    { time: 16, dur: 8, text: 'Subtitle providers en az birini etkinleştir' },
+  ],
+  no_streams: [
+    { time: 0,  dur: 8, text: '❌ Stream kaynağı bulunamadı (Torrentio Cloudflare-block)' },
+    { time: 8,  dur: 8, text: 'Panelde AIOStreams veya MediaFusion manifest URL ekle' },
+    { time: 16, dur: 8, text: 'Real-Debrid token + manifest URL gerekli' },
+  ],
+  no_translation: [
+    { time: 0,  dur: 8, text: '⚠️ Çeviri sağlayıcısı aktif değil' },
+    { time: 8,  dur: 8, text: 'Panelde Gemini/OpenAI/Claude key gir' },
+    { time: 16, dur: 8, text: 'Provider toggle\'ını da aktif et + Save' },
+  ],
+  partial_translation: [
+    { time: 0,  dur: 8, text: '⚠️ Çevirinin yarısı başarısız oldu (rate limit)' },
+    { time: 8,  dur: 8, text: 'Panelde 3-4 Gemini key ekle (farklı Google hesapları)' },
+    { time: 16, dur: 8, text: 'Tekrar dene — çeviri otomatik yenilenir' },
+  ],
+  token_expired: [
+    { time: 0,  dur: 8, text: '🔒 Configure URL token süresi doldu' },
+    { time: 8,  dur: 8, text: 'Configure sayfasını aç → Save → tekrar install' },
+  ],
+}
+function formatTimecode(seconds) {
+  const ms = Math.floor(seconds * 1000)
+  const h = Math.floor(ms / 3_600_000)
+  const m = Math.floor((ms % 3_600_000) / 60_000)
+  const s = Math.floor((ms % 60_000) / 1000)
+  const milli = ms % 1000
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')},${String(milli).padStart(3, '0')}`
+}
+function buildPlaceholderSrt(kind) {
+  const cues = PLACEHOLDER_CUES[kind] || PLACEHOLDER_CUES.no_source
+  return cues.map((c, i) =>
+    `${i + 1}\n${formatTimecode(c.time)} --> ${formatTimecode(c.time + c.dur)}\n${c.text}\n`
+  ).join('\n')
+}
+
+app.get('/placeholder/:kind.srt', (req, res) => {
+  const kind = String(req.params.kind || '').toLowerCase()
+  const srt = buildPlaceholderSrt(kind)
+  res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8')
+  res.setHeader('Cache-Control', 'no-store')  // status may change between requests
+  // Force UTF-8 BOM so Stremio iOS renders Turkish chars + emoji correctly
+  res.send('﻿' + srt)
+})
+
+// Expose the placeholder kinds list to the addon module so it can call
+// buildPlaceholderEntry with a valid kind without duplicating constants.
+app.locals.placeholderKinds = Object.keys(PLACEHOLDER_CUES)
+
 // Build / version info. Populated once at boot — for Render free tier the
 // container restarts on each deploy, so SERVER_START is a reasonable proxy
 // for "when was this deployed". RENDER_GIT_COMMIT is auto-set by Render;
