@@ -3329,55 +3329,72 @@ const IS_IOS_SAFARI = IS_IOS && / Safari\/\d/.test(navigator.userAgent)
 const IS_IOS_WEBVIEW = IS_IOS && !IS_IOS_SAFARI
 const IS_IOS_STANDALONE = IS_IOS && window.navigator.standalone === true
 
+// Shared "copy URL + try to open" routine. Called from both the
+// 📋 pill click AND the 🔑 Get key button click on iOS — since iOS
+// WKWebView/PWA tap on Get key was a noop (user feedback: "basınca
+// bişey gelmiyo"), we make the BUTTON ITSELF copy on tap so the user
+// always gets visible feedback + a clipboard'd URL to paste anywhere.
+function copyAndMaybeOpen(url, { tryOpenInSafari = false, label = '🔑' } = {}) {
+  const short = url.length > 60 ? url.slice(0, 60) + '…' : url
+  const finish = (ok) => {
+    if (ok) {
+      setStatus(`${label} URL kopyalandı: ${short} — Safari'ye geç + adres çubuğuna yapıştır`, 'success')
+    } else {
+      setStatus(`${label} Otomatik kopya alınamadı. URL: ${url} — uzun bas → Copy`, 'info')
+    }
+  }
+  try {
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(url).then(() => finish(true), () => finish(false))
+    } else {
+      finish(false)
+    }
+  } catch (_) { finish(false) }
+  // Best-effort Safari escape AFTER copy (so user sees toast before page
+  // potentially navigates). Only useful in iOS WKWebView (not standalone
+  // PWA — iOS blocks all schemes there).
+  if (tryOpenInSafari && url.startsWith('https://')) {
+    setTimeout(() => { try { window.location.href = 'x-safari-' + url } catch (_) {} }, 250)
+  }
+}
+
 document.addEventListener('click', (e) => {
-  // Path 1 — tap-to-copy URL pill (visible under every Get key button).
-  // Reliable in ALL contexts: WKWebView, PWA standalone, real Safari,
-  // desktop, Android. Requires a user-gesture click which we have.
+  // Path 1 — explicit 📋 tap-to-copy URL pill (visible under every Get
+  // key button as a redundant, obviously-labeled fallback).
   const copyBtn = e.target.closest('[data-copy-url]')
   if (copyBtn) {
     e.preventDefault()
-    const url = copyBtn.getAttribute('data-copy-url') || ''
-    const finish = (ok) => {
-      if (ok) {
-        setStatus(`📋 URL kopyalandı: ${url.slice(0, 60)}${url.length > 60 ? '…' : ''} — Safari'de adres çubuğuna yapıştır`, 'success')
-      } else {
-        // Clipboard API blocked (rare — only in some PWA/in-app contexts).
-        // Surface the URL inline so the user can long-press → Copy manually.
-        setStatus(`📋 Otomatik kopyalama izni yok — URL: ${url}`, 'info')
-      }
-    }
-    try {
-      if (navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(url).then(() => finish(true), () => finish(false))
-      } else {
-        finish(false)
-      }
-    } catch (_) { finish(false) }
+    copyAndMaybeOpen(copyBtn.getAttribute('data-copy-url') || '', { label: '📋' })
     return
   }
 
-  // Path 2 — <a target="_blank"> on iOS WKWebView: best-effort escape
-  // to system Safari via x-safari-https://. NO watchdog, NO error toast
-  // — if it doesn't open, the user has the visible 📋 pill right under
-  // the button. Real Safari + desktop + Android: native target="_blank".
+  // Path 2 — 🔑 Get key (or any external <a target="_blank">) tap.
+  // iOS: copy + best-effort escape (button is a noop otherwise in
+  // WKWebView/PWA). Desktop + Android: native target="_blank" opens
+  // a new tab — no interception.
   const link = e.target.closest('a[target="_blank"]')
   if (!link) return
   if (e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) return
   const href = link.getAttribute('href')
   if (!href || href.startsWith('#') || href.startsWith('javascript:')) return
 
-  // Standalone PWA: x-safari-https:// is rejected by iOS, so don't even
-  // try (would leave a broken navigation state). Native click is a noop
-  // here too — user has to use the 📋 pill. We deliberately do NOT show
-  // a toast because the pill is right there and self-explanatory.
-  if (IS_IOS_STANDALONE) return
-
-  if (IS_IOS_WEBVIEW && href.startsWith('https://')) {
+  // iOS WKWebView (Stremio in-app, etc.) OR standalone PWA (Add-to-Home
+  // Screen): native target="_blank" is unreliable here, so intercept +
+  // copy + best-effort Safari escape. Real iOS Safari + desktop +
+  // Android: native target="_blank" opens a new tab cleanly — no
+  // intercept, no unnecessary toast.
+  if (IS_IOS_WEBVIEW || IS_IOS_STANDALONE) {
     e.preventDefault()
-    window.location.href = 'x-safari-' + href  // silent best-effort
+    copyAndMaybeOpen(href, {
+      // iOS blocks all custom URL schemes from standalone PWA → no point
+      // trying x-safari-https:// there (it'd just look broken). In a
+      // regular WKWebView (Stremio etc.) the scheme usually works.
+      tryOpenInSafari: !IS_IOS_STANDALONE,
+      label: '🔑',
+    })
     return
   }
-  // Real Safari + desktop + Android: native target="_blank" handles it.
+  // Real iOS Safari + Desktop + Android: native target="_blank" — no intercept.
 }, false)
 
 renderAll()
