@@ -83,6 +83,25 @@ function normalizeTime(t) {
   return `${hh},${ms}`
 }
 
+// Strip subtitle display tags that some Stremio players render as literal
+// text (notably iOS, where you'd see "<b>Selam</b>" instead of bold "Selam").
+// Source subs in the wild commonly ship with HTML emphasis in credits or
+// for emphasis cues; AI translators preserve them faithfully. We strip
+// them before serializing so the rendered output is clean everywhere.
+//
+// Tags removed: <b> <i> <u> <s> <em> <strong> <small> <big> <br> <font ...>.
+// We DO NOT touch ASS override tags ({\an8}, {\i1}…) — those are handled
+// upstream in mkv/subtitle-extract.js where they're known-untranslated.
+//
+// Caveat: dualLanguageMode in addon.js injects its own <font size=70%>
+// after this strip runs, so the dual-source overlay survives.
+function stripDisplayTags(text) {
+  if (!text) return text
+  return String(text)
+    .replace(/<\/?(b|i|u|s|em|strong|small|big|br|font)(\s[^>]*)?\s*\/?>/gi, '')
+    .replace(/&lt;\/?(b|i|u|s|em|strong|small|big|br|font)(\s[^&]*)?&gt;/gi, '')  // HTML-entity-escaped variant
+}
+
 function rebuildSrt(blocks) {
   if (!Array.isArray(blocks)) throw new Error('blocks must be an array')
   const out = []
@@ -100,6 +119,7 @@ function rebuildSrt(blocks) {
 module.exports = {
   parseSrt,
   rebuildSrt,
+  stripDisplayTags,
   // exposed for tests
   _internal: { normalizeNewlines, stripBom, normalizeTime, BOM },
 }

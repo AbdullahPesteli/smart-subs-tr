@@ -1,7 +1,7 @@
 'use strict'
 
 const crypto = require('crypto')
-const { parseSrt, rebuildSrt } = require('./srt-parser')
+const { parseSrt, rebuildSrt, stripDisplayTags } = require('./srt-parser')
 const translationDispatcher = require('./translation')
 const subtitleDispatcher = require('./subtitle')
 const streamSourceDispatcher = require('./stream-source')
@@ -146,7 +146,11 @@ async function extractEmbeddedAsync({ parsed, userConfig, targetLang, sourceLang
     log('EMBED_EXTRACT_OK', `${ex.cueCount} cues, ${(ex.bytesDownloaded / 1024 / 1024).toFixed(0)} MB, ${(ex.elapsedMs / 1000).toFixed(1)}s`)
 
     // 7. Parse → translate → cache (with EMBED_CACHE_SUFFIX tag)
-    const blocks = parseSrt(ex.srt)
+    // Strip display tags BEFORE translation — MKV ASS tracks especially
+    // ship with rich formatting (subrip/ASS) that the player can't render.
+    const blocks = parseSrt(ex.srt).map(b => ({
+      ...b, text: stripDisplayTags(b.text),
+    }))
     if (blocks.length === 0) { log('EMBED_PARSE_EMPTY', ''); return }
     log('EMBED_TX_START', `${blocks.length} blocks`)
     const tx = getTranslation()
@@ -155,7 +159,11 @@ async function extractEmbeddedAsync({ parsed, userConfig, targetLang, sourceLang
       log('EMBED_TX_PARTIAL', `${translatedRaw._partialFailure.failedLines} lines failed — NOT caching broken embedded sub`)
       return
     }
-    const outSrt = rebuildSrt(translatedRaw)
+    // Second strip pass (output side) — AI may re-introduce tags.
+    const translatedClean = translatedRaw.map(b => ({
+      ...b, text: stripDisplayTags(b.text),
+    }))
+    const outSrt = rebuildSrt(translatedClean)
     // Embedded extraction is its own "source" — store it as such so the
     // EMBED_CACHE_HIT label says "Türkçe (AI · embedded)" without needing
     // the suffix= shim. Track codec too (subrip/ass/etc) for diagnostics.
@@ -605,9 +613,14 @@ function buildAddonForConfig(userConfig) {
           })
           if (tgtSrt?.srtText) {
             log('SMART_SKIP_HIT', `found existing ${targetLang} sub from ${tgtSrt.source}${tgtSrt.releaseMatched ? ' (release-matched)' : ''} — skipping translation`)
-            const outSrt = userConfig.forceSrtOutput !== false
-              ? rebuildSrt(parseSrt(tgtSrt.srtText))  // normalize formatting
-              : tgtSrt.srtText
+            // Strip <b>/<i>/<font> tags — Stremio iOS renders them as
+            // literal text (user reported "<b>...</b>" appearing in
+            // jenerik). Even when forceSrtOutput is off we still strip
+            // because the tags are a player-rendering bug regardless.
+            const cleanedBlocks = parseSrt(tgtSrt.srtText).map(b => ({
+              ...b, text: stripDisplayTags(b.text),
+            }))
+            const outSrt = rebuildSrt(cleanedBlocks)
             // Smart-skip = native TR sub, no translation. Label kind is "TR"
             // so the user can tell this came straight from the catalog
             // (higher fidelity than AI translation).
@@ -649,7 +662,14 @@ function buildAddonForConfig(userConfig) {
       }
 
       // 4. Parse → translate → rebuild
-      const blocks = parseSrt(enSrt.srtText)
+      // Strip <b>/<i>/<font> tags from blocks BEFORE translation so the
+      // AI doesn't see them (and can't preserve them around the translated
+      // text). Stremio iOS player renders these literal — user reported
+      // "<b>Tereddüdü…</b>" appearing in jenerik (credits). Both ends
+      // get stripped for defense in depth.
+      const blocks = parseSrt(enSrt.srtText).map(b => ({
+        ...b, text: stripDisplayTags(b.text),
+      }))
       log('PARSED', `${blocks.length} blocks from ${enSrt.source}`)
       if (blocks.length === 0) throw new Error('empty_source')
 
@@ -658,15 +678,26 @@ function buildAddonForConfig(userConfig) {
         if (done === total || done % 5 === 0) log('TRANSLATING', `${done}/${total} batches`)
       })
 
+      // Second strip pass (output side) — Gemini occasionally re-introduces
+      // tags even when input had none (e.g. wrapping the translated text in
+      // <b> for emphasis it inferred from context). Strip again here.
+      const translatedClean = translatedRaw.map(b => ({
+        ...b, text: stripDisplayTags(b.text),
+      }))
+      // Preserve any meta props the translator set on the array (like
+      // _partialFailure used downstream).
+      if (translatedRaw._partialFailure) translatedClean._partialFailure = translatedRaw._partialFailure
+
       // Dual-language mode: append the original line below the translation
-      // in <font size="70%"> so language learners see both at once.
+      // in <font size="70%"> so language learners see both at once. The
+      // strip already ran on `blocks` so the source overlay is clean too.
       const translated = userConfig.dualLanguageMode
-        ? translatedRaw.map((b, i) => {
+        ? translatedClean.map((b, i) => {
             const original = blocks[i]?.text
             if (!original || original === b.text) return b
             return { ...b, text: `${b.text}\n<font size="70%" color="#888888">${original}</font>` }
           })
-        : translatedRaw
+        : translatedClean
       const dt = ((Date.now() - t0) / 1000).toFixed(1)
       log('TRANSLATED', `${translated.length} blocks in ${dt}s`)
 
@@ -790,7 +821,7 @@ function buildAddonForConfig(userConfig) {
 // after the response is sent. AIO Subtitle PRO ergonomics.
 async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, userConfig, log, getSubtitle, getTranslation, cacheTag }) {
   const cache = require('./cache')
-  const { parseSrt, rebuildSrt } = require('./srt-parser')
+  const { parseSrt, rebuildSrt, stripDisplayTags } = require('./srt-parser')
   const nextEpisode = parsed.episode + 1
   const nextCanonicalId = `${parsed.imdbId}:${parsed.season}:${nextEpisode}`
   // Already cached? skip silently.
@@ -823,9 +854,11 @@ async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, use
         filenameHint, releaseName,
       })
       if (tgtSrt?.srtText) {
-        const outSrt = userConfig.forceSrtOutput !== false
-          ? rebuildSrt(parseSrt(tgtSrt.srtText))
-          : tgtSrt.srtText
+        // Strip <b>/<i>/<font> tags before caching (same fix as main path).
+        const cleanedBlocks = parseSrt(tgtSrt.srtText).map(b => ({
+          ...b, text: stripDisplayTags(b.text),
+        }))
+        const outSrt = rebuildSrt(cleanedBlocks)
         // Native TR sub, no translation → label will be "Türkçe (TR · <source>)"
         // when the user opens the prewarmed episode.
         await cache.writeToCache(nextCanonicalId, targetLang, outSrt, cacheTag,
@@ -848,16 +881,23 @@ async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, use
       log('PREWARM_NO_SOURCE', `S${parsed.season}E${nextEpisode}`)
       return
     }
-    const blocks = parseSrt(enSrt.srtText)
+    // Strip display tags BEFORE translation (same as main path).
+    const blocks = parseSrt(enSrt.srtText).map(b => ({
+      ...b, text: stripDisplayTags(b.text),
+    }))
     if (blocks.length === 0) return
     const translatedRaw = await getTranslation().translateBlocks(blocks)
+    const translatedClean = translatedRaw.map(b => ({
+      ...b, text: stripDisplayTags(b.text),
+    }))
+    if (translatedRaw._partialFailure) translatedClean._partialFailure = translatedRaw._partialFailure
     const translated = userConfig.dualLanguageMode
-      ? translatedRaw.map((b, i) => {
+      ? translatedClean.map((b, i) => {
           const original = blocks[i]?.text
           if (!original || original === b.text) return b
           return { ...b, text: `${b.text}\n<font size="70%" color="#888888">${original}</font>` }
         })
-      : translatedRaw
+      : translatedClean
     // Don't cache partial-failure prewarms — same rule as the main
     // handler. A bad pre-cache would serve broken EN+TR mix when the
     // user clicks next episode.
