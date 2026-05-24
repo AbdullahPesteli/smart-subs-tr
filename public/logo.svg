@@ -1,76 +1,34 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <!-- Submarine — addon icon (v2)
-       v1 had a thin body + floating periscope dot that dissolved at
-       Stremio's 64px addon-list size. v2 fixes silhouette: chunkier hull,
-       attached conning tower, periscope rising from the tower (not
-       floating in space), bigger portholes that survive downsampling. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512">
+  <!-- Submarine — addon icon.
+       Pulled verbatim from the brand canon wordmark
+       (~/Downloads/submarine-design/assets/wordmark.svg, the 64×64 tile
+       on the left of the wordmark). Same gradients, same paths, same
+       proportions; only the wordmark text portion is omitted so this
+       file can render standalone as a square app icon at any scale. -->
   <defs>
     <linearGradient id="mint" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#93F5DC"/>
       <stop offset="1" stop-color="#2DD4BF"/>
     </linearGradient>
-    <linearGradient id="mint-soft" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2DD4BF" stop-opacity="0.22"/>
-      <stop offset="1" stop-color="#2DD4BF" stop-opacity="0.05"/>
-    </linearGradient>
     <linearGradient id="tile-bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#1B222C"/>
       <stop offset="1" stop-color="#0B0E12"/>
     </linearGradient>
-    <radialGradient id="glow" cx="0.5" cy="0.45" r="0.6">
-      <stop offset="0" stop-color="#2DD4BF" stop-opacity="0.22"/>
-      <stop offset="0.6" stop-color="#2DD4BF" stop-opacity="0.05"/>
-      <stop offset="1" stop-color="#2DD4BF" stop-opacity="0"/>
-    </radialGradient>
   </defs>
 
-  <!-- Tile background: iOS app-icon proportions (22% corner radius) -->
-  <rect width="512" height="512" rx="112" ry="112" fill="url(#tile-bg)"/>
-  <rect width="512" height="512" rx="112" ry="112" fill="url(#glow)"/>
-  <rect x="1" y="1" width="510" height="510" rx="111" ry="111"
-        fill="none" stroke="#93F5DC" stroke-opacity="0.30" stroke-width="2"/>
+  <rect x="0" y="0" width="64" height="64" rx="16"
+        fill="url(#tile-bg)" stroke="#93F5DC" stroke-opacity="0.30"/>
 
-  <!-- Submarine glyph — silhouette + filled accents for legibility at 64px.
-       Body capsule: 312 wide × 156 tall, centered horizontally, with bias
-       toward bottom-center to leave room for the conning tower + periscope.
-       Body center: x=256, y=312. -->
-
-  <!-- Conning tower (trapezoid bump on top, integrated with body) -->
-  <path d="M 222 248
-           L 290 248
-           L 304 192
-           L 208 192
-           Z"
-        fill="url(#mint-soft)" stroke="url(#mint)" stroke-width="10"
-        stroke-linejoin="round"/>
-
-  <!-- Periscope stem (rises from conning tower top) -->
-  <line x1="256" y1="192" x2="256" y2="140"
-        stroke="url(#mint)" stroke-width="14" stroke-linecap="round"/>
-  <!-- Periscope head: horizontal lens bar -->
-  <line x1="244" y1="132" x2="282" y2="132"
-        stroke="url(#mint)" stroke-width="14" stroke-linecap="round"/>
-
-  <!-- Hull body (drawn AFTER tower so the bottom edge of the tower sits
-       inside the hull cleanly — body capsule covers the lower edge.) -->
-  <rect x="100" y="234" width="312" height="156" rx="78" ry="78"
-        fill="url(#mint-soft)" stroke="url(#mint)" stroke-width="12"/>
-
-  <!-- Three portholes (round windows) — left small, middle big, right small.
-       The middle one is filled mint to anchor the eye + survive at 64px. -->
-  <circle cx="168" cy="312" r="14" fill="none" stroke="url(#mint)" stroke-width="8"/>
-  <circle cx="256" cy="312" r="22" fill="url(#mint)"/>
-  <circle cx="344" cy="312" r="14" fill="none" stroke="url(#mint)" stroke-width="8"/>
-
-  <!-- Propeller hint on the right (tiny notch) -->
-  <line x1="412" y1="296" x2="430" y2="278"
-        stroke="url(#mint)" stroke-width="8" stroke-linecap="round" opacity="0.6"/>
-  <line x1="412" y1="328" x2="430" y2="346"
-        stroke="url(#mint)" stroke-width="8" stroke-linecap="round" opacity="0.6"/>
-
-  <!-- Waterline ripples below the hull — subtle "underwater" cue -->
-  <g stroke="url(#mint)" stroke-width="6" stroke-linecap="round" opacity="0.35">
-    <path d="M 144 432 Q 192 420 240 432 T 336 432 T 432 432" fill="none"/>
-    <path d="M 168 460 Q 210 450 252 460 T 336 460" fill="none" opacity="0.6"/>
+  <!-- Glyph: same paths as wordmark, translated so the submarine sits
+       inside this standalone tile at the same relative position the
+       designer drew (originally translate(12 24) with tile at y=8 →
+       relative offset of 12,16 inside a tile starting at 0,0). -->
+  <g transform="translate(12 16)">
+    <path d="M 4 16 Q 4 10 10 10 L 30 10 Q 36 10 36 16 L 36 18 Q 36 22 30 22 L 10 22 Q 4 22 4 18 Z"
+          stroke="url(#mint)" stroke-width="2" fill="none"/>
+    <circle cx="20" cy="8" r="2.5" fill="url(#mint)"/>
+    <line x1="20" y1="5" x2="20" y2="3" stroke="url(#mint)" stroke-width="2" stroke-linecap="round"/>
+    <line x1="10" y1="16" x2="14" y2="16" stroke="url(#mint)" stroke-width="2" stroke-linecap="round"/>
+    <line x1="18" y1="16" x2="30" y2="16" stroke="url(#mint)" stroke-width="2" stroke-linecap="round"/>
   </g>
 </svg>
