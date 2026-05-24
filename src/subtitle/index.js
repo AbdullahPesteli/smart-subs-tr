@@ -14,19 +14,29 @@ const PROVIDERS = {
   // Free X-API-Key, stable JSON API, ~60 req/min limit. Recommended add for
   // generic catalog gap-filling.
   subsource: require('./subsource'),
+  // Day-4 fmhy.net audit add (2026-05-24): Gestdown = Addic7ed proxy.
+  // TV-only, free, no auth, public JSON API. Cinemeta-lookup for imdb→name
+  // resolution. Strong for fresh TV episodes (Addic7ed = TV-subtitle scene
+  // standard). Turkish translators upload here often.
+  gestdown: require('./gestdown'),
   // PROVIDERS NOT SHIPPED (intentionally removed after Chrome-MCP live test):
   //   - podnapisi: podnapisi.net domain DNS dead, .com is squatter parking.
-  //     If user wants Podnapisi, Wyzie aggregator includes it.
+  //     Wyzie aggregator includes Podnapisi for users who want it.
   //   - turkcealtyazi (via gorlev proxy): persistent HTTP 504 from upstream,
-  //     no alternative public proxies found. Direct scraping blocked by
-  //     Cloudflare Bot Management. Users wanting TR-native subs should
-  //     install the gorlev addon directly in Stremio instead.
+  //     no alternative public proxies. Direct scraping blocked by Cloudflare.
+  //     Users wanting TR-native subs install the gorlev addon directly in
+  //     Stremio as a separate addon.
+  //   - JustSubtitles: domain dead (connection refused).
+  //   - Subtitle Cat / sub-scene.com / Subs4Free / Freesub / IndexSubtitle /
+  //     Subtitlist / YTS Subs: no public API (HTML-only, scraping required)
+  //     and most are short-lived community sites. Wyzie covers reliably.
 }
 
 // Priority order — proven aggregators first, then individual sources, then niche.
 const PRIORITY_ORDER = [
   'opensubtitles', 'subdl', 'wyzie',
-  'subsource',  // newly added gap-filler for Subscene archive
+  'gestdown',   // TV-only addic7ed catalog, strong for fresh episodes
+  'subsource',  // Subscene archive successor
   'jimaku',
 ]
 

@@ -45,8 +45,9 @@ const HOST_ALLOWLISTS = {
   cinemeta: ['v3-cinemeta.strem.io', 'cinemeta.strem.io', 'strem.io'],
   // Day-4 subtitle source additions (2026-05-24).
   subsource: ['api.subsource.net', 'subsource.net'],
-  // podnapisi + turkcealtyazi entries removed — see src/subtitle/index.js
-  // for rationale (dead backends as of live test).
+  // Gestdown = Addic7ed proxy. Public JSON API at api.gestdown.info.
+  // Download files served from the same host (no CDN redirect).
+  gestdown: ['api.gestdown.info', 'gestdown.info'],
 }
 
 function hostMatches(host, allowSuffixes) {
