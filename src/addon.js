@@ -96,9 +96,16 @@ function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind }) {
     partial_translation: '⚠️ Çeviri yarım kaldı — 3-4 Gemini key ekle',
     token_expired: '🔒 Token expired — re-install et',
   }
+  // URL shape: cache-busting timestamp lives in the PATH (not query) so
+  // the URL ends in a literal ".srt". Some strict subtitle clients (e.g.
+  // Omni) reject entries whose URL has query params; Stremio Desktop is
+  // looser. The `smartsubs-` id prefix matches real subtitle entries so
+  // clients that filter by ID prefix don't drop us either.
+  const base = (baseUrl || '').replace(/\/+$/, '')
+  const cacheBust = Date.now()
   return {
-    id: `submarine-status-${kind}-${cleanId}`,
-    url: `${(baseUrl || '').replace(/\/+$/, '')}/placeholder/${kind}.srt?t=${Date.now()}`,
+    id: `smartsubs-status-${kind}-${cleanId}-${cacheBust}`,
+    url: `${base}/placeholder/${kind}/${cacheBust}.srt`,
     lang: langCode3,
     name: `ℹ️ Submarine: ${labels[kind] || 'durum bilinmiyor'}`,
   }
@@ -978,7 +985,7 @@ function buildAddonForConfig(userConfig) {
       log('PLACEHOLDER_RETURN', `kind=${kind} for ${canonicalId}`)
       return {
         subtitles: [buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind })],
-        cacheMaxAge: 0,
+        cacheMaxAge: 60,  // short cache so user's next picker open refetches (real sub may be ready)
       }
     } finally {
       inflight.delete(inflightKey)

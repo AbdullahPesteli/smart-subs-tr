@@ -229,14 +229,20 @@ function buildPlaceholderSrt(kind) {
   ).join('\n')
 }
 
-app.get('/placeholder/:kind.srt', (req, res) => {
+// Two URL shapes supported so strict clients see a path that ends in
+// a literal ".srt" (no query param). Both shapes serve the same content:
+//   GET /placeholder/{kind}.srt           — original (Stremio Desktop OK)
+//   GET /placeholder/{kind}/{cachebust}.srt — strict clients (Omni etc.)
+function servePlaceholderSrt(req, res) {
   const kind = String(req.params.kind || '').toLowerCase()
   const srt = buildPlaceholderSrt(kind)
   res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8')
   res.setHeader('Cache-Control', 'no-store')  // status may change between requests
-  // Force UTF-8 BOM so Stremio iOS renders Turkish chars + emoji correctly
+  // Force UTF-8 BOM so Stremio iOS / Omni renders Turkish chars + emoji correctly
   res.send('﻿' + srt)
-})
+}
+app.get('/placeholder/:kind.srt', servePlaceholderSrt)
+app.get('/placeholder/:kind/:cachebust.srt', servePlaceholderSrt)
 
 // Expose the placeholder kinds list to the addon module so it can call
 // buildPlaceholderEntry with a valid kind without duplicating constants.
