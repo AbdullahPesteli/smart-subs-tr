@@ -338,7 +338,16 @@ async function probeReleaseHint(parsed, userConfig, log) {
       const firstKey = TORRENTIO_CACHE.keys().next().value
       TORRENTIO_CACHE.delete(firstKey)
     }
-    TORRENTIO_CACHE.set(key, { ts: Date.now(), top: summary })
+    // Only cache POSITIVE results (an actual stream found). Negative
+    // results were getting cached for 1h, so when the user's config
+    // changed mid-cache-window (e.g. added an AIOStreams URL), fresh
+    // requests for the same imdb id kept returning the stale "no
+    // streams" from the OLD config without ever re-calling the
+    // dispatcher with the new config. User wouldn't see AIO tried for
+    // already-cached-as-empty episodes until 1h TTL expired.
+    if (summary) {
+      TORRENTIO_CACHE.set(key, { ts: Date.now(), top: summary })
+    }
     const dt = Date.now() - t0
     if (summary) {
       log('STREAM_HINT', `${parsed.imdbId} -> "${summary.releaseName}" via ${summary.sourceUsed} (${summary.quality}, ${res.streams.length} streams, ${dt}ms, directUrl=${!!summary.directUrl})`)
