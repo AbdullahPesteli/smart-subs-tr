@@ -10,43 +10,86 @@ const { validateForRuntime } = require('./config')
 
 // === Day 3: Embedded subtitle extraction via Real-Debrid ===
 //
-// Module-level in-flight Set: prevents launching the same expensive
-// (2-5 min) extraction twice for the same canonical id when concurrent
-// subtitle requests land. Lives at module scope so it's shared across
-// per-user addon instances — a torrent at a specific imdb id is a
-// global resource, not per-user.
-const EMBED_INFLIGHT = new Set()
+// Module-level in-flight Map: keyed by canonical id, stores the in-flight
+// Promise so that concurrent requests (different per-user closures or
+// retries within the grace window) share the same extraction work. Lives
+// at module scope because a torrent at a specific imdb id is a global
+// resource, not per-user. v1 was a Set; we upgraded to Map so the main
+// handler can `await` the same promise to get the result and decide
+// whether to include the embedded variant in the response.
+const EMBED_INFLIGHT = new Map()  // canonicalId → Promise<{ ok, embeddedTag } | null>
+
+// Grace window after catalog success during which we wait for embed
+// extraction to complete so we can include it as a 2nd option in the
+// same response. Beyond this, the request returns catalog-only and the
+// embed continues in BG — landing in the embed cache for the next pick.
+// 15s is enough for tiny MKVs (anime, low-bitrate web rips ~300-700MB
+// at ~10MB/s RD CDN); larger files (1.5GB+ episode, 4K REMUX) consistently
+// exceed it and become "next request" embeds.
+const EMBED_GRACE_MS = 15_000
+
+// When catalog returns NO source at all (no_source / empty_source), we
+// wait LONGER for embed as a last-resort save. Worth the longer wait
+// since the user would otherwise see an empty subtitle picker.
+const EMBED_FALLBACK_MS = 60_000
+
+// Race a promise against a timeout that resolves to null. Used so the
+// main handler can opportunistically wait for embed without ever
+// throwing or holding the response forever. Also swallows promise
+// rejections — callers get a clean `value | null`.
+function raceWithTimeout(promise, timeoutMs) {
+  if (!promise || typeof promise.then !== 'function') return Promise.resolve(null)
+  return Promise.race([
+    promise.catch(() => null),
+    new Promise(resolve => setTimeout(() => resolve(null), timeoutMs)),
+  ])
+}
 
 // Suffix appended to cacheTag for embedded-extracted subs, so they
 // live in a separate cache slot from imdb-based subs and the addon
 // can prefer the higher-quality embedded version when available.
 const EMBED_CACHE_SUFFIX = '_embedded'
 
-// Background job: find the user's RD torrent for this episode, get the
-// debrid file URL, enumerate MKV tracks, full-download + extract the
-// embedded text subtitle, translate, cache. Runs after the synchronous
-// addon response so Stremio doesn't wait for it. The cached result
-// becomes available for the NEXT subtitle request (typically when the
-// user re-opens or rewinds).
-//
-// Idempotent — if an extraction is already in flight or the embedded
-// cache is populated, returns early. Safe to call on every request.
-async function extractEmbeddedAsync({ parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation }) {
-  if (!userConfig.realDebrid?.enabled || !userConfig.realDebrid?.token) return
+// Public entry point — call this from the main handler. Dedupes
+// concurrent calls for the same canonicalId by returning the in-flight
+// promise. Returns `{ ok: true, embeddedTag }` on success (cache is
+// populated under that tag), `null` on any failure. Never throws —
+// callers can race against a timeout safely.
+function startOrJoinEmbed(params) {
+  const { parsed } = params
   const canonicalId = parsed.kind === 'series'
     ? `${parsed.imdbId}:${parsed.season ?? 1}:${parsed.episode ?? 1}`
     : parsed.imdbId
 
-  if (EMBED_INFLIGHT.has(canonicalId)) {
-    log('EMBED_SKIP_INFLIGHT', canonicalId)
-    return
-  }
-  const embeddedTag = cacheTag + EMBED_CACHE_SUFFIX
-  if (await cache.existsInCache(canonicalId, targetLang, embeddedTag)) {
-    return  // already cached, nothing to do
+  // Already in-flight from a prior request or sibling closure — join it.
+  const existing = EMBED_INFLIGHT.get(canonicalId)
+  if (existing) {
+    params.log('EMBED_JOIN_INFLIGHT', canonicalId)
+    return existing
   }
 
-  EMBED_INFLIGHT.add(canonicalId)
+  const promise = runEmbedExtraction(params, canonicalId)
+    .catch(err => {
+      params.log('EMBED_UNCAUGHT', err.message)
+      return null  // never throws to caller
+    })
+    .finally(() => EMBED_INFLIGHT.delete(canonicalId))
+  EMBED_INFLIGHT.set(canonicalId, promise)
+  return promise
+}
+
+// Internal worker — does the actual download + extract + translate
+// + cache. Returns `{ ok, embeddedTag } | null`.
+async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation }, canonicalId) {
+  if (!userConfig.realDebrid?.enabled || !userConfig.realDebrid?.token) return null
+
+  const embeddedTag = cacheTag + EMBED_CACHE_SUFFIX
+  if (await cache.existsInCache(canonicalId, targetLang, embeddedTag)) {
+    // Already cached from an earlier extraction — just signal success
+    // so the caller can include it in the response.
+    return { ok: true, embeddedTag, fromCache: true }
+  }
+
   const errLog = (() => { try { return require('./error-log') } catch { return null } })()
   log('EMBED_START', canonicalId)
 
@@ -66,7 +109,7 @@ async function extractEmbeddedAsync({ parsed, userConfig, targetLang, sourceLang
       errLog?.recordInfo('embed-extract',
         `No matching torrent in user's RD for ${canonicalId} — start streaming the episode first so RD has it`,
         { canonicalId, error: found?.error })
-      return
+      return null
     }
     log('EMBED_TORRENT', `${found.torrent.filename} (score=${found.score}, runnerUp=${found.runnerUp})`)
 
@@ -78,7 +121,7 @@ async function extractEmbeddedAsync({ parsed, userConfig, targetLang, sourceLang
     }
     if (!Array.isArray(info.links) || info.links.length === 0) {
       log('EMBED_NO_LINKS', `torrent status=${info.status}, files=${info.files?.length || 0}`)
-      return
+      return null
     }
 
     // 3. Pick the largest selected video file. links[] ordering matches
@@ -89,7 +132,7 @@ async function extractEmbeddedAsync({ parsed, userConfig, targetLang, sourceLang
       .sort((a, b) => (b.bytes || 0) - (a.bytes || 0))
     if (videos.length === 0) {
       log('EMBED_NO_VIDEO', `no .mkv/.mp4 in ${selected.length} selected files`)
-      return
+      return null
     }
     const chosen = videos[0]
     // Find chosen file's index within the path-sorted selected list
@@ -101,7 +144,7 @@ async function extractEmbeddedAsync({ parsed, userConfig, targetLang, sourceLang
     const unrestricted = await rd.unrestrictLink(userConfig.realDebrid.token, debridLink)
     if (!unrestricted?.download) {
       log('EMBED_UNRESTRICT_FAIL', 'no download URL')
-      return
+      return null
     }
     const fileUrl = unrestricted.download
     const fileSize = Number(unrestricted.filesize || chosen.bytes || 0)
@@ -111,7 +154,7 @@ async function extractEmbeddedAsync({ parsed, userConfig, targetLang, sourceLang
     const enumRes = await trackEnum.enumerateTracks(fileUrl)
     if (!enumRes.ok) {
       log('EMBED_ENUM_FAIL', enumRes.message)
-      return
+      return null
     }
     log('EMBED_ENUM', enumRes.summary)
     if (!enumRes.hasTextSubs) {
@@ -119,12 +162,12 @@ async function extractEmbeddedAsync({ parsed, userConfig, targetLang, sourceLang
       errLog?.recordInfo('embed-extract',
         `${canonicalId}: file has only image-based subs (PGS/VobSub) — OCR not supported, falling back to imdb-based`,
         { canonicalId, codecs: enumRes.imageTracks?.map(t => t.codec) })
-      return
+      return null
     }
 
     // 6. Pick best text track, full extract
     const best = trackEnum.pickBestTrack(enumRes.textTracks, { sourceLang })
-    if (!best) { log('EMBED_NO_BEST', ''); return }
+    if (!best) { log('EMBED_NO_BEST', ''); return null }
     log('EMBED_EXTRACT_START', `track ${best.id} ${best.codec} lang=${best.lang}`)
     const ex = await extract.extractSrtFromUrl(fileUrl, {
       trackNumber: best.id,
@@ -141,7 +184,7 @@ async function extractEmbeddedAsync({ parsed, userConfig, targetLang, sourceLang
       errLog?.recordWarning('embed-extract',
         `Extraction failed for ${canonicalId}: ${ex.message}`,
         { canonicalId })
-      return
+      return null
     }
     log('EMBED_EXTRACT_OK', `${ex.cueCount} cues, ${(ex.bytesDownloaded / 1024 / 1024).toFixed(0)} MB, ${(ex.elapsedMs / 1000).toFixed(1)}s`)
 
@@ -151,13 +194,13 @@ async function extractEmbeddedAsync({ parsed, userConfig, targetLang, sourceLang
     const blocks = parseSrt(ex.srt).map(b => ({
       ...b, text: stripDisplayTags(b.text),
     }))
-    if (blocks.length === 0) { log('EMBED_PARSE_EMPTY', ''); return }
+    if (blocks.length === 0) { log('EMBED_PARSE_EMPTY', ''); return null }
     log('EMBED_TX_START', `${blocks.length} blocks`)
     const tx = getTranslation()
     const translatedRaw = await tx.translateBlocks(blocks)
     if (translatedRaw._partialFailure) {
       log('EMBED_TX_PARTIAL', `${translatedRaw._partialFailure.failedLines} lines failed — NOT caching broken embedded sub`)
-      return
+      return null
     }
     // Second strip pass (output side) — AI may re-introduce tags.
     const translatedClean = translatedRaw.map(b => ({
@@ -169,18 +212,21 @@ async function extractEmbeddedAsync({ parsed, userConfig, targetLang, sourceLang
     // the suffix= shim. Track codec too (subrip/ass/etc) for diagnostics.
     await cache.writeToCache(canonicalId, targetLang, outSrt, embeddedTag,
       { kind: 'AI', source: 'embedded', codec: ex.codec, trackLang: ex.language })
-    log('EMBED_CACHED', `✓ ${canonicalId} embedded sub ready for next request`)
+    log('EMBED_CACHED', `✓ ${canonicalId} embedded sub ready (in-response or next request)`)
     errLog?.recordInfo('embed-extract',
-      `✓ Embedded sub extracted + translated for ${canonicalId} (${blocks.length} lines, ${(ex.elapsedMs / 1000).toFixed(0)}s download). Next subtitle request will serve this perfect-sync version.`,
+      `✓ Embedded sub extracted + translated for ${canonicalId} (${blocks.length} lines, ${(ex.elapsedMs / 1000).toFixed(0)}s download).`,
       { canonicalId, lines: blocks.length, downloadMs: ex.elapsedMs, fileSize })
+    return { ok: true, embeddedTag, codec: ex.codec, language: ex.language }
   } catch (err) {
     log('EMBED_FAIL', `${canonicalId}: ${err.message}`)
     errLog?.recordWarning('embed-extract',
       `Embedded extraction errored for ${canonicalId}: ${err.message}`,
       { canonicalId })
-  } finally {
-    EMBED_INFLIGHT.delete(canonicalId)
+    return null
   }
+  // NOTE: no `finally { EMBED_INFLIGHT.delete(canonicalId) }` here — the
+  // startOrJoinEmbed wrapper handles cleanup so the map entry survives
+  // exactly as long as the promise resolution does.
 }
 
 // Module-level Torrentio probe cache. Stream lists for an imdb id don't
@@ -538,11 +584,10 @@ function buildAddonForConfig(userConfig) {
     if (await cache.existsInCache(canonicalId, targetLang, cacheTag)) {
       log('CACHE_HIT', canonicalId)
       // Even on cache hit, fire embedded extraction async so next time
-      // the user gets the perfect-sync version. Idempotent + dedup'd.
+      // the user gets the perfect-sync version. Idempotent + dedup'd via
+      // EMBED_INFLIGHT map (startOrJoinEmbed handles wrapper).
       if (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token) {
-        setImmediate(() => extractEmbeddedAsync({
-          parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation,
-        }).catch(err => log('EMBED_BG_ERR', err.message)))
+        startOrJoinEmbed({ parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation })
       }
       // Pull provider/kind metadata from sidecar if we wrote one when this
       // cache entry was originally produced. Older entries (pre-suffix
@@ -578,6 +623,16 @@ function buildAddonForConfig(userConfig) {
         return { subtitles: [] }
       }
     }
+
+    // ✨ Parallel-fire embed extraction NOW — alongside catalog work, not
+    // after it. Two wins: (a) embed gets a 10-15s head start, so for small
+    // files (anime, web rips) it may finish within the catalog response
+    // window and ship as a 2nd subtitle option in the SAME response; (b)
+    // for the no-source error path below, embed is our last-resort save.
+    // Returns null on any failure — never throws.
+    const embedPromise = userConfig.realDebrid?.enabled && userConfig.realDebrid?.token
+      ? startOrJoinEmbed({ parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation })
+      : Promise.resolve(null)
 
     const promise = (async () => {
       // Day 2 fast-path: probe Torrentio for the top release of this
@@ -780,23 +835,50 @@ function buildAddonForConfig(userConfig) {
         }).catch(err => log('PREWARM_ERR', err.message)))
       }
 
-      // Day 3: Kick off embedded extraction async so the NEXT request
-      // for this same episode gets the perfect-sync embedded sub.
-      // No-op if RD isn't configured. Idempotent + dedup'd at the
-      // module level via EMBED_INFLIGHT.
-      if (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token) {
-        setImmediate(() => extractEmbeddedAsync({
-          parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation,
-        }).catch(err => log('EMBED_BG_ERR', err.message)))
+      // ✨ Race: wait up to EMBED_GRACE_MS for the parallel embed extraction
+      // to also complete so we can include it as a 2nd option in the SAME
+      // subtitle picker. Beyond grace, embed continues in BG and lands in
+      // the embed cache for the next picker open.
+      const embed = await raceWithTimeout(embedPromise, EMBED_GRACE_MS)
+      const entries = [buildSubtitleEntry({ canonicalId, targetLang, url, kind, source })]
+      if (embed?.ok) {
+        entries.push(buildSubtitleEntry({
+          canonicalId, targetLang,
+          url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, embed.embeddedTag),
+          suffix: 'embedded',  // "Türkçe (AI · embedded)"
+        }))
+        log('EMBED_INCLUDED', `returning catalog (${source || 'unknown'}) + embedded`)
+      } else if (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token) {
+        log('EMBED_DEFERRED', `embed not ready in ${EMBED_GRACE_MS}ms, continues BG (next request gets it)`)
       }
       return {
-        subtitles: [buildSubtitleEntry({ canonicalId, targetLang, url, kind, source })],
+        subtitles: entries,
         cacheMaxAge: 86400,
       }
     } catch (err) {
       if (err.message === 'no_source') log('NO_SOURCE', id)
       else if (err.message === 'empty_source') log('EMPTY_SOURCE', id)
       else log('ERROR', `${id}: ${err.message}`)
+
+      // ✨ Last hope: catalog returned nothing, but embed might still come
+      // through. Wait LONGER (EMBED_FALLBACK_MS) since this is the only
+      // chance we have to give the user a subtitle.
+      if (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token) {
+        log('EMBED_LAST_HOPE', `catalog failed (${err.message}), waiting up to ${EMBED_FALLBACK_MS}ms for embed`)
+        const embed = await raceWithTimeout(embedPromise, EMBED_FALLBACK_MS)
+        if (embed?.ok) {
+          log('EMBED_SAVED', `catalog failed but embed delivered — returning embedded only`)
+          return {
+            subtitles: [buildSubtitleEntry({
+              canonicalId, targetLang,
+              url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, embed.embeddedTag),
+              suffix: 'embedded',
+            })],
+            cacheMaxAge: 86400,
+          }
+        }
+        log('EMBED_LAST_HOPE_FAIL', `catalog AND embed both failed for ${canonicalId}`)
+      }
       return { subtitles: [] }
     } finally {
       inflight.delete(inflightKey)
