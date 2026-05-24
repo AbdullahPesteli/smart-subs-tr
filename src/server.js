@@ -145,6 +145,16 @@ function serveConfigure(req, res) {
   res.sendFile(path.join(__dirname, '..', 'public', 'configure.html'))
 }
 
+// Addon icon — referenced from manifest.logo so Stremio shows it next to
+// "Submarine · TR" in the addon list (otherwise it falls back to the
+// generic "S" letterform tile). 1-day cache is fine, the file rarely
+// changes; bumping requires a redeploy anyway.
+app.get('/logo.svg', (req, res) => {
+  res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8')
+  res.setHeader('Cache-Control', 'public, max-age=86400')
+  res.sendFile(path.join(__dirname, '..', 'public', 'logo.svg'))
+})
+
 // Build / version info. Populated once at boot — for Render free tier the
 // container restarts on each deploy, so SERVER_START is a reasonable proxy
 // for "when was this deployed". RENDER_GIT_COMMIT is auto-set by Render;

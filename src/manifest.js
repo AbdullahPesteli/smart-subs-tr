@@ -23,16 +23,25 @@ const BASE_MANIFEST = Object.freeze({
   version: VERSION,
   name: 'Submarine',
   description: 'AI-translated subtitles for film & TV. Mobile-first, single-request, fully translated response.',
-  logo: null, // filled per-request from BASE_URL
+  logo: null, // filled per-request from baseUrl in build* functions below
   background: null,
   types: ['movie', 'series'],
   idPrefixes: ['tt'],
   catalogs: [],
 })
 
+// Append /logo.svg to whatever base URL the server received the request
+// on (Render auto-detects via X-Forwarded-Host, local dev gets the bind
+// address). Returning an absolute URL is required by Stremio — relative
+// paths in the manifest are not resolved against the manifest origin.
+function logoUrl(baseUrl) {
+  return baseUrl ? `${baseUrl.replace(/\/+$/, '')}/logo.svg` : null
+}
+
 function buildUnconfiguredManifest(baseUrl) {
   return {
     ...BASE_MANIFEST,
+    logo: logoUrl(baseUrl),
     description: BASE_MANIFEST.description + ' Configure with your own Gemini & OpenSubtitles keys.',
     resources: [], // explicitly no resources until configured
     behaviorHints: {
@@ -47,6 +56,7 @@ function buildConfiguredManifest(cfg, baseUrl) {
   const model = cfg.geminiModel || 'gemini-3.1-flash-lite'
   return {
     ...BASE_MANIFEST,
+    logo: logoUrl(baseUrl),
     name: `Submarine · ${target}`,
     description:
       `AI-translated ${target} subtitles via ${model}. Mobile-first, single-request, fully translated response.`,
