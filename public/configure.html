@@ -227,6 +227,60 @@
   }
   .get-key-btn::after { content: ' →'; }
 
+  /* Get-Key block: the CTA pill + a tap-to-copy URL pill side by side.
+     The copy pill is the reliable fallback when target="_blank" cannot
+     open Safari (iOS PWA standalone, in-app webviews). Always visible
+     so the user can see WHAT URL the button opens before tapping. */
+  .get-key-block {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+  .get-key-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.06));
+    border-radius: 999px;
+    color: var(--text-2);
+    font-family: inherit;
+    font-size: 11px;
+    line-height: 1.3;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    max-width: 100%;
+    min-width: 0;
+    text-align: left;
+  }
+  .get-key-copy:hover, .get-key-copy:active {
+    background: rgba(45, 212, 191, 0.08);
+    border-color: rgba(45, 212, 191, 0.25);
+    color: var(--text-0);
+  }
+  .get-key-copy:active {
+    transform: translateY(0.5px);
+  }
+  .get-key-copy-icon {
+    flex-shrink: 0;
+    opacity: 0.65;
+    font-size: 11px;
+  }
+  .get-key-copy-text {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  /* Tight stacking on narrow viewports — copy pill drops below the CTA */
+  @media (max-width: 480px) {
+    .get-key-block { gap: 6px; }
+    .get-key-copy { font-size: 10.5px; padding: 4px 10px; }
+  }
+
   /* Top-level cards — refined depth via layered subtle highlights.
      Top edge gets a hairline white highlight (light catching the top
      of a physical card). Subtle inner glow when open. */
@@ -2012,6 +2066,34 @@ function statusBadge(status) {
   return ''
 }
 
+// Render "🔑 Get key" CTA + always-visible tap-to-copy URL pill.
+//
+// Why both: in real Safari / desktop, target="_blank" works fine — the
+// pill is just a "what URL is this?" reminder. In iOS WKWebView / PWA
+// standalone (Stremio iOS in-app, Add-to-Home-Screen), target="_blank"
+// often opens nothing AND the x-safari-https:// escape can be blocked.
+// The pill gives a 100%-reliable fallback: tap → copy → paste in Safari.
+//
+// Previous design fired a "🔗 Link açılamadı" red toast via watchdog;
+// it was a false positive when x-safari did work but our visibility
+// check missed it, and when the user was actually in a context where
+// nothing could open the URL. Either way the toast was useless — the
+// copy pill replaces it with a positive action.
+function renderGetKeyBlock(p, marginTop = 6) {
+  if (!p.keyUrl) return ''
+  const label = p.keyUrlLabel || p.keyUrl
+  const note = p.keyNote ? ' · ' + escapeHtml(p.keyNote) : ''
+  return `
+    <div class="get-key-block" style="margin-top:${marginTop}px;">
+      <a class="get-key-btn" href="${escapeHtml(p.keyUrl)}" target="_blank" rel="noopener">🔑 Get key</a>
+      <button type="button" class="get-key-copy" data-copy-url="${escapeHtml(p.keyUrl)}"
+              title="URL'i kopyala — Safari'de yapıştır">
+        <span class="get-key-copy-icon">📋</span><span class="get-key-copy-text">${escapeHtml(label)}${note}</span>
+      </button>
+    </div>
+  `
+}
+
 function renderSubtitleProvider(p) {
   // Defensive: when a new provider lands in the registry (e.g. Gestdown
   // added in 433d7d5), existing users' LocalStorage state.subtitleProviders
@@ -2084,10 +2166,7 @@ function renderSubtitleProvider(p) {
         <button type="button" class="btn-icon" data-action="toggle-key" title="Show/Hide">👁</button>
         ${p.testable ? '<button type="button" class="btn-icon" data-action="test" title="Test">⚡</button>' : ''}
       </div>
-      ${p.keyHint ? `<div class="provider-field-hint">${escapeHtml(p.keyHint)}</div>` : (p.keyUrl ? `
-        <a class="get-key-btn" href="${escapeHtml(p.keyUrl)}" target="_blank" rel="noopener">🔑 Get key</a>
-        <div class="provider-field-hint">${escapeHtml(p.keyUrlLabel || p.keyUrl)}${p.keyNote ? ' · ' + escapeHtml(p.keyNote) : ''}</div>
-      ` : '')}
+      ${p.keyHint ? `<div class="provider-field-hint">${escapeHtml(p.keyHint)}</div>` : renderGetKeyBlock(p, 6)}
     </div>`
   } else if (p.testable && !p.needsKey) {
     // Auth-less providers (Podnapisi, turkcealtyazi) still need a Test
@@ -2244,10 +2323,7 @@ function renderTranslationProvider(p) {
         `).join('')}
       </div>
       <button type="button" class="btn btn-secondary btn-secondary-sm" style="margin-top: 8px;" data-action="add-key">＋ Add Key</button>
-      ${p.keyUrl ? `
-        <div style="margin-top: 8px;"><a class="get-key-btn" href="${escapeHtml(p.keyUrl)}" target="_blank" rel="noopener">🔑 Get key</a></div>
-        <div class="provider-field-hint">${escapeHtml(p.keyUrlLabel || p.keyUrl)}</div>
-      ` : ''}
+      ${renderGetKeyBlock(p, 8)}
     </div>`
   } else if (p.keyUrl || p.needsKey !== false) {
     body.innerHTML += `<div class="provider-field">
@@ -2279,10 +2355,7 @@ function renderTranslationProvider(p) {
         </select>
         <div class="provider-field-hint">Türkçe'de sen/siz seçimini kontrol eder. Resmi içerik için "more", arkadaş diyaloğu için "less".</div>
       ` : ''}
-      ${p.keyUrl ? `
-        <div style="margin-top: 10px;"><a class="get-key-btn" href="${escapeHtml(p.keyUrl)}" target="_blank" rel="noopener">🔑 Get key</a></div>
-        <div class="provider-field-hint">${escapeHtml(p.keyUrlLabel || p.keyUrl)}</div>
-      ` : ''}
+      ${renderGetKeyBlock(p, 10)}
     </div>`
   } else if (p.testable && p.needsKey === false) {
     // No-key providers (e.g. Google Translate unofficial) still get a test button
@@ -3238,71 +3311,73 @@ window.addEventListener('unhandledrejection', e => {
 // BOOT
 // ===========================================================================
 
-// Global delegated handler for ALL external links (target="_blank").
+// Runtime detection for the click handler below.
 //
-// Three runtimes to handle:
+// We split iOS into two:
+//   - real Safari      → UA includes " Safari/<v>" token
+//   - WKWebView / PWA  → no Safari/ token (Stremio iOS in-app, Add-to-Home
+//                         Screen standalone, Chrome iOS, Firefox iOS, etc.)
 //
-//   1. Real iOS Safari — target="_blank" works natively, opens in new tab.
-//      ❌ DO NOT use x-safari-https://. In Safari, x-safari-https://
-//         opens a NEW TAB (Safari intercepts its own scheme), but our
-//         ORIGINAL tab stays put. The 1.2s watchdog sees no navigation
-//         and fires a misleading "Link açılamadı" red toast even though
-//         the link DID open. User reported this exactly.
-//      ✅ Just let target="_blank" fire natively. No interception.
-//
-//   2. iOS in-app webview (Stremio, Chrome, Firefox iOS, Brave) —
-//      WKWebView. target="_blank" opens in-app, inside a sandboxed
-//      sub-webview with no URL bar. User wants real Safari instead.
-//      ✅ x-safari-https:// scheme escapes WKWebView → system Safari.
-//         Works on iOS 15/17/18/26 (broken on iOS 16 per WebKit docs;
-//         clipboard fallback covers that case).
-//
-//   3. Desktop / Android — target="_blank" natively opens new tab.
-//      ✅ No interception needed.
-//
-// Detection: real iOS Safari UA includes "Safari/<version>" suffix;
-// WKWebView-based in-app browsers do NOT have this suffix (they have
-// AppleWebKit but no Safari/ token).
+// Why we don't trust target="_blank" on iOS WKWebView: the link opens
+// inside the sandboxed sub-webview with no URL bar, kullanıcı configure
+// panelinden kopuyor. We try x-safari-https:// as a best-effort escape,
+// but in PWA standalone mode iOS rejects ALL custom URL schemes — there
+// is literally no way to launch Safari from a standalone PWA. So we
+// ALWAYS render a 📋 Copy URL pill next to every Get key button as the
+// reliable manual-fallback path. No watchdogs, no false-positive toasts.
 const IS_IOS_SAFARI = IS_IOS && / Safari\/\d/.test(navigator.userAgent)
 const IS_IOS_WEBVIEW = IS_IOS && !IS_IOS_SAFARI
+const IS_IOS_STANDALONE = IS_IOS && window.navigator.standalone === true
 
 document.addEventListener('click', (e) => {
+  // Path 1 — tap-to-copy URL pill (visible under every Get key button).
+  // Reliable in ALL contexts: WKWebView, PWA standalone, real Safari,
+  // desktop, Android. Requires a user-gesture click which we have.
+  const copyBtn = e.target.closest('[data-copy-url]')
+  if (copyBtn) {
+    e.preventDefault()
+    const url = copyBtn.getAttribute('data-copy-url') || ''
+    const finish = (ok) => {
+      if (ok) {
+        setStatus(`📋 URL kopyalandı: ${url.slice(0, 60)}${url.length > 60 ? '…' : ''} — Safari'de adres çubuğuna yapıştır`, 'success')
+      } else {
+        // Clipboard API blocked (rare — only in some PWA/in-app contexts).
+        // Surface the URL inline so the user can long-press → Copy manually.
+        setStatus(`📋 Otomatik kopyalama izni yok — URL: ${url}`, 'info')
+      }
+    }
+    try {
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(url).then(() => finish(true), () => finish(false))
+      } else {
+        finish(false)
+      }
+    } catch (_) { finish(false) }
+    return
+  }
+
+  // Path 2 — <a target="_blank"> on iOS WKWebView: best-effort escape
+  // to system Safari via x-safari-https://. NO watchdog, NO error toast
+  // — if it doesn't open, the user has the visible 📋 pill right under
+  // the button. Real Safari + desktop + Android: native target="_blank".
   const link = e.target.closest('a[target="_blank"]')
   if (!link) return
-  // Modifier-clicks (cmd, ctrl, shift, middle) bypass — power users
-  // expect their native open-in-new-tab to work.
   if (e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) return
   const href = link.getAttribute('href')
   if (!href || href.startsWith('#') || href.startsWith('javascript:')) return
 
-  // iOS WKWebView only: force escape via x-safari-https://.
-  // Real Safari + everything else: native target="_blank" works fine.
+  // Standalone PWA: x-safari-https:// is rejected by iOS, so don't even
+  // try (would leave a broken navigation state). Native click is a noop
+  // here too — user has to use the 📋 pill. We deliberately do NOT show
+  // a toast because the pill is right there and self-explanatory.
+  if (IS_IOS_STANDALONE) return
+
   if (IS_IOS_WEBVIEW && href.startsWith('https://')) {
     e.preventDefault()
-    const safariUrl = 'x-safari-' + href
-    const hrefBefore = window.location.href
-    let leftPage = false
-    const onVis = () => { if (document.hidden) leftPage = true }
-    document.addEventListener('visibilitychange', onVis, { once: true })
-    window.location.href = safariUrl
-    setTimeout(() => {
-      document.removeEventListener('visibilitychange', onVis)
-      if (leftPage || window.location.href !== hrefBefore) return  // Safari opened
-      try {
-        navigator.clipboard.writeText(href).then(() => {
-          setStatus(`🔗 Safari açılmadı (iOS 16?) — link pano'ya kopyalandı, Safari'de yapıştır: ${href.slice(0, 50)}…`, 'info')
-        }).catch(() => setStatus(`🔗 Link açılamadı. URL: ${href}`, 'error'))
-      } catch (_) { setStatus(`🔗 Link açılamadı. URL: ${href}`, 'error') }
-    }, 1500)
+    window.location.href = 'x-safari-' + href  // silent best-effort
     return
   }
-
-  // Real Safari + desktop + Android: native target="_blank" handles it
-  // (opens new tab). NO preventDefault, NO watchdog — false-positive
-  // "Link açılamadı" toasts were misleading users into thinking the
-  // link failed when in reality a new tab had already opened in the
-  // background. Trust the native open + let user switch tabs if they
-  // want to see it.
+  // Real Safari + desktop + Android: native target="_blank" handles it.
 }, false)
 
 renderAll()
