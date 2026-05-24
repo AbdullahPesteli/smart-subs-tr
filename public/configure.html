@@ -2492,7 +2492,13 @@ function refreshInstallButtonLabel() {
   if (hasToken) {
     // CASE 3: already migrated, invisible-update flow active
     btn.innerHTML = '💾 Save changes'
-    if (copyBtn) copyBtn.style.display = 'none'
+    // PREVIOUSLY: copyBtn was hidden here under the assumption that the
+    // addon was still installed in Stremio (invisible-update flow). But
+    // users who accidentally remove the addon (or want a new device
+    // install) had no way to retrieve the URL. Now we always keep
+    // Copy URL accessible regardless of install state — Save changes
+    // updates the config in place AND surfaces the URL for re-installs.
+    if (copyBtn) copyBtn.style.display = ''
     if (hint) {
       const ageMs = state._lastSavedToServer ? Date.now() - state._lastSavedToServer : null
       const ageStr = ageMs == null ? 'henüz kaydedilmedi'
@@ -2500,7 +2506,7 @@ function refreshInstallButtonLabel() {
         : ageMs < 3600_000 ? Math.floor(ageMs / 60_000) + ' dk önce kaydedildi'
         : ageMs < 86_400_000 ? Math.floor(ageMs / 3600_000) + ' sa önce kaydedildi'
         : Math.floor(ageMs / 86_400_000) + ' gün önce kaydedildi'
-      hint.innerHTML = `Stremio'da zaten yüklü · ${ageStr} · değişiklikler Save sonrası otomatik aktif`
+      hint.innerHTML = `Stremio/Omni'de kuruluysa Save yeterli (otomatik aktif). Kurulu değilse: Save → Copy URL → addon listesine ekle.<br><span style="opacity:0.7;">${ageStr}</span>`
       hint.style.color = 'var(--text-2)'
     }
   } else if (hasPriorSettings) {
@@ -3279,11 +3285,33 @@ document.getElementById('installBtn').addEventListener('click', async () => {
   if (!d) return
 
   // INVISIBLE UPDATE CASE — server already replaced the config at the
-  // user's existing token. Stremio doesn't need to do anything; it'll
-  // pick up the new behavior on the very next subtitle request.
-  // NO clipboard, NO deeplink — just confirm.
+  // user's existing token. In the typical "addon still installed in
+  // Stremio" path, Stremio picks up the new behavior on the very next
+  // subtitle request — no user action needed.
+  //
+  // BUT — if the user removed the addon (which we can't detect from
+  // here), they need the install URL again. UX rescue: always copy
+  // the URL to clipboard + show it prominently so the user has a
+  // one-tap path back even when they accidentally uninstalled.
   if (d.updated) {
-    setStatus('✓ Ayarların kaydedildi. Stremio\'da hiçbir şey yapmana gerek yok — bir sonraki bölüm açışında yeni ayarlar otomatik aktif.', 'success')
+    let copied = false
+    try {
+      await navigator.clipboard.writeText(d.manifestUrl)
+      copied = true
+    } catch (_) {}
+    document.getElementById('urlBox').style.display = 'block'
+    document.getElementById('urlBox').textContent = d.manifestUrl
+    if (copied) {
+      setStatus(
+        '✓ Ayarların kaydedildi + URL pano\'ya kopyalandı. Stremio/Omni\'de zaten kuruluysa hiçbir şey yapmana gerek yok (bir sonraki bölüm açışında yeni ayarlar otomatik aktif). Kurulu değilse: aşağıdaki URL\'i Omni\'de Settings → Add-ons → ⊕ → paste.',
+        'success'
+      )
+    } else {
+      setStatus(
+        '✓ Ayarların kaydedildi. URL aşağıdaki kutuda — gerekirse uzun bas → Copy → Omni\'de yapıştır.',
+        'success'
+      )
+    }
     return
   }
 
