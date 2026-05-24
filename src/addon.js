@@ -637,47 +637,61 @@ function buildAddonForConfig(userConfig) {
       ? `${parsed.imdbId}:${parsed.season ?? 1}:${parsed.episode ?? 1}`
       : parsed.imdbId
 
-    // Day 3 priority cache check: an embedded-extracted sub (background
-    // job from a previous request) is higher quality than imdb-based —
-    // serve it first when available. Falls through to regular cache
-    // and the normal flow otherwise.
-    if (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token) {
-      const embedTag = cacheTag + EMBED_CACHE_SUFFIX
-      if (await cache.existsInCache(canonicalId, targetLang, embedTag)) {
-        log('EMBED_CACHE_HIT', canonicalId)
-        return {
-          subtitles: [buildSubtitleEntry({
-            canonicalId, targetLang,
-            url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, embedTag),
-            suffix: 'embedded',  // "Türkçe (AI · embedded)"
-          })],
-          cacheMaxAge: 86400,
-        }
-      }
-    }
+    // Cache check — return all available cached variants as separate
+    // subtitle entries so the user can pick. Three possibilities:
+    //   - embedded cache hit (perfect-sync MKV extraction, from prior BG)
+    //   - normal catalog cache hit (smart-skip TR or AI translation)
+    //   - both present (rare but possible) → return BOTH so user chooses
+    // Previously we early-returned on the FIRST cache match (embed if
+    // present, else catalog) — user only ever saw 1 entry on subsequent
+    // picker opens even when embed had landed alongside catalog.
+    const embedTag = cacheTag + EMBED_CACHE_SUFFIX
+    const rdConfigured = userConfig.realDebrid?.enabled && userConfig.realDebrid?.token
+    const [embedExists, catalogExists] = await Promise.all([
+      rdConfigured ? cache.existsInCache(canonicalId, targetLang, embedTag) : Promise.resolve(false),
+      cache.existsInCache(canonicalId, targetLang, cacheTag),
+    ])
 
-    // 1. Cache check (now keyed by canonical id + provider+model)
-    if (await cache.existsInCache(canonicalId, targetLang, cacheTag)) {
-      log('CACHE_HIT', canonicalId)
-      // Even on cache hit, fire embedded extraction async so next time
-      // the user gets the perfect-sync version. Idempotent + dedup'd via
-      // EMBED_INFLIGHT map (startOrJoinEmbed handles wrapper).
-      if (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token) {
-        startOrJoinEmbed({ parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation })
-      }
-      // Pull provider/kind metadata from sidecar if we wrote one when this
-      // cache entry was originally produced. Older entries (pre-suffix
-      // feature) have no meta → fall back to bare "Türkçe (AI)".
-      const meta = await cache.readMetadata(canonicalId, targetLang, cacheTag)
-      return {
-        subtitles: [buildSubtitleEntry({
+    if (embedExists || catalogExists) {
+      const entries = []
+
+      // Catalog entry first if present — usually fast path; users who don't
+      // care about perfect sync just pick the first one and go.
+      if (catalogExists) {
+        log('CACHE_HIT', canonicalId)
+        const meta = await cache.readMetadata(canonicalId, targetLang, cacheTag)
+        entries.push(buildSubtitleEntry({
           canonicalId, targetLang,
           url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag),
           kind: meta?.kind,
           source: meta?.source,
-        })],
-        cacheMaxAge: 86400,
+        }))
       }
+
+      // Embedded entry — perfect sync from the user's actual MKV file.
+      if (embedExists) {
+        log('EMBED_CACHE_HIT', canonicalId)
+        entries.push(buildSubtitleEntry({
+          canonicalId, targetLang,
+          url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, embedTag),
+          suffix: 'embedded',  // "Türkçe (AI · embedded)"
+        }))
+      }
+
+      // If RD is configured but embed cache doesn't exist yet, fire BG
+      // extraction so it's available on the NEXT picker open. Also add
+      // an 'extracting' placeholder so the user knows we're trying —
+      // without it they have no signal that embed is even being attempted.
+      if (rdConfigured && !embedExists) {
+        startOrJoinEmbed({ parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation })
+        if (EMBED_INFLIGHT.has(canonicalId)) {
+          entries.push(buildPlaceholderEntry({
+            canonicalId, targetLang, baseUrl, kind: 'extracting',
+          }))
+        }
+      }
+
+      return { subtitles: entries, cacheMaxAge: 86400 }
     }
 
     // 2. De-dupe concurrent requests within THIS user's config closure.
