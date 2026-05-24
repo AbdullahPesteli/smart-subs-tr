@@ -147,8 +147,19 @@ function serveConfigure(req, res) {
 
 // Addon icon — referenced from manifest.logo so Stremio shows it next to
 // "Submarine · TR" in the addon list (otherwise it falls back to the
-// generic "S" letterform tile). 1-day cache is fine, the file rarely
-// changes; bumping requires a redeploy anyway.
+// generic "S" letterform tile). We serve PNG as the canonical format
+// because Stremio iOS rejects SVG with an opaque "Trakt request failed:
+// data isn't in the correct format" NSError. PNG is universally safe
+// across iOS / Android / Desktop / Web. The SVG stays available for
+// debugging / preview but the manifest never points at it.
+//
+// 1-day cache is fine — the file rarely changes; bumping the icon
+// requires a redeploy anyway.
+app.get('/logo.png', (req, res) => {
+  res.setHeader('Content-Type', 'image/png')
+  res.setHeader('Cache-Control', 'public, max-age=86400')
+  res.sendFile(path.join(__dirname, '..', 'public', 'logo.png'))
+})
 app.get('/logo.svg', (req, res) => {
   res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8')
   res.setHeader('Cache-Control', 'public, max-age=86400')

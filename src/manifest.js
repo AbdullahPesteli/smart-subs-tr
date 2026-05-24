@@ -30,12 +30,16 @@ const BASE_MANIFEST = Object.freeze({
   catalogs: [],
 })
 
-// Append /logo.svg to whatever base URL the server received the request
+// Append /logo.png to whatever base URL the server received the request
 // on (Render auto-detects via X-Forwarded-Host, local dev gets the bind
 // address). Returning an absolute URL is required by Stremio — relative
 // paths in the manifest are not resolved against the manifest origin.
+//
+// PNG (not SVG): Stremio iOS rejects SVG manifest logos with a misleading
+// "Trakt request failed: data isn't in the correct format" NSError when
+// the user tries to install/refresh the addon. PNG works on every client.
 function logoUrl(baseUrl) {
-  return baseUrl ? `${baseUrl.replace(/\/+$/, '')}/logo.svg` : null
+  return baseUrl ? `${baseUrl.replace(/\/+$/, '')}/logo.png` : null
 }
 
 function buildUnconfiguredManifest(baseUrl) {
