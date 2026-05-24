@@ -10,9 +10,20 @@ const PROVIDERS = {
   subdl: require('./subdl'),
   wyzie: require('./wyzie'),
   jimaku: require('./jimaku'),
+  // Day-4 research adds (2026-05-24):
+  subsource: require('./subsource'),       // Subscene archive successor, free X-API-Key
+  podnapisi: require('./podnapisi'),       // No auth, EU-language strong
+  turkcealtyazi: require('./turkcealtyazi'), // TR-native via gorlev proxy
 }
 
-const PRIORITY_ORDER = ['opensubtitles', 'subdl', 'wyzie', 'jimaku']
+// Priority order: TR-specific first (when source is TR), then proven
+// aggregators, then individual sources, then niche.
+const PRIORITY_ORDER = [
+  'turkcealtyazi',  // top for TR source
+  'opensubtitles', 'subdl', 'wyzie',
+  'subsource', 'podnapisi',
+  'jimaku',
+]
 
 function buildDispatcher(cfg) {
   const subCfg = cfg._providers?.subtitle || {}

@@ -1536,11 +1536,6 @@ const SUBTITLE_PROVIDERS = [
     name: 'Jimaku (Anime)',
     icon: '🍙',
     desc: 'Japonca anime altyazıları. Kitsunekko\'nun halefi. Source = Japanese seçiliyken devreye girer.',
-    // /profile 404 (May 2026). /account 303-redirects if not logged in.
-    // /api/docs is a huge docs page (user complaint: "hayvan gibi paragraf").
-    // Best UX: send to /login directly (user must log in to get key anyway),
-    // and spell out the post-login 2 clicks in the hint so they don't
-    // have to read docs.
     keyUrl: 'https://jimaku.cc/login',
     keyUrlLabel: 'jimaku.cc/login',
     keyNote: 'Login → "API key" alanı doğrudan profil sayfasında çıkar (Account → API)',
@@ -1549,13 +1544,40 @@ const SUBTITLE_PROVIDERS = [
     needsKey: true,
     testable: true,
   },
-  // NOTE: Podnapisi, Subf2m, Gestdown, Kitsunekko, YIFY, Animetosho hepsi
-  // Wyzie Subs aggregator'ı içinde — ayrı liste tutmak kafa karıştırıcı.
-  // Bu siteleri kullanmak istiyorsan Wyzie'yi aç, hepsi gelir.
-  //
-  // Removed in cleanup pass: subsource (API format unverified), scs (stub),
-  // subsro (no backend), altyazidb (no backend). Only verified, working
-  // providers ship in production.
+  // Day-4 research adds (2026-05-24) — see design/research/subtitle-sources.md
+  {
+    id: 'subsource',
+    name: 'SubSource',
+    icon: '🎯',
+    desc: 'Subscene arşivinin halefi (Mayıs 2024\'te SubSource\'a taşındı). Free API key, 60 req/dk. Wyzie\'nin kapsamadığı arşiv.',
+    keyUrl: 'https://subsource.net/profile',
+    keyUrlLabel: 'subsource.net/profile · ücretsiz',
+    keyNote: 'Hesap aç → profil sayfasında "API Key" → kopyala (~1 dk)',
+    status: 'stable',
+    defaultEnabled: false,
+    needsKey: true,
+    testable: true,
+  },
+  {
+    id: 'podnapisi',
+    name: 'Podnapisi.NET',
+    icon: '🌐',
+    desc: 'Avrupa dilleri (TR dahil) — auth gerekmiyor. ⚠️ Şu an DNS sorunu var (May 2026 live test), açmadan önce Test ile doğrula.',
+    status: 'beta',
+    defaultEnabled: false,
+    needsKey: false,
+    testable: true,
+  },
+  {
+    id: 'turkcealtyazi',
+    name: 'Türkçe Altyazı',
+    icon: '🇹🇷',
+    desc: 'Türk çevirmen scene\'i (turkcealtyazi.org via gorlev proxy). Target=TR iken devreye girer. ⚠️ Proxy bazen 504 dönüyor (free hosted), Test ile durum kontrol et.',
+    status: 'beta',
+    defaultEnabled: false,
+    needsKey: false,
+    testable: true,
+  },
 ]
 
 const TRANSLATION_PROVIDERS = [
