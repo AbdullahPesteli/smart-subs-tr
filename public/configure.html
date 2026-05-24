@@ -2275,12 +2275,21 @@ function moveTranslationProvider(id, direction /* -1 up, +1 down */) {
 
 function rebuildTranslationList() {
   const root = document.getElementById('translationProviders')
+  // Preserve open/closed UI state per provider across full-list rebuild
+  // (fires on every translation-provider toggle to update PRIMARY/FALLBACK
+  // badge ordering). Without this, toggling any provider would collapse
+  // the panel the user was actively editing.
+  const wasOpen = new Set()
+  root.querySelectorAll('.provider').forEach(n => {
+    if (n.classList.contains('open')) wasOpen.add(n.dataset.providerId)
+  })
   root.innerHTML = ''
   const order = getTranslationOrder()
   for (const id of order) {
     const p = TRANSLATION_PROVIDERS.find(x => x.id === id)
     if (!p) continue
     const newNode = renderTranslationProvider(p)
+    if (wasOpen.has(p.id)) newNode.classList.add('open')
     root.appendChild(newNode)
     attachHandlersForNode('translation', newNode)
   }
@@ -2576,8 +2585,15 @@ function attachHandlersForNode(kind, node) {
   const s = (kind === 'subtitle' ? state.subtitleProviders : state.translationProviders)[id]
 
   const reRender = () => {
+    // Preserve the open/closed UI state across re-render. Without this,
+    // every reRender() (fired by Add Key, Remove Key, Test, toggle, etc.)
+    // collapses the provider panel because fn(p) builds a fresh node
+    // without the .open class. User report: tapping "+ Add Key" was
+    // closing the entire provider section, forcing them to re-expand.
+    const wasOpen = node.classList.contains('open')
     const fn = kind === 'subtitle' ? renderSubtitleProvider : renderTranslationProvider
     const fresh = fn(p)
+    if (wasOpen) fresh.classList.add('open')
     node.replaceWith(fresh)
     attachHandlersForNode(kind, fresh)
     // If this is a translation provider, the PRIMARY/FALLBACK badges on
