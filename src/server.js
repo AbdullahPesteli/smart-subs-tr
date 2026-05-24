@@ -682,6 +682,31 @@ app.post('/api/errors/clear', (req, res) => {
   res.json({ ok: true, cleared })
 })
 
+// Client → server error forwarding. The configure UI's setStatus() calls
+// are client-side toast notifications that don't reach our server logs.
+// This endpoint lets the UI POST an error/warn/info up so operators (us)
+// can see what the user is actually experiencing without needing them to
+// screenshot the toast. Captures UA + URL + status kind + message.
+//
+// Body: { kind: 'error'|'warn'|'info', message: string, context?: object }
+// Rate-limited via the shared testProvider bucket so a noisy client
+// can't fill the ring buffer.
+app.post('/api/client-log', rateLimitTestProvider, (req, res) => {
+  const { kind, message, context } = req.body || {}
+  if (!message || typeof message !== 'string') {
+    return res.status(400).json({ ok: false, error: 'message required' })
+  }
+  const severity = kind === 'error' ? 'error' : kind === 'warn' ? 'warn' : 'info'
+  const ua = (req.headers['user-agent'] || 'unknown').slice(0, 120)
+  errorLog.record({
+    source: 'client-ui',
+    severity,
+    message: message.slice(0, 500),
+    context: { ...(context || {}), ua, referer: req.headers.referer || null },
+  })
+  res.json({ ok: true })
+})
+
 // /errors HTML page — mobile-optimized error inbox. Live-polls /api/errors.
 app.get('/errors', (req, res) => {
   res.setHeader('Cache-Control', 'no-store')

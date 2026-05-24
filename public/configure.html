@@ -3126,7 +3126,55 @@ function setStatus(msg, kind) {
   // user must read. Success/info still 5s.
   const dwellMs = kind === 'error' ? 12000 : 5000
   statusTimer = setTimeout(() => { el.className = `status ${kind || 'info'}` }, dwellMs)
+  // Forward error/warn toasts to server so operator (us) can see them in
+  // /errors panel without needing user screenshots. Fire-and-forget,
+  // never blocks UI; failures swallowed (we don't want a meta-toast for
+  // a forward error).
+  if (kind === 'error' || kind === 'warn') {
+    try {
+      fetch('/api/client-log', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind, message: msg,
+          context: { url: location.pathname, ts: Date.now() },
+        }),
+        keepalive: true,
+      }).catch(() => {})
+    } catch (_) {}
+  }
 }
+
+// Also forward uncaught JS errors + unhandled promise rejections — they
+// silently break the UI without ever reaching setStatus().
+window.addEventListener('error', e => {
+  try {
+    fetch('/api/client-log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'error',
+        message: `JS error: ${e.message} @ ${e.filename}:${e.lineno}`,
+        context: { stack: (e.error?.stack || '').slice(0, 500) },
+      }),
+      keepalive: true,
+    }).catch(() => {})
+  } catch (_) {}
+})
+window.addEventListener('unhandledrejection', e => {
+  try {
+    fetch('/api/client-log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'error',
+        message: `Unhandled promise rejection: ${e.reason?.message || String(e.reason).slice(0, 200)}`,
+        context: { stack: (e.reason?.stack || '').slice(0, 500) },
+      }),
+      keepalive: true,
+    }).catch(() => {})
+  } catch (_) {}
+})
 
 // ===========================================================================
 // BOOT
