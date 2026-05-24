@@ -2013,6 +2013,21 @@ function statusBadge(status) {
 }
 
 function renderSubtitleProvider(p) {
+  // Defensive: when a new provider lands in the registry (e.g. Gestdown
+  // added in 433d7d5), existing users' LocalStorage state.subtitleProviders
+  // doesn't have an entry for it → s undefined → s.enabled crash →
+  // ENTIRE render loop dies → UI looks frozen (toggles unresponsive).
+  // Auto-seed with safe defaults so render proceeds; saveState() persists
+  // the seeded entry on next user interaction.
+  if (!state.subtitleProviders[p.id]) {
+    state.subtitleProviders[p.id] = {
+      enabled: !!p.defaultEnabled,
+      apiKey: '',
+      userAgent: '',
+      authKey: '',
+      impl: p.impl?.default || null,
+    }
+  }
   const s = state.subtitleProviders[p.id]
   const disabled = p.status === 'soon'
   const root = document.createElement('div')
@@ -2157,6 +2172,19 @@ function rebuildTranslationList() {
 }
 
 function renderTranslationProvider(p) {
+  // Defensive: same guard as renderSubtitleProvider — new translation
+  // providers added to the registry need a state entry before render
+  // tries to read .enabled. Without this, existing users' LS hydrates
+  // without the new provider key → s undefined → crash → UI freezes.
+  if (!state.translationProviders[p.id]) {
+    state.translationProviders[p.id] = {
+      enabled: !!p.defaultEnabled,
+      apiKey: '',
+      apiKeys: p.multiKey ? [''] : undefined,
+      accountId: '',
+      model: p.defaultModel || null,
+    }
+  }
   const s = state.translationProviders[p.id]
   const disabled = p.status === 'soon' || p.status === 'beta'
   const fullyDisabled = p.status === 'soon'
