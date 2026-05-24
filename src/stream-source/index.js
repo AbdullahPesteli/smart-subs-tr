@@ -43,6 +43,20 @@ function buildDispatcher(userConfig) {
   async function probeStreams({ type, imdbId, season, episode }) {
     const opts = { type, imdbId, season, episode }
     const tried = []
+    // Diagnostic: surface to /errors so we can see EXACTLY which sources
+    // the dispatcher considered enabled per request. Matches whether the
+    // user's diag endpoint claim of "AIO URL is in the token" aligns
+    // with what the dispatcher is actually reading per request.
+    try {
+      require('../error-log').recordInfo('dispatch-init',
+        `dispatcher built for ${type} ${imdbId}: aio=${aioManifestUrl ? 'YES (' + (new URL(aioManifestUrl).host) + ')' : 'no'}, mf=${mfManifestUrl ? 'YES (' + (new URL(mfManifestUrl).host) + ')' : 'no'}, torrentio=${enableTorrentio}`,
+        {
+          imdbId,
+          aioConfigured: !!aioManifestUrl,
+          mfConfigured: !!mfManifestUrl,
+          torrentioEnabled: enableTorrentio,
+        })
+    } catch (_) {}
 
     // 1. AIOStreams — broadest coverage when configured
     if (aioManifestUrl) {
