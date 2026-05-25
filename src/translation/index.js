@@ -138,12 +138,35 @@ function buildDispatcher(cfg) {
     }
 
     console.warn(`[TX] ${primary.id} had ${remainingFailed.length} failed batch(es). Trying fallbacks...`)
+    // DIAGNOSTIC: surface the fallback chain decision to /errors so we
+    // can see in production WHY fallbacks did/didn't fire. Previously
+    // only console.log existed which Render UI doesn't show easily.
+    try {
+      require('../error-log').recordInfo('tx-fallback-start',
+        `Primary ${primary.id} had ${remainingFailed.length}/${first.stats.batches} failures. Fallback chain: ${instances.slice(1).map(s => s.id).join(' → ') || '(NONE — instances.length=' + instances.length + ')'}`,
+        {
+          primary: primary.id,
+          totalBatches: first.stats.batches,
+          primaryFailures: remainingFailed.length,
+          fallbacksAvailable: instances.length - 1,
+          fallbackIds: instances.slice(1).map(s => s.id),
+        })
+    } catch (_) {}
 
     // Stage 1..N: try each fallback only on the still-failed indices
     for (let i = 1; i < instances.length && remainingFailed.length > 0; i++) {
       const slot = instances[i]
       const inst = getInstance(slot)
-      if (!inst) continue
+      if (!inst) {
+        // Surface why this provider was skipped — likely build failed
+        // (missing/invalid key) since enabled+keyed should normally build.
+        try {
+          require('../error-log').recordWarning('tx-fallback-skip',
+            `Fallback ${i} (${slot.id}) skipped — build returned null (missing key or build error). State: ${JSON.stringify({ enabled: slot.state?.enabled, hasApiKey: !!slot.state?.apiKey, apiKeysCount: Array.isArray(slot.state?.apiKeys) ? slot.state.apiKeys.filter(Boolean).length : 0 })}`,
+            { fallbackPosition: i, slotId: slot.id })
+        } catch (_) {}
+        continue
+      }
       const role = `FALLBACK ${i}`
       console.log(`[TX] ${slot.id} (${role}) retrying ${remainingFailed.length} batch(es)`)
       try {
