@@ -96,8 +96,9 @@ const SOURCE_LANG_FALLBACK_CHAIN = ['en', 'ja', 'es', 'fr', 'de', 'it', 'pt', 'r
 // state changes between picker opens.
 //
 // kind ∈ extracting | no_source | no_streams | no_translation
-//        | partial_translation | token_expired
-function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind }) {
+//        | partial_translation | token_expired | mkv_too_large
+//        | mkv_no_text_subs | mkv_no_torrent
+function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind, detail }) {
   const cleanId = String(canonicalId || 'unknown').replace(/:/g, '_')
   const langCode3 = LANG_ISO3[targetLang] || targetLang || 'tur'
   const labels = {
@@ -108,6 +109,11 @@ function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind }) {
     no_translation: '⚠️ Çeviri sağlayıcısı kapalı — Gemini aç',
     partial_translation: '⚠️ Çeviri yarım kaldı — 3-4 Gemini key ekle',
     token_expired: '🔒 Token expired — re-install et',
+    // NEW kinds — surface MKV-extraction skip reasons visibly so the user
+    // knows WHY embed didn't ship instead of seeing only "extracting" forever.
+    mkv_too_large: '⏭️ MKV çok büyük (≥2GB) — embed atlandı',
+    mkv_no_text_subs: '⏭️ MKV\'de text altyazı yok (sadece image/PGS) — atlandı',
+    mkv_no_torrent: '⏭️ RD\'de bu bölüm için torrent yok — önce Play\'e bas',
   }
   // URL shape: cache-busting timestamp lives in the PATH (not query) so
   // the URL ends in a literal ".srt". Some strict subtitle clients (e.g.
@@ -129,13 +135,90 @@ function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind }) {
 // can prefer the higher-quality embedded version when available.
 const EMBED_CACHE_SUFFIX = '_embedded'
 
+// Max file size for MKV extraction. Above this we abort BEFORE starting
+// the download (saves bandwidth + user time + makes failure VISIBLE
+// instead of timing out silently at the 3GB hard cap inside extract.js).
+//
+// 2 GB picked as a pragmatic ceiling: covers nearly all single-episode
+// MKVs (anime ≤ 700MB, modern WEB-DL ~1.5GB, BluRay episode ~2GB) plus
+// most BluRay films (~1.5-2GB). REMUX/UHD content (4-80GB) is explicitly
+// out of scope — extraction would take 10+ minutes on Render's bandwidth
+// and frequently OOM the parser. User opt-in via userConfig.embedMaxGB
+// (1.0 - 10.0, default 2.0).
+//
+// Above this, runEmbedExtraction returns { ok:false, reason:'too_large',
+// fileSize } so the caller can surface a visible "MKV too large" entry
+// in the picker instead of silently disappearing.
+const DEFAULT_EMBED_MAX_BYTES = 2 * 1024 * 1024 * 1024  // 2 GB
+function getEmbedMaxBytes(userConfig) {
+  const gb = Number(userConfig?.embedMaxGB)
+  if (Number.isFinite(gb) && gb >= 0.5 && gb <= 10) {
+    return Math.floor(gb * 1024 * 1024 * 1024)
+  }
+  return DEFAULT_EMBED_MAX_BYTES
+}
+
+// Map embed-extraction failure reasons to user-visible placeholder kinds.
+// 'visible' means the user will see a labeled skip entry in the picker
+// instead of a forever-pending "extracting" live URL.
+//
+// Reasons not in this map (enum_failed / no_links / no_video / etc.)
+// are infrastructure errors — caller falls through to live URL (which
+// will re-try on next picker open).
+const EMBED_REASON_TO_PLACEHOLDER_KIND = {
+  too_large: 'mkv_too_large',
+  no_text_subs: 'mkv_no_text_subs',
+  no_torrent: 'mkv_no_torrent',
+}
+
+// Write a permanent skip marker so subsequent cache-hit checks short-
+// circuit to a placeholder entry instead of re-firing extraction every
+// few seconds. Marker = the embed cache .srt path filled with placeholder
+// text (so the URL is at least "valid" if anything reads it) plus a meta
+// sidecar `{skipped:true, reason}`. existsInCache hits → handler reads
+// meta → builds placeholder entry with the correct kind.
+//
+// TTL: transient reasons (no_torrent) get a short marker (1 hour) so
+// the user can re-attempt by simply re-opening the picker later; hard
+// reasons (too_large, no_text_subs) stay permanent (the file's bytes
+// won't change — re-trying would just fail again).
+const EMBED_SKIP_TTL_MS = {
+  no_torrent: 60 * 60 * 1000,    // 1 hour — user might Play again
+  too_large: 30 * 24 * 60 * 60 * 1000,    // 30 days — file is what it is
+  no_text_subs: 30 * 24 * 60 * 60 * 1000, // 30 days — codec is what it is
+}
+function buildSkipSrt(reason) {
+  const lines = {
+    too_large: [
+      '⏭️ MKV dosyası çok büyük — embed extraction atlandı',
+      'Submarine paneli → Embed Max GB ile sınırı yükselt',
+      'Catalog altyazısı yine de çevriliyor (varsa)',
+    ],
+    no_text_subs: [
+      '⏭️ MKV\'de sadece görsel altyazı (PGS/VobSub) var',
+      'OCR henüz desteklenmiyor — embed atlandı',
+      'Catalog\'dan altyazı kullanılıyor',
+    ],
+    no_torrent: [
+      '⏭️ RD library\'de bu bölüm için torrent yok',
+      'Önce Omni\'de Play tuşuna bas (RD\'ye eklenir)',
+      '~1 saat sonra tekrar deneyeceğim',
+    ],
+  }[reason] || ['⏭️ Embed extraction atlandı', '', '']
+  return lines.map((text, i) => {
+    const start = i * 8, end = start + 8
+    const fmt = (s) => `00:00:${String(s).padStart(2, '0')},000`
+    return `${i + 1}\n${fmt(start)} --> ${fmt(end)}\n${text || ' '}\n`
+  }).join('\n')
+}
+
 // Public entry point — call this from the main handler. Dedupes
 // concurrent calls for the same canonicalId by returning the in-flight
 // promise. Returns `{ ok: true, embeddedTag }` on success (cache is
-// populated under that tag), `null` on any failure. Never throws —
-// callers can race against a timeout safely.
+// populated under that tag), `{ ok: false, reason, ... }` on
+// visible-skip failures, `null` on infra error. Never throws.
 function startOrJoinEmbed(params) {
-  const { parsed } = params
+  const { parsed, targetLang, cacheTag, log } = params
   const canonicalId = parsed.kind === 'series'
     ? `${parsed.imdbId}:${parsed.season ?? 1}:${parsed.episode ?? 1}`
     : parsed.imdbId
@@ -143,22 +226,74 @@ function startOrJoinEmbed(params) {
   // Already in-flight from a prior request or sibling closure — join it.
   const existing = EMBED_INFLIGHT.get(canonicalId)
   if (existing) {
-    params.log('EMBED_JOIN_INFLIGHT', canonicalId)
+    log('EMBED_JOIN_INFLIGHT', canonicalId)
     return existing
   }
 
   const promise = runEmbedExtraction(params, canonicalId)
     .catch(err => {
-      params.log('EMBED_UNCAUGHT', err.message)
+      log('EMBED_UNCAUGHT', err.message)
       return null  // never throws to caller
+    })
+    .then(async (result) => {
+      // Write a skip marker when extraction declines for a user-visible
+      // reason. Marker = placeholder SRT at the embed cache path + meta
+      // sidecar { skipped:true, reason, ts }. Next picker open hits the
+      // cache → handler reads meta → emits the labeled placeholder entry
+      // instead of restarting extraction in a loop.
+      if (result && result.ok === false && EMBED_REASON_TO_PLACEHOLDER_KIND[result.reason]) {
+        try {
+          const embeddedTag = cacheTag + EMBED_CACHE_SUFFIX
+          const placeholderSrt = buildSkipSrt(result.reason)
+          await cache.writeToCache(canonicalId, targetLang, placeholderSrt, embeddedTag, {
+            skipped: true,
+            skipReason: result.reason,
+            skipDetail: result.detail || null,
+            skipTtlMs: EMBED_SKIP_TTL_MS[result.reason] || 60 * 60 * 1000,
+            fileSize: result.fileSize || null,
+          })
+          log('EMBED_SKIP_MARKER', `${canonicalId} reason=${result.reason} (TTL ${(EMBED_SKIP_TTL_MS[result.reason] || 3600000) / 60000}min)`)
+        } catch (markerErr) {
+          log('EMBED_SKIP_MARKER_FAIL', `${canonicalId}: ${markerErr.message}`)
+        }
+      }
+      return result
     })
     .finally(() => EMBED_INFLIGHT.delete(canonicalId))
   EMBED_INFLIGHT.set(canonicalId, promise)
   return promise
 }
 
+// Check whether an embed cache entry is a skip marker (placeholder SRT
+// written when extraction declined for a known reason). Returns:
+//   { skipped: true, reason, expired }   when marker exists
+//   { skipped: false }                   when entry is a real subtitle
+// Expired markers (older than their TTL) get cleaned up by the caller
+// so a fresh attempt can run.
+async function checkEmbedSkipMarker(canonicalId, targetLang, embeddedTag) {
+  const meta = await cache.readMetadata(canonicalId, targetLang, embeddedTag)
+  if (!meta || !meta.skipped) return { skipped: false }
+  const ttl = Number(meta.skipTtlMs) || 60 * 60 * 1000
+  const age = Date.now() - Number(meta.writtenAt || 0)
+  const expired = age > ttl
+  return {
+    skipped: true,
+    reason: meta.skipReason || 'unknown',
+    detail: meta.skipDetail || null,
+    fileSize: meta.fileSize || null,
+    expired,
+    ageMs: age,
+  }
+}
+
 // Internal worker — does the actual download + extract + translate
-// + cache. Returns `{ ok, embeddedTag } | null`.
+// + cache. Returns:
+//   { ok: true, embeddedTag } on success (file is in user's per-imdb cache)
+//   { ok: false, reason } on visible-skip cases:
+//      reason ∈ 'no_torrent' | 'too_large' | 'no_text_subs' | 'no_links' |
+//               'no_video' | 'unrestrict_failed' | 'extract_failed' |
+//               'parse_empty' | 'tx_partial'
+//   null on infra error (caller falls back to generic placeholder)
 async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation }, canonicalId) {
   if (!userConfig.realDebrid?.enabled || !userConfig.realDebrid?.token) return null
 
@@ -188,9 +323,33 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
       errLog?.recordInfo('embed-extract',
         `No matching torrent in user's RD for ${canonicalId} — start streaming the episode first so RD has it`,
         { canonicalId, error: found?.error })
-      return null
+      return { ok: false, reason: 'no_torrent' }
     }
     log('EMBED_TORRENT', `${found.torrent.filename} (score=${found.score}, runnerUp=${found.runnerUp})`)
+
+    // 1b. Cross-user content-hash cache check. The infohash is the
+    // universal identifier for this torrent's bytes — same hash means
+    // byte-identical .mkv across every user, so the AI-translated SRT
+    // is also identical. If we've already extracted this exact content
+    // for ANOTHER user, copy the SRT into THIS user's per-imdb cache
+    // path and return success without re-downloading. Massive win for
+    // popular content (top releases get extracted once, all subsequent
+    // users free).
+    const infoHash = found.torrent.hash || null
+    // For movies we use null fileIdx (single-file torrent assumption).
+    // For series we'll set it below after we pick a video file.
+    if (infoHash && await cache.existsInHashCache(infoHash, null, targetLang, cacheTag)) {
+      const sharedSrt = await cache.readFromHashCache(infoHash, null, targetLang, cacheTag)
+      if (sharedSrt) {
+        await cache.writeToCache(canonicalId, targetLang, sharedSrt, embeddedTag,
+          { kind: 'AI', source: 'embedded', sharedHashHit: true, infoHash })
+        log('EMBED_HASH_CACHE_HIT', `${canonicalId} ← shared (movie-key, hash=${infoHash.slice(0, 8)}…)`)
+        errLog?.recordInfo('embed-extract',
+          `Cross-user cache hit for ${canonicalId} (infohash ${infoHash.slice(0, 12)}) — no re-download needed`,
+          { canonicalId, infoHash })
+        return { ok: true, embeddedTag, fromHashCache: true }
+      }
+    }
 
     // 2. Get torrent info + select all files (required even for cached) + extract links
     let info = await rd.getTorrentInfo(userConfig.realDebrid.token, found.torrent.id)
@@ -200,7 +359,7 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
     }
     if (!Array.isArray(info.links) || info.links.length === 0) {
       log('EMBED_NO_LINKS', `torrent status=${info.status}, files=${info.files?.length || 0}`)
-      return null
+      return { ok: false, reason: 'no_links' }
     }
 
     // 3. Pick the largest selected video file. links[] ordering matches
@@ -211,7 +370,7 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
       .sort((a, b) => (b.bytes || 0) - (a.bytes || 0))
     if (videos.length === 0) {
       log('EMBED_NO_VIDEO', `no .mkv/.mp4 in ${selected.length} selected files`)
-      return null
+      return { ok: false, reason: 'no_video' }
     }
     const chosen = videos[0]
     // Find chosen file's index within the path-sorted selected list
@@ -219,21 +378,59 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
     const linkIdx = Math.max(0, pathSorted.findIndex(f => f.id === chosen.id))
     const debridLink = info.links[linkIdx] || info.links[0]
 
+    // 3b. Cross-user hash-cache check (series variant — keyed by fileIdx now
+    // that we know it). Catches multi-file torrents where each episode lives
+    // at a different fileIdx within the same infohash.
+    if (infoHash && await cache.existsInHashCache(infoHash, linkIdx, targetLang, cacheTag)) {
+      const sharedSrt = await cache.readFromHashCache(infoHash, linkIdx, targetLang, cacheTag)
+      if (sharedSrt) {
+        await cache.writeToCache(canonicalId, targetLang, sharedSrt, embeddedTag,
+          { kind: 'AI', source: 'embedded', sharedHashHit: true, infoHash, fileIdx: linkIdx })
+        log('EMBED_HASH_CACHE_HIT', `${canonicalId} ← shared (file-key, hash=${infoHash.slice(0, 8)}…, fileIdx=${linkIdx})`)
+        errLog?.recordInfo('embed-extract',
+          `Cross-user cache hit for ${canonicalId} (infohash ${infoHash.slice(0, 12)}, fileIdx ${linkIdx}) — no re-download needed`,
+          { canonicalId, infoHash, fileIdx: linkIdx })
+        return { ok: true, embeddedTag, fromHashCache: true }
+      }
+    }
+
     // 4. Unrestrict → direct CDN URL (supports Range requests)
     const unrestricted = await rd.unrestrictLink(userConfig.realDebrid.token, debridLink)
     if (!unrestricted?.download) {
       log('EMBED_UNRESTRICT_FAIL', 'no download URL')
-      return null
+      return { ok: false, reason: 'unrestrict_failed' }
     }
     const fileUrl = unrestricted.download
     const fileSize = Number(unrestricted.filesize || chosen.bytes || 0)
     log('EMBED_URL_OK', `${unrestricted.filename} (${(fileSize / 1024 / 1024).toFixed(0)} MB)`)
 
+    // 4b. Pre-flight FILE SIZE guard. matroska-subtitles streams the file
+    // start→end (no seeking — subtitles are interleaved across every
+    // Cluster), so a 60GB UHD REMUX would take 20+ minutes to fully
+    // download on Render's bandwidth. We refuse anything above the
+    // configurable limit (default 2GB) and surface a VISIBLE skip reason
+    // so the user sees "MKV too large" in the picker instead of a
+    // forever-pending "extracting" placeholder.
+    //
+    // Below-cap files proceed; matroska-subtitles' own MAX_BYTES guard
+    // (3GB hard ceiling in extract.js) is just a safety net now.
+    const maxBytes = getEmbedMaxBytes(userConfig)
+    if (fileSize > 0 && fileSize > maxBytes) {
+      const gbActual = (fileSize / 1024 / 1024 / 1024).toFixed(1)
+      const gbCap = (maxBytes / 1024 / 1024 / 1024).toFixed(1)
+      log('EMBED_TOO_LARGE', `${canonicalId}: ${gbActual}GB > ${gbCap}GB cap (configurable via embedMaxGB)`)
+      errLog?.recordInfo('embed-extract',
+        `Skipped MKV extraction for ${canonicalId}: file is ${gbActual}GB, cap is ${gbCap}GB. ` +
+        `Raise the cap via panel (Embed Max GB) if your network can handle it.`,
+        { canonicalId, fileSize, maxBytes, fileName: unrestricted.filename })
+      return { ok: false, reason: 'too_large', fileSize, maxBytes }
+    }
+
     // 5. Range-fetch first ~30MB to enumerate tracks (cheap)
     const enumRes = await trackEnum.enumerateTracks(fileUrl)
     if (!enumRes.ok) {
       log('EMBED_ENUM_FAIL', enumRes.message)
-      return null
+      return { ok: false, reason: 'enum_failed', detail: enumRes.message }
     }
     log('EMBED_ENUM', enumRes.summary)
     if (!enumRes.hasTextSubs) {
@@ -241,16 +438,17 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
       errLog?.recordInfo('embed-extract',
         `${canonicalId}: file has only image-based subs (PGS/VobSub) — OCR not supported, falling back to imdb-based`,
         { canonicalId, codecs: enumRes.imageTracks?.map(t => t.codec) })
-      return null
+      return { ok: false, reason: 'no_text_subs' }
     }
 
     // 6. Pick best text track, full extract
     const best = trackEnum.pickBestTrack(enumRes.textTracks, { sourceLang })
-    if (!best) { log('EMBED_NO_BEST', ''); return null }
+    if (!best) { log('EMBED_NO_BEST', ''); return { ok: false, reason: 'no_best_track' } }
     log('EMBED_EXTRACT_START', `track ${best.id} ${best.codec} lang=${best.lang}`)
     const ex = await extract.extractSrtFromUrl(fileUrl, {
       trackNumber: best.id,
       sourceLang,
+      maxBytes,  // ← propagate user-configurable cap (was DEFAULT_MAX_BYTES=3GB)
       onProgress: (b) => {
         // Log every ~50MB to keep noise down
         if (Math.floor(b / (50 * 1024 * 1024)) > Math.floor((b - 1024 * 1024) / (50 * 1024 * 1024))) {
@@ -263,7 +461,7 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
       errLog?.recordWarning('embed-extract',
         `Extraction failed for ${canonicalId}: ${ex.message}`,
         { canonicalId })
-      return null
+      return { ok: false, reason: 'extract_failed', detail: ex.message }
     }
     log('EMBED_EXTRACT_OK', `${ex.cueCount} cues, ${(ex.bytesDownloaded / 1024 / 1024).toFixed(0)} MB, ${(ex.elapsedMs / 1000).toFixed(1)}s`)
 
@@ -273,13 +471,17 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
     const blocks = parseSrt(ex.srt).map(b => ({
       ...b, text: stripDisplayTags(b.text),
     }))
-    if (blocks.length === 0) { log('EMBED_PARSE_EMPTY', ''); return null }
+    if (blocks.length === 0) { log('EMBED_PARSE_EMPTY', ''); return { ok: false, reason: 'parse_empty' } }
     log('EMBED_TX_START', `${blocks.length} blocks`)
     const tx = getTranslation()
     const translatedRaw = await tx.translateBlocks(blocks)
     if (translatedRaw._partialFailure) {
       log('EMBED_TX_PARTIAL', `${translatedRaw._partialFailure.failedLines} lines failed — NOT caching broken embedded sub`)
-      return null
+      return {
+        ok: false,
+        reason: 'tx_partial',
+        detail: `${translatedRaw._partialFailure.failedLines}/${translatedRaw._partialFailure.totalBatches * 5} lines failed`,
+      }
     }
     // Second strip pass (output side) — AI may re-introduce tags.
     const translatedClean = translatedRaw.map(b => ({
@@ -291,6 +493,35 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
     // the suffix= shim. Track codec too (subrip/ass/etc) for diagnostics.
     await cache.writeToCache(canonicalId, targetLang, outSrt, embeddedTag,
       { kind: 'AI', source: 'embedded', codec: ex.codec, trackLang: ex.language })
+
+    // 7b. Cross-user hash cache write. Same SRT goes into the global
+    // content-hash cache so ANY user (different RD token, different
+    // imdb-id alias, kitsu id, etc.) hitting this exact infohash:fileIdx
+    // gets it for free. Best-effort — don't let cache write failures
+    // propagate to the user; the per-imdb cache above is already healthy.
+    if (infoHash) {
+      try {
+        // Movie shape (single-file torrent — fileIdx=null) and series
+        // shape (multi-file — fileIdx=linkIdx) both written so future
+        // movie- and series-shaped lookups both hit.
+        await cache.writeToHashCache(infoHash, null, targetLang, outSrt, cacheTag,
+          { kind: 'AI', source: 'embedded', codec: ex.codec, trackLang: ex.language,
+            firstSeenCanonicalId: canonicalId, fileIdx: null })
+        if (linkIdx > 0 || selected.length > 1) {
+          // Multi-file torrent — also write per-fileIdx variant so a
+          // different episode in the same torrent doesn't accidentally
+          // serve THIS episode's subs.
+          await cache.writeToHashCache(infoHash, linkIdx, targetLang, outSrt, cacheTag,
+            { kind: 'AI', source: 'embedded', codec: ex.codec, trackLang: ex.language,
+              firstSeenCanonicalId: canonicalId, fileIdx: linkIdx })
+        }
+        log('EMBED_HASH_CACHE_WRITE', `${canonicalId} → shared (hash=${infoHash.slice(0, 8)}…, fileIdx=${linkIdx})`)
+      } catch (cacheErr) {
+        // Hash cache write failure is non-fatal — log + continue
+        log('EMBED_HASH_CACHE_FAIL', `${canonicalId}: ${cacheErr.message}`)
+      }
+    }
+
     log('EMBED_CACHED', `✓ ${canonicalId} embedded sub ready (in-response or next request)`)
     errLog?.recordInfo('embed-extract',
       `✓ Embedded sub extracted + translated for ${canonicalId} (${blocks.length} lines, ${(ex.elapsedMs / 1000).toFixed(0)}s download).`,
@@ -674,7 +905,32 @@ function buildAddonForConfig(userConfig) {
       cache.existsInCache(canonicalId, targetLang, cacheTag),
     ])
 
-    if (embedExists || catalogExists) {
+    // Distinguish a "real" embed cache entry from a skip marker (placeholder
+    // SRT written when extraction declined for a visible reason). Real
+    // embeds get a regular subtitle entry; skip markers get a labeled
+    // placeholder entry. Expired skip markers get cleaned up so a fresh
+    // attempt can run.
+    let embedReal = false
+    let embedSkipKind = null
+    if (embedExists) {
+      const skipInfo = await checkEmbedSkipMarker(canonicalId, targetLang, embedTag)
+      if (skipInfo.skipped && !skipInfo.expired) {
+        embedSkipKind = EMBED_REASON_TO_PLACEHOLDER_KIND[skipInfo.reason] || 'no_streams'
+        log('EMBED_SKIP_HIT', `${canonicalId} reason=${skipInfo.reason} age=${Math.round(skipInfo.ageMs / 60000)}min`)
+      } else if (skipInfo.skipped && skipInfo.expired) {
+        try { await cache.deleteFromCache(canonicalId, targetLang, embedTag) } catch (_) {}
+        log('EMBED_SKIP_EXPIRED', `${canonicalId} marker age=${Math.round(skipInfo.ageMs / 60000)}min, deleted, re-extracting`)
+      } else {
+        embedReal = true
+      }
+    }
+
+    // Cache-hit branch — only enter when there's something REAL to serve
+    // (real catalog OR real embed). A standalone skip marker without
+    // catalog should fall through to the normal translation path, where
+    // we still attempt translation AND inject the skip placeholder into
+    // the final response.
+    if (catalogExists || embedReal) {
       const entries = []
 
       // Catalog entry first if present — usually fast path; users who don't
@@ -688,10 +944,25 @@ function buildAddonForConfig(userConfig) {
           kind: meta?.kind,
           source: meta?.source,
         }))
+        // Multi-variant cache hit (opensubtitles PRO-style native TR).
+        // Primary cache meta stores the variants list so we can re-emit
+        // every entry without re-fetching subtitle providers.
+        if (Array.isArray(meta?.variants)) {
+          for (const v of meta.variants) {
+            if (!v?.tag) continue
+            entries.push(buildSubtitleEntry({
+              canonicalId, targetLang,
+              url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, v.tag),
+              kind: v.kind || 'TR',
+              source: v.source,
+            }))
+          }
+          log('CACHE_HIT_VARIANTS', `+${meta.variants.length} extra variants from primary meta`)
+        }
       }
 
-      // Embedded entry — perfect sync from the user's actual MKV file.
-      if (embedExists) {
+      // Real embedded extraction — perfect sync from the user's MKV file.
+      if (embedReal) {
         log('EMBED_CACHE_HIT', canonicalId)
         entries.push(buildSubtitleEntry({
           canonicalId, targetLang,
@@ -700,21 +971,25 @@ function buildAddonForConfig(userConfig) {
         }))
       }
 
-      // If RD is configured but embed cache doesn't exist yet, fire BG
-      // extraction so it's available on the NEXT picker open. Use the
-      // LIVE-URL pattern: add an entry pointing at the FUTURE embed
-      // cache file path. /cache endpoint detects the missing-file +
-      // _embedded suffix and serves the "MKV çıkarılıyor" placeholder
-      // SRT. When extraction completes and writes the cache file, the
-      // SAME URL automatically serves real content — no client-side
-      // re-pick needed.
+      // Skip-marker placeholder (visible explanation of why no embed)
+      if (embedSkipKind) {
+        entries.push(buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind: embedSkipKind }))
+      }
+
+      // If RD is configured but embed cache doesn't exist yet (or the
+      // skip marker just expired), fire BG extraction so it's available
+      // on the NEXT picker open. Use the LIVE-URL pattern: add an entry
+      // pointing at the FUTURE embed cache file path. /cache endpoint
+      // detects the missing-file + '_embedded' suffix and serves the
+      // "MKV çıkarılıyor" placeholder SRT. When extraction completes
+      // and writes the cache file, the SAME URL automatically serves
+      // real content — no client-side re-pick needed.
       //
-      // Previously used buildPlaceholderEntry with a static
-      // /placeholder/extracting/{ts}.srt URL — that URL ALWAYS served
-      // the placeholder forever, so even after embed extraction
-      // succeeded, the user clicking this entry kept seeing "MKV
-      // çıkarılıyor" text. Live URL fixes that loop.
-      if (rdConfigured && !embedExists) {
+      // Don't queue a live URL if we already have a fresh skip marker
+      // (that would be misleading — extraction won't run again until
+      // the marker expires).
+      const embedNowExists = await cache.existsInCache(canonicalId, targetLang, embedTag)
+      if (rdConfigured && !embedNowExists && !embedSkipKind) {
         startOrJoinEmbed({ parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation })
         if (EMBED_INFLIGHT.has(canonicalId)) {
           entries.push(buildSubtitleEntry({
@@ -735,14 +1010,21 @@ function buildAddonForConfig(userConfig) {
       try {
         const result = await inflight.get(inflightKey)
         // Promise resolves to either a string URL (legacy) or an object
-        // { url, kind, source } — handle both for safety during rollout.
+        // { url, kind, source, _extraVariants? } — handle all for safety
+        // during rollout.
         const url = typeof result === 'string' ? result : result.url
         const kind = typeof result === 'object' ? result.kind : undefined
         const source = typeof result === 'object' ? result.source : undefined
-        return {
-          subtitles: [buildSubtitleEntry({ canonicalId, targetLang, url, kind, source })],
-          cacheMaxAge: 86400,
+        const extras = (typeof result === 'object' && Array.isArray(result._extraVariants))
+          ? result._extraVariants : []
+        const entries = [buildSubtitleEntry({ canonicalId, targetLang, url, kind, source })]
+        for (const v of extras) {
+          entries.push(buildSubtitleEntry({
+            canonicalId, targetLang,
+            url: v.url, kind: v.kind, source: v.source,
+          }))
         }
+        return { subtitles: entries, cacheMaxAge: 86400 }
       } catch (_) {
         return { subtitles: [] }
       }
@@ -773,42 +1055,94 @@ function buildAddonForConfig(userConfig) {
       const filenameHint = releaseHint?.filename || null
       const releaseName = releaseHint?.releaseName || null
 
-      // 3a. SMART SKIP: try target-language fetch first. If a human-made
-      // Turkish subtitle already exists at any provider, skip AI
-      // translation entirely — saves cost + time AND quality is usually
-      // higher than machine translation. SubMaker / Subtito pattern.
+      // 3a. SMART SKIP: try target-language fetch first. If human-made
+      // Turkish subtitles already exist, skip AI translation entirely —
+      // saves cost + time AND quality is usually higher than machine
+      // translation. SubMaker / Subtito pattern.
+      //
+      // Multi-entry mode (opensubtitles PRO style): we ask the dispatcher
+      // for up to N variants across enabled providers. Each release
+      // variant (BluRay, WEB-DL, HDTV, …) has subtly different sync
+      // timings, so surfacing multiple gives the user a chance to pick
+      // the one that matches their video best. Each variant gets cached
+      // under a per-variant tag so a re-pick is a cache hit on the
+      // chosen URL specifically.
+      //
       // Opt-in via userConfig.smartSkipTranslation (default true).
+      // Multi-variant count via userConfig.smartSkipVariants (default 3).
       if (userConfig.smartSkipTranslation !== false && targetLang !== sourceLang) {
         try {
-          log('SMART_SKIP_CHECK', `looking for existing ${targetLang} subtitle first`)
-          const tgtSrt = await getSubtitle().fetchSubtitle({
-            type: parsed.kind,
-            imdbId: parsed.imdbId,
-            season: parsed.season,
-            episode: parsed.episode,
-            hideSDH: userConfig.hideSDH !== false,
-            sourceLang: targetLang,  // probe target language
-            filenameHint, releaseName,
-          })
-          if (tgtSrt?.srtText) {
-            log('SMART_SKIP_HIT', `found existing ${targetLang} sub from ${tgtSrt.source}${tgtSrt.releaseMatched ? ' (release-matched)' : ''} — skipping translation`)
-            // Strip <b>/<i>/<font> tags — Stremio iOS renders them as
-            // literal text (user reported "<b>...</b>" appearing in
-            // jenerik). Even when forceSrtOutput is off we still strip
-            // because the tags are a player-rendering bug regardless.
-            const cleanedBlocks = parseSrt(tgtSrt.srtText).map(b => ({
-              ...b, text: stripDisplayTags(b.text),
-            }))
-            const outSrt = rebuildSrt(cleanedBlocks)
-            // Smart-skip = native TR sub, no translation. Label kind is "TR"
-            // so the user can tell this came straight from the catalog
-            // (higher fidelity than AI translation).
-            await cache.writeToCache(canonicalId, targetLang, outSrt, cacheTag,
-              { kind: 'TR', source: tgtSrt.source })
+          const variantsWanted = Math.max(1, Math.min(10,
+            Number(userConfig.smartSkipVariants) || 3))
+          log('SMART_SKIP_CHECK', `looking for existing ${targetLang} subtitles (up to ${variantsWanted} variants)`)
+          const subSvc = getSubtitle()
+          const fetchMulti = typeof subSvc.fetchMultiple === 'function'
+            && variantsWanted > 1
+          const tgtSubs = fetchMulti
+            ? await subSvc.fetchMultiple({
+                type: parsed.kind, imdbId: parsed.imdbId,
+                season: parsed.season, episode: parsed.episode,
+                hideSDH: userConfig.hideSDH !== false,
+                sourceLang: targetLang, filenameHint, releaseName,
+                totalLimit: variantsWanted, perProvider: variantsWanted,
+              })
+            : await subSvc.fetchSubtitle({
+                type: parsed.kind, imdbId: parsed.imdbId,
+                season: parsed.season, episode: parsed.episode,
+                hideSDH: userConfig.hideSDH !== false,
+                sourceLang: targetLang, filenameHint, releaseName,
+              }).then(r => r ? [r] : [])
+
+          if (tgtSubs.length > 0) {
+            log('SMART_SKIP_HIT', `found ${tgtSubs.length} ${targetLang} variant(s): ${tgtSubs.map(s => s.source).join(', ')}`)
+            // Write each variant under a unique cache tag so the
+            // multi-entry response can route each picker entry to its
+            // own SRT. First variant goes under the canonical cacheTag
+            // (back-compat with single-entry flows + cache-hit path).
+            const variantUrls = []
+            const variantTags = []  // collected so primary's meta can list them
+            for (let i = 0; i < tgtSubs.length; i++) {
+              const tgtSrt = tgtSubs[i]
+              // Strip <b>/<i>/<font> tags — Stremio iOS renders them as
+              // literal text (user reported "<b>...</b>" appearing in
+              // jenerik). Even when forceSrtOutput is off we still strip
+              // because the tags are a player-rendering bug regardless.
+              const cleanedBlocks = parseSrt(tgtSrt.srtText).map(b => ({
+                ...b, text: stripDisplayTags(b.text),
+              }))
+              const outSrt = rebuildSrt(cleanedBlocks)
+              const variantTag = i === 0 ? cacheTag : `${cacheTag}_v${i}`
+              variantTags.push({ tag: variantTag, source: tgtSrt.source, kind: 'TR' })
+              // Primary (i=0) gets the variants list inline so cache-hit
+              // path can rebuild all entries. Variants (i>0) get a back-
+              // reference so cache invalidation knows what's related.
+              const meta = i === 0
+                ? { kind: 'TR', source: tgtSrt.source, variantIndex: i }
+                : { kind: 'TR', source: tgtSrt.source, variantIndex: i, primaryTag: cacheTag }
+              await cache.writeToCache(canonicalId, targetLang, outSrt, variantTag, meta)
+              variantUrls.push({
+                url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, variantTag),
+                source: tgtSrt.source,
+                kind: 'TR',
+              })
+            }
+            // Backfill primary's meta with the full variants list so the
+            // cache-hit path on a return visit can rebuild every entry.
+            // Write happens after all variants land so failure of one
+            // doesn't leave the variants list inconsistent.
+            if (variantTags.length > 1) {
+              const primarySrt = await cache.readFromCache(canonicalId, targetLang, cacheTag)
+              if (primarySrt) {
+                await cache.writeToCache(canonicalId, targetLang, primarySrt, cacheTag,
+                  { kind: 'TR', source: tgtSubs[0].source, variantIndex: 0,
+                    variants: variantTags.slice(1).map(v => ({ tag: v.tag, source: v.source, kind: v.kind })) })
+              }
+            }
             return {
-              url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag),
+              url: variantUrls[0].url,
               kind: 'TR',
-              source: tgtSrt.source,
+              source: variantUrls[0].source,
+              _extraVariants: variantUrls.slice(1),
             }
           }
           log('SMART_SKIP_MISS', `no existing ${targetLang} — proceeding with translation`)
@@ -1041,12 +1375,16 @@ function buildAddonForConfig(userConfig) {
     try {
       if (outcome.kind === 'rejected') throw outcome.error
       const result = outcome.value
-      // Promise now resolves to { url, kind, source } — unpack defensively
-      // (handle legacy string return shape for safety during rollout).
+      // Promise now resolves to { url, kind, source, _extraVariants? } —
+      // unpack defensively (handle legacy string return shape for safety
+      // during rollout).
       const url = typeof result === 'string' ? result : result.url
       const kind = typeof result === 'object' ? result.kind : undefined
       const source = typeof result === 'object' ? result.source : undefined
-      log('DONE', `${canonicalId} → ${url}`)
+      const extraVariants = (typeof result === 'object' && Array.isArray(result._extraVariants))
+        ? result._extraVariants
+        : []
+      log('DONE', `${canonicalId} → ${url}${extraVariants.length ? ` (+${extraVariants.length} variants)` : ''}`)
       // Auto-prewarm next episode (TV series only). Fire-and-forget after
       // returning the response — user gets their subtitle immediately, and
       // by the time they finish this episode and click next, that next
@@ -1072,8 +1410,25 @@ function buildAddonForConfig(userConfig) {
       // to also complete so we can include it as a 2nd option in the SAME
       // subtitle picker. Beyond grace, embed continues in BG and lands in
       // the embed cache for the next picker open.
+      //
+      // embed result shapes after parallel extraction completes:
+      //   null                                       → infra error (catalog-only response)
+      //   { ok: true, embeddedTag }                  → success (real embed entry)
+      //   { ok: false, reason: <visible reason> }    → user-visible skip (placeholder entry)
+      //   { ok: false, reason: <infra reason> }      → infra fail (no entry)
       const embed = await raceWithTimeout(embedPromise, EMBED_GRACE_MS)
       const entries = [buildSubtitleEntry({ canonicalId, targetLang, url, kind, source })]
+      // Smart-skip multi-variant entries — different release variants of
+      // the same native-TR subtitle, surfaced so the user can pick the
+      // one that matches their video best (opensubtitles PRO pattern).
+      for (const variant of extraVariants) {
+        entries.push(buildSubtitleEntry({
+          canonicalId, targetLang,
+          url: variant.url,
+          kind: variant.kind,
+          source: variant.source,
+        }))
+      }
       if (embed?.ok) {
         entries.push(buildSubtitleEntry({
           canonicalId, targetLang,
@@ -1081,6 +1436,13 @@ function buildAddonForConfig(userConfig) {
           suffix: 'embedded',  // "Türkçe (AI · embedded)"
         }))
         log('EMBED_INCLUDED', `returning catalog (${source || 'unknown'}) + embedded`)
+      } else if (embed && embed.ok === false && EMBED_REASON_TO_PLACEHOLDER_KIND[embed.reason]) {
+        // Visible skip — file too large, image-only subs, no torrent.
+        // Surface as a labeled placeholder so the user knows WHY embed
+        // didn't ship, rather than seeing a forever-pending "extracting".
+        const phKind = EMBED_REASON_TO_PLACEHOLDER_KIND[embed.reason]
+        entries.push(buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind: phKind }))
+        log('EMBED_SKIP_VISIBLE', `${canonicalId} reason=${embed.reason}, surfacing as ${phKind} placeholder`)
       } else if (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token && EMBED_INFLIGHT.has(canonicalId)) {
         // Embed still running — add a status placeholder so the user can
         // see "MKV çıkarılıyor (2-5 dk)" in the picker. They'll know to
@@ -1112,6 +1474,21 @@ function buildAddonForConfig(userConfig) {
               suffix: 'embedded',
             })],
             cacheMaxAge: 86400,
+          }
+        }
+        // Visible-skip from embed (too_large / no_text_subs / no_torrent) —
+        // catalog failed too, so this is the user's ONLY signal. Surface
+        // both the catalog-failure placeholder AND the embed-skip placeholder
+        // so the user gets a complete picture.
+        if (embed && embed.ok === false && EMBED_REASON_TO_PLACEHOLDER_KIND[embed.reason]) {
+          const phKind = EMBED_REASON_TO_PLACEHOLDER_KIND[embed.reason]
+          log('EMBED_LAST_HOPE_SKIP', `${canonicalId} reason=${embed.reason}, surfacing as ${phKind} placeholder`)
+          return {
+            subtitles: [
+              buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind: 'no_source' }),
+              buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind: phKind }),
+            ],
+            cacheMaxAge: 60,
           }
         }
         log('EMBED_LAST_HOPE_FAIL', `catalog AND embed both failed for ${canonicalId}`)

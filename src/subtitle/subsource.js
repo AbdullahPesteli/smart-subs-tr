@@ -275,4 +275,120 @@ async function testKey({ apiKey }) {
   }
 }
 
-module.exports = { fetchSubtitle, testKey, id: 'subsource', name: 'SubSource' }
+// Fetch top N distinct subtitle variants for the requested imdb id +
+// language. Same matching logic as fetchSubtitle but returns up to N
+// release variants instead of just the top-ranked one. De-duplicates by
+// subtitleId (same upload can't appear twice). Used by the addon's
+// smart-skip path for opensubtitles PRO-style multi-entry surfacing.
+async function fetchMultipleSubtitles({ state, type, imdbId, season, episode, sourceLang, filenameHint, limit }) {
+  const apiKey = state?.apiKey
+  if (!apiKey) return []
+  const maxResults = Math.max(1, Math.min(10, limit || 3))
+  const timeoutMs = state?.providerTimeoutMs || 12_000
+  const language = LANG_FULL[(sourceLang || 'en').toLowerCase()] || 'english'
+  const ssType = type === 'series' ? 'series' : 'movie'
+
+  // Step 1: imdb → movieId
+  const searchParams = new URLSearchParams({
+    searchType: 'imdb', imdb: imdbId, type: ssType,
+  })
+  if (ssType === 'series' && season != null) searchParams.set('season', String(season))
+  const searchRes = await safeFetch(`${BASE}/movies/search?${searchParams}`, {
+    headers: authHeaders(apiKey),
+  }, { provider: 'subsource', timeoutMs })
+  if (!searchRes.ok) return []
+  const searchJson = await searchRes.json()
+  const movies = Array.isArray(searchJson?.data) ? searchJson.data : []
+  if (!searchJson?.success || movies.length === 0) return []
+  const movie = movies[0]
+  const movieId = movie.movieId
+  if (movieId == null) return []
+
+  // Step 2: list subtitles, sorted by rating
+  const subParams = new URLSearchParams({
+    movieId: String(movieId), language, sort: 'rating',
+  })
+  const subsRes = await safeFetch(`${BASE}/subtitles?${subParams}`, {
+    headers: authHeaders(apiKey),
+  }, { provider: 'subsource', timeoutMs })
+  if (!subsRes.ok) return []
+  const subsJson = await subsRes.json()
+  let subs = Array.isArray(subsJson?.data) ? subsJson.data : []
+  if (subs.length === 0) return []
+
+  // Series episode filter (same logic as fetchSubtitle)
+  if (ssType === 'series' && season != null && episode != null) {
+    const s = String(season).padStart(2, '0'), sn = String(season)
+    const e = String(episode).padStart(2, '0'), en = String(episode)
+    const patterns = [`s${s}e${e}`, `s${sn}e${e}`, `s${s}e${en}`, `s${sn}e${en}`]
+    const matches = subs.filter(sub => {
+      const haystack = (
+        (Array.isArray(sub.releaseInfo) ? sub.releaseInfo.join(',') : String(sub.releaseInfo || '')) +
+        ' ' + String(sub.commentary || '')
+      ).toLowerCase()
+      return patterns.some(p => haystack.includes(p))
+    })
+    if (matches.length === 0) return []
+    subs = matches
+  }
+
+  // Re-rank: release-matched first if filename hint provided, then rating-order
+  if (filenameHint) {
+    const tag = extractReleaseTag(filenameHint)
+    if (tag) {
+      const matched = []
+      const unmatched = []
+      for (const s of subs) {
+        const rel = (Array.isArray(s.releaseInfo) ? s.releaseInfo.join(',') : '').toLowerCase()
+        if (rel.includes(tag)) matched.push(s)
+        else unmatched.push(s)
+      }
+      subs = [...matched, ...unmatched]
+    }
+  }
+
+  // De-dup by subtitleId, take top N
+  const seen = new Set()
+  const picks = []
+  for (const sub of subs) {
+    const key = String(sub.subtitleId || '')
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    picks.push(sub)
+    if (picks.length >= maxResults) break
+  }
+
+  // Step 3: download each ZIP in parallel, extract .srt
+  const downloads = await Promise.allSettled(picks.map(async (pick) => {
+    const subId = pick.subtitleId
+    const dlRes = await safeFetch(`${BASE}/subtitles/${encodeURIComponent(subId)}/download`, {
+      headers: { 'X-API-Key': apiKey, 'User-Agent': 'SmartSubsTR/1.1.0' },
+    }, { provider: 'subsource', timeoutMs, allowAnyPublicHost: true })
+    if (!dlRes.ok) throw new Error(`download ${dlRes.status}`)
+    const buf = await dlRes.buffer()
+    const srtBuf = extractSrtFromZipBuffer(buf, { preferUtf: true }) || buf
+    const releaseTag = Array.isArray(pick.releaseInfo) && pick.releaseInfo[0]
+      ? String(pick.releaseInfo[0]).slice(0, 40).replace(/[^a-zA-Z0-9.-]/g, '-')
+      : `id${subId}`
+    return {
+      srtText: decodeBufferToUtf8(srtBuf),
+      language: sourceLang || 'en',
+      // Append the release tag so multiple SubSource entries in the same
+      // response have distinct labels (e.g. "subsource-YTS",
+      // "subsource-BluRay"). Without this, all entries collide at
+      // "Türkçe (TR · subsource)" and the picker may dedupe them.
+      source: `subsource-${releaseTag}`,
+      meta: {
+        movieId, subtitleId: subId,
+        releaseInfo: pick.releaseInfo,
+        downloads: pick.downloads,
+        ratingGood: pick.rating?.good,
+      },
+    }
+  }))
+  return downloads
+    .filter(d => d.status === 'fulfilled' && d.value)
+    .map(d => d.value)
+}
+
+module.exports = { fetchSubtitle, fetchMultipleSubtitles, testKey, id: 'subsource', name: 'SubSource' }

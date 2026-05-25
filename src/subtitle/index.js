@@ -106,9 +106,64 @@ function buildDispatcher(cfg) {
     return null
   }
 
+  // Fetch multiple subtitle variants ACROSS enabled providers — gives
+  // the user opensubtitles PRO-style multi-entry surfacing. Used by
+  // smart-skip path where we have native-TR matches and want to expose
+  // 3-5 different release variants so the user can pick the best sync.
+  //
+  // Strategy:
+  //   1. Query enabled providers in priority order
+  //   2. Each provider with fetchMultipleSubtitles support contributes
+  //      up to `perProvider` (default 3) variants
+  //   3. Providers without multiple support contribute their single result
+  //   4. We accumulate across providers up to `totalLimit` (default 5)
+  //   5. Stop early once we hit the total limit
+  //
+  // Returns: array of { srtText, language, source, meta } objects.
+  // Empty array if no provider returns anything.
+  async function fetchMultiple(opts) {
+    const totalLimit = Math.max(1, Math.min(10, opts.totalLimit || 5))
+    const perProvider = Math.max(1, Math.min(5, opts.perProvider || 3))
+    const { type, imdbId, season, episode, hideSDH, sourceLang, filenameHint, releaseName } = opts
+    const collected = []
+    for (const slot of enabled) {
+      if (collected.length >= totalLimit) break
+      try {
+        const sharedArgs = {
+          state: { ...slot.state, providerTimeoutMs },
+          type, imdbId, season, episode, hideSDH,
+          sourceLang: sourceLang || 'en',
+          filenameHint: filenameHint || null,
+          releaseName: releaseName || null,
+        }
+        if (typeof slot.module.fetchMultipleSubtitles === 'function') {
+          const subs = await slot.module.fetchMultipleSubtitles({ ...sharedArgs, limit: perProvider })
+          if (Array.isArray(subs) && subs.length > 0) {
+            for (const sub of subs) {
+              if (sub?.srtText) collected.push(sub)
+              if (collected.length >= totalLimit) break
+            }
+            console.log(`[SUB] ${slot.id} returned ${subs.length} variants (multi mode)`)
+          }
+        } else {
+          // Fallback: single-fetch providers contribute one entry each
+          const single = await slot.module.fetchSubtitle(sharedArgs)
+          if (single?.srtText) {
+            collected.push(single)
+            console.log(`[SUB] ${slot.id} returned 1 entry (single mode — multi not implemented)`)
+          }
+        }
+      } catch (err) {
+        console.warn(`[SUB-MULTI] ${slot.id} threw: ${err.message}; continuing`)
+      }
+    }
+    return collected
+  }
+
   return {
     enabled: enabled.map(s => ({ id: s.id, name: s.module.name })),
     fetchSubtitle: fetchAny,
+    fetchMultiple,
   }
 }
 

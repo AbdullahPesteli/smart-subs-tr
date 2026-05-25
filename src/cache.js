@@ -53,6 +53,91 @@ function getCachePath(stremioId, targetLang, extra) {
   return path.join(CACHE_DIR, buildCacheKey(stremioId, targetLang, extra))
 }
 
+// === Cross-user content-hash cache (for embedded MKV subs) ===
+//
+// MKV extraction is expensive (10s-2min download + parse + AI translate).
+// But the SOURCE content for a given (infohash, fileIdx) is byte-identical
+// across all users — RD/Premiumize/AllDebrid hand the same .mkv to whoever
+// asks. So the EXTRACTED subtitle (before AI translation) is also identical.
+//
+// We cache the FINAL translated SRT keyed by (infohash, fileIdx, targetLang,
+// translatorTag). First user pays the extraction+translation cost; every
+// subsequent user with the same content gets the cached SRT for free —
+// regardless of whose RD token they used to find the file.
+//
+// Cache key shape: h_<sha1(infohash:fileIdx)>_<lang>__<tag>.srt
+// SHA1 prefix collapses the long infohash (40 hex chars) into a stable
+// filesystem-safe slug while still being globally unique enough that two
+// different torrents won't collide (sha1 birthday at 16 hex digits is
+// ~16 billion entries — safe for our use).
+//
+// Movies vs series:
+//   - Single-file movie torrents → fileIdx=null collapses to just infohash
+//   - Multi-file series torrents → infohash:fileIdx differentiates episodes
+function buildHashCacheKey(infoHash, fileIdx, targetLang, extra) {
+  if (!infoHash || typeof infoHash !== 'string') return null
+  const crypto = require('crypto')
+  const idPart = fileIdx != null ? `${infoHash.toLowerCase()}:${fileIdx}` : infoHash.toLowerCase()
+  const slug = 'mkv_' + crypto.createHash('sha1').update(idPart).digest('hex').slice(0, 20)
+  const langCode = String(targetLang || 'tr').toLowerCase().replace(/[^a-z0-9]/g, '')
+  const tag = extra ? `__${String(extra).replace(/[^a-zA-Z0-9_-]/g, '')}` : ''
+  return `${slug}_${langCode}${tag}.srt`
+}
+
+function getHashCachePath(infoHash, fileIdx, targetLang, extra) {
+  const key = buildHashCacheKey(infoHash, fileIdx, targetLang, extra)
+  if (!key) return null
+  return path.join(CACHE_DIR, key)
+}
+
+async function existsInHashCache(infoHash, fileIdx, targetLang, extra) {
+  const p = getHashCachePath(infoHash, fileIdx, targetLang, extra)
+  if (!p) return false
+  try { await fsp.access(p); return true }
+  catch (_) { return false }
+}
+
+async function writeToHashCache(infoHash, fileIdx, targetLang, srtContent, extra, meta) {
+  const p = getHashCachePath(infoHash, fileIdx, targetLang, extra)
+  if (!p) return null
+  await ensureCacheDirAsync()
+  const tmp = `${p}.tmp.${process.pid}.${Date.now()}`
+  await fsp.writeFile(tmp, srtContent, { encoding: 'utf8' })
+  await fsp.rename(tmp, p)
+  if (meta && typeof meta === 'object') {
+    try {
+      const metaPath = p + '.meta.json'
+      const tmpMeta = `${metaPath}.tmp.${process.pid}.${Date.now()}`
+      await fsp.writeFile(tmpMeta, JSON.stringify({ ...meta, writtenAt: Date.now() }), { encoding: 'utf8' })
+      await fsp.rename(tmpMeta, metaPath)
+    } catch (_) {}
+  }
+  return p
+}
+
+async function readFromHashCache(infoHash, fileIdx, targetLang, extra) {
+  const p = getHashCachePath(infoHash, fileIdx, targetLang, extra)
+  if (!p) return null
+  try { return await fsp.readFile(p, { encoding: 'utf8' }) }
+  catch (_) { return null }
+}
+
+// Get the public URL for a hash-cached entry. Same HMAC signing rules as
+// regular cache URLs so users can't enumerate other people's content
+// without knowing the (infohash, fileIdx) tuple upfront.
+function getHashCacheUrl(infoHash, fileIdx, targetLang, baseUrl, extra) {
+  const key = buildHashCacheKey(infoHash, fileIdx, targetLang, extra)
+  if (!key) return null
+  const base = (baseUrl || '').replace(/\/+$/, '')
+  try {
+    const secretStore = require('./secret-store')
+    const sig = secretStore.signCacheKey(key)
+    return `${base}/cache/${key}?sig=${sig}`
+  } catch (_) {
+    return `${base}/cache/${key}`
+  }
+}
+
 async function existsInCache(stremioId, targetLang, extra) {
   try {
     await fsp.access(getCachePath(stremioId, targetLang, extra))
@@ -179,4 +264,11 @@ module.exports = {
   getCacheStats,
   clearAllCache,
   deleteByFilename,
+  // Cross-user content-hash cache (MKV embed shared across users)
+  buildHashCacheKey,
+  getHashCachePath,
+  existsInHashCache,
+  writeToHashCache,
+  readFromHashCache,
+  getHashCacheUrl,
 }

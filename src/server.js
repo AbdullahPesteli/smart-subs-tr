@@ -278,6 +278,25 @@ const PLACEHOLDER_CUES = {
     { time: 0,  dur: 8, text: '🔒 Configure URL token süresi doldu' },
     { time: 8,  dur: 8, text: 'Configure sayfasını aç → Save → tekrar install' },
   ],
+  // New visible-skip placeholders for MKV embed extraction.
+  // These fire when extraction declined for a known/permanent reason —
+  // instead of pretending to be still working (extracting...), we say
+  // explicitly why we couldn't deliver an embed sub.
+  mkv_too_large: [
+    { time: 0,  dur: 8, text: '⏭️ MKV çok büyük (≥2GB) — embed extraction atlandı' },
+    { time: 8,  dur: 8, text: 'Panelde "Embed Max GB" değerini yükseltebilirsin (1.0–10.0)' },
+    { time: 16, dur: 8, text: 'Catalog\'dan AI-çevirili altyazı yine de gelmiş olmalı ↑' },
+  ],
+  mkv_no_text_subs: [
+    { time: 0,  dur: 8, text: '⏭️ MKV\'de sadece görsel altyazı (PGS/VobSub) var' },
+    { time: 8,  dur: 8, text: 'OCR henüz desteklenmiyor — embed extraction atlandı' },
+    { time: 16, dur: 8, text: 'Catalog\'dan AI-çevirili altyazı yine de gelmiş olmalı ↑' },
+  ],
+  mkv_no_torrent: [
+    { time: 0,  dur: 8, text: '⏭️ RD library\'de bu içerik için torrent yok' },
+    { time: 8,  dur: 8, text: 'Önce Omni\'de Play tuşuna bas (RD\'ye otomatik eklenir)' },
+    { time: 16, dur: 8, text: 'Sonra altyazı menüsünü tekrar aç' },
+  ],
 }
 function formatTimecode(seconds) {
   const ms = Math.floor(seconds * 1000)

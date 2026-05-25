@@ -18,13 +18,14 @@ const { decodeSubtitleBuffer: decodeBufferToUtf8 } = require('./decode')
 // (eng, tur) which threw "Invalid language format". Use the input
 // 2-letter code as-is; only normalize case.
 
-async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang }) {
+// Shared search step — used by both fetchSubtitle (top 1) and
+// fetchMultipleSubtitles (top N). Returns the raw subs array from
+// Wyzie's search endpoint (release variants from Subf2m, OpenSubtitles,
+// SubDL, Podnapisi, etc. — different uploads of the same content).
+async function searchSubs({ state, type, imdbId, season, episode, sourceLang }) {
   const apiKey = state?.apiKey
-  if (!apiKey) return null
+  if (!apiKey) return []
   const timeoutMs = state?.providerTimeoutMs
-
-  // 2-letter, lowercase. Source language codes from Stremio/our config
-  // are already 2-letter (en, tr, ja, etc.) — direct pass-through.
   const langCode = (sourceLang || 'en').toLowerCase().slice(0, 2)
   const params = new URLSearchParams({
     id: imdbId,
@@ -42,14 +43,15 @@ async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang 
     throw new Error(`Wyzie search failed (${res.status}): ${text.slice(0, 200)}`)
   }
   const json = await res.json()
-  const subs = Array.isArray(json) ? json : (json?.subtitles || [])
-  if (subs.length === 0) return null
-  const pick = subs.find(s => s?.url && /\.srt$/i.test(s.url)) || subs[0]
-  if (!pick?.url) return null
-  // Wyzie aggregator returns upstream URLs from Subf2m, OpenSubtitles,
-  // SubDL, Podnapisi, etc. — locking these to wyzie.io would reject every
-  // legit download. Allow any public host; private-IP block still active.
-  const fileRes = await safeFetch(pick.url, {}, { provider: 'wyzie', allowAnyPublicHost: true, timeoutMs })
+  return Array.isArray(json) ? json : (json?.subtitles || [])
+}
+
+// Download a single subtitle from a sub-list entry. Used by both top-1
+// and top-N flows so they normalize identically.
+async function downloadOne(sub, langCode, state) {
+  const timeoutMs = state?.providerTimeoutMs
+  if (!sub?.url) return null
+  const fileRes = await safeFetch(sub.url, {}, { provider: 'wyzie', allowAnyPublicHost: true, timeoutMs })
   if (!fileRes.ok) throw new Error(`Wyzie download failed (${fileRes.status})`)
   const buf = await fileRes.buffer()
   return {
@@ -59,9 +61,58 @@ async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang 
     // "Türkçe (TR · wyzie-charlie)" survives strict subtitle clients.
     // User report: Omni iOS truncates display name at colons, so the
     // provider name was being silently cut off in the picker.
-    source: `wyzie-${pick.source || 'unknown'}`,
-    meta: { source_provider: pick.source, url: pick.url },
+    source: `wyzie-${sub.source || 'unknown'}`,
+    meta: { source_provider: sub.source, url: sub.url },
   }
+}
+
+async function fetchSubtitle(opts) {
+  const langCode = (opts.sourceLang || 'en').toLowerCase().slice(0, 2)
+  const subs = await searchSubs(opts)
+  if (subs.length === 0) return null
+  const pick = subs.find(s => s?.url && /\.srt$/i.test(s.url)) || subs[0]
+  return downloadOne(pick, langCode, opts.state)
+}
+
+// Fetch the top N distinct subtitle variants for a given imdb id +
+// language. Used by the addon's smart-skip path to surface multiple
+// native-TR release variants (à la opensubtitles PRO showing 6 entries
+// for the same movie). Each entry corresponds to a DIFFERENT upstream
+// release group's upload — they may have different sync timings, so the
+// user benefits from being able to pick the best match for their video.
+//
+// "Distinct" here means we de-dup by upstream source (subdl, opensubs,
+// podnapisi, ...). Two YIFY uploads from the same source aren't twice
+// as useful — same translator, similar sync.
+//
+// Returns: array of { srtText, language, source, meta } objects, up to N.
+async function fetchMultipleSubtitles(opts) {
+  const limit = Math.max(1, Math.min(10, opts.limit || 3))
+  const langCode = (opts.sourceLang || 'en').toLowerCase().slice(0, 2)
+  const subs = await searchSubs(opts)
+  if (subs.length === 0) return []
+
+  // Filter to .srt entries, de-dup by source, take top N.
+  const srtSubs = subs.filter(s => s?.url && /\.srt$/i.test(s.url))
+  const pool = srtSubs.length > 0 ? srtSubs : subs
+  const seen = new Set()
+  const picks = []
+  for (const sub of pool) {
+    const sourceKey = String(sub?.source || 'unknown').toLowerCase()
+    if (seen.has(sourceKey)) continue
+    seen.add(sourceKey)
+    picks.push(sub)
+    if (picks.length >= limit) break
+  }
+
+  // Download in parallel — keeps latency bounded by slowest single
+  // download instead of summing serially. Skip rejected ones silently.
+  const results = await Promise.allSettled(
+    picks.map(s => downloadOne(s, langCode, opts.state))
+  )
+  return results
+    .filter(r => r.status === 'fulfilled' && r.value)
+    .map(r => r.value)
 }
 
 async function testKey({ apiKey }) {
@@ -117,4 +168,4 @@ async function testKey({ apiKey }) {
   return { ok: true, message: `OK. Inception için ${count} altyazı bulundu (Wyzie aggregator).` }
 }
 
-module.exports = { fetchSubtitle, testKey, id: 'wyzie', name: 'Wyzie Subs' }
+module.exports = { fetchSubtitle, fetchMultipleSubtitles, testKey, id: 'wyzie', name: 'Wyzie Subs' }

@@ -1351,6 +1351,26 @@
             </div>
           </div>
         </div>
+
+        <!-- Embed extraction tuning -->
+        <div style="margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--border);">
+          <label class="label">Embedded extraction limitleri <span style="color: var(--accent); font-size: 11px;">(MKV → SRT)</span></label>
+          <div class="hint" style="margin-top: 4px; margin-bottom: 10px;">
+            MKV içinden altyazı çıkarımı dosyayı baştan sona stream'liyor (matroska container'da subtitle block'ları her cluster'a serpilmiş — partial Range mümkün değil). Çok büyük dosyalarda extraction'ı atla, picker'da görünür "atlandı" mesajı göster.
+          </div>
+          <div class="row grid-2">
+            <div>
+              <label class="label" style="font-size: 12px;">Embed Max GB</label>
+              <input class="input" type="number" id="embedMaxGB" min="0.5" max="10" step="0.5" value="2">
+              <div class="hint">Bu boyutun üstündeki MKV'leri atla (0.5–10 GB). Default 2GB nearly tüm single-episode'ları kapsar. UHD/REMUX (4–80GB) için yükselt — ama Render bandwidth'ı yorulur.</div>
+            </div>
+            <div>
+              <label class="label" style="font-size: 12px;">Smart-Skip Variants</label>
+              <input class="input" type="number" id="smartSkipVariants" min="1" max="5" value="3">
+              <div class="hint">Hazır TR altyazı bulduğumuzda kaç release variant'ını picker'da göster (1–5). 1 = sadece en iyi sıralı; 3 = farklı release group'larından üç alternatif (opensubtitles PRO benzeri).</div>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -1875,6 +1895,8 @@ function defaultState() {
     contextTailSize: 4,
     mismatchRetries: 2,
     smartSkipTranslation: true,   // SubMaker/Subtito-style: skip AI if TR sub already exists
+    smartSkipVariants: 3,         // how many native-TR release variants to surface (opensubtitles PRO pattern)
+    embedMaxGB: 2,                // skip MKV extraction above this size (visible placeholder in picker)
     singleBatchMode: false,       // experimental: translate whole subtitle in 1 call
     autoPrewarmNext: true,        // series: pre-translate next episode in background
     // Token mode default (Upstash backend persists across Render restarts).
@@ -2003,6 +2025,8 @@ function mergeConfigInto(fresh, src) {
   fresh.contextTailSize = src.contextTailSize ?? fresh.contextTailSize
   fresh.mismatchRetries = src.mismatchRetries ?? fresh.mismatchRetries
   fresh.smartSkipTranslation = src.smartSkipTranslation ?? fresh.smartSkipTranslation
+  fresh.smartSkipVariants = src.smartSkipVariants ?? fresh.smartSkipVariants
+  fresh.embedMaxGB = src.embedMaxGB ?? fresh.embedMaxGB
   fresh.singleBatchMode = src.singleBatchMode ?? fresh.singleBatchMode
   fresh.autoPrewarmNext = src.autoPrewarmNext ?? fresh.autoPrewarmNext
   // Real-Debrid merge — preserve full object shape
@@ -2469,6 +2493,10 @@ function renderAll() {
   if (ctsEl) ctsEl.value = state.contextTailSize
   const mrEl = document.getElementById('mismatchRetries')
   if (mrEl) mrEl.value = state.mismatchRetries
+  const emgEl = document.getElementById('embedMaxGB')
+  if (emgEl) emgEl.value = state.embedMaxGB
+  const ssvEl = document.getElementById('smartSkipVariants')
+  if (ssvEl) ssvEl.value = state.smartSkipVariants
   document.querySelectorAll('[data-pref]').forEach(s => {
     const k = s.dataset.pref
     s.classList.toggle('on', !!state[k])
@@ -3061,6 +3089,31 @@ if (mrInput) {
   mrInput.addEventListener('input', e => { state.mismatchRetries = +e.target.value || 0; saveState() })
   mrInput.addEventListener('blur', e => { state.mismatchRetries = clampNumberInput(e.target, 2); saveState() })
 }
+const emgInput = document.getElementById('embedMaxGB')
+if (emgInput) {
+  emgInput.addEventListener('input', e => {
+    const v = parseFloat(e.target.value)
+    state.embedMaxGB = (Number.isFinite(v) && v >= 0.5 && v <= 10) ? v : 2
+    saveState()
+  })
+  emgInput.addEventListener('blur', e => {
+    const v = parseFloat(e.target.value)
+    state.embedMaxGB = (Number.isFinite(v) && v >= 0.5 && v <= 10) ? v : 2
+    e.target.value = state.embedMaxGB
+    saveState()
+  })
+}
+const ssvInput = document.getElementById('smartSkipVariants')
+if (ssvInput) {
+  ssvInput.addEventListener('input', e => {
+    state.smartSkipVariants = clampNumberInput(e.target, 3)
+    saveState()
+  })
+  ssvInput.addEventListener('blur', e => {
+    state.smartSkipVariants = clampNumberInput(e.target, 3)
+    saveState()
+  })
+}
 
 // Model rate-limit warning: when the user picks a model known to be
 // aggressively rate-limited on free tier (currently Gemini Pro family),
@@ -3194,6 +3247,8 @@ function projectStateToBackend() {
     contextTailSize: state.contextTailSize,
     mismatchRetries: state.mismatchRetries,
     smartSkipTranslation: state.smartSkipTranslation !== false,
+    smartSkipVariants: Math.max(1, Math.min(10, Number(state.smartSkipVariants) || 3)),
+    embedMaxGB: Math.max(0.5, Math.min(10, Number(state.embedMaxGB) || 2)),
     singleBatchMode: !!state.singleBatchMode,
     autoPrewarmNext: state.autoPrewarmNext !== false,
     // Full provider state — this is the canonical config now; flat fields

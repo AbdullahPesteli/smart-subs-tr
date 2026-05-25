@@ -68,6 +68,14 @@ const DEFAULTS = Object.freeze({
     mediafusionManifestUrl: '',
   },
 
+  // Max MKV file size (in GB) we'll attempt to extract embedded subs
+  // from. Above this, runEmbedExtraction declines with reason='too_large'
+  // and surfaces a labeled placeholder ("MKV çok büyük") in the picker
+  // instead of silently spinning for 10+ min. 2 GB covers nearly all
+  // single-episode MKVs + most BluRay films; UHD/REMUX (4-80GB) is opt-in.
+  // Range: 0.5 – 10.0 GB. Default: 2 GB.
+  embedMaxGB: 2,
+
   // Stream-source provider preferences. Dispatcher tries enabled sources
   // in priority order (aiostreams → mediafusion → torrentio); first
   // non-empty result wins. All Stremio addons share the same protocol
