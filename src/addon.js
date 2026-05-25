@@ -91,7 +91,7 @@ function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind }) {
     translating: '⏳ Çevriliyor — 1-2 dk içinde tekrar aç',
     extracting: '⏳ MKV çıkarılıyor — bekle + tekrar aç',
     no_source: '❌ Altyazı kaynağı yok — config kontrol',
-    no_streams: '❌ Stream kaynağı yok — AIOStreams URL ekle',
+    no_streams: '❌ Stream yok veya rate-limit — bekle/play et',
     no_translation: '⚠️ Çeviri sağlayıcısı kapalı — Gemini aç',
     partial_translation: '⚠️ Çeviri yarım kaldı — 3-4 Gemini key ekle',
     token_expired: '🔒 Token expired — re-install et',

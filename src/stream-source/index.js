@@ -58,25 +58,56 @@ function buildDispatcher(userConfig) {
         })
     } catch (_) {}
 
+    // Filter out placeholder/error-marker streams returned by free
+    // elfhosted-tier addons when their upstream sources are rate-limited.
+    // Example: AIOStreams sometimes returns a single fake stream with
+    // filename "AIOStreams public rate-limit exceeded 🐢" (sd, no infoHash)
+    // instead of a real torrent list. Counting it as a valid hit would
+    // make the dispatcher SKIP fallback sources (MF, Torrentio) even
+    // though we got no usable stream.
+    function isPlaceholderStream(s) {
+      const name = String(s?.filename || s?.releaseName || '').toLowerCase()
+      if (!name) return false
+      return /(🐢|rate.?limit|exceeded|no streams found|public.+limit)/i.test(name)
+    }
+    function realStreams(arr) {
+      if (!Array.isArray(arr)) return []
+      return arr.filter(s => !isPlaceholderStream(s))
+    }
+
     // 1. AIOStreams — broadest coverage when configured
     if (aioManifestUrl) {
       const r = await mediafusion.probeStreams({ ...opts, manifestUrl: aioManifestUrl })
-      tried.push({ source: 'aiostreams', host: r.host, reason: r.reason, count: r.streams.length })
-      if (r.streams.length > 0) return { ...r, sourceUsed: 'aiostreams', tried }
+      const valid = realStreams(r.streams)
+      tried.push({
+        source: 'aiostreams', host: r.host, reason: r.reason,
+        count: r.streams.length, validCount: valid.length,
+        ...(r.streams.length > valid.length ? { skipped: 'placeholder/rate-limit markers' } : {}),
+      })
+      if (valid.length > 0) return { ...r, streams: valid, sourceUsed: 'aiostreams', tried }
     }
 
     // 2. MediaFusion — direct option for users who set it up specifically
     if (mfManifestUrl) {
       const r = await mediafusion.probeStreams({ ...opts, manifestUrl: mfManifestUrl })
-      tried.push({ source: 'mediafusion', host: r.host, reason: r.reason, count: r.streams.length })
-      if (r.streams.length > 0) return { ...r, sourceUsed: 'mediafusion', tried }
+      const valid = realStreams(r.streams)
+      tried.push({
+        source: 'mediafusion', host: r.host, reason: r.reason,
+        count: r.streams.length, validCount: valid.length,
+        ...(r.streams.length > valid.length ? { skipped: 'placeholder/rate-limit markers' } : {}),
+      })
+      if (valid.length > 0) return { ...r, streams: valid, sourceUsed: 'mediafusion', tried }
     }
 
     // 3. Torrentio fallback — works on self-hosted / non-Render deploys
     if (enableTorrentio) {
       const r = await torrentio.probeStreams(opts)
-      tried.push({ source: 'torrentio', reason: r.reason, count: r.streams.length })
-      if (r.streams.length > 0) return { ...r, sourceUsed: 'torrentio', tried }
+      const valid = realStreams(r.streams)
+      tried.push({
+        source: 'torrentio', reason: r.reason,
+        count: r.streams.length, validCount: valid.length,
+      })
+      if (valid.length > 0) return { ...r, streams: valid, sourceUsed: 'torrentio', tried }
     }
 
     return { streams: [], reason: 'all_sources_empty', tried }

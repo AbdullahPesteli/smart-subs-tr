@@ -247,9 +247,9 @@ const PLACEHOLDER_CUES = {
     { time: 16, dur: 8, text: 'Subtitle providers en az birini etkinleştir' },
   ],
   no_streams: [
-    { time: 0,  dur: 8, text: '❌ Stream kaynağı bulunamadı (Torrentio Cloudflare-block)' },
-    { time: 8,  dur: 8, text: 'Panelde AIOStreams veya MediaFusion manifest URL ekle' },
-    { time: 16, dur: 8, text: 'Real-Debrid token + manifest URL gerekli' },
+    { time: 0,  dur: 8, text: '❌ Stream kaynağı bulunamadı veya rate-limit yedi' },
+    { time: 8,  dur: 8, text: 'AIO/MF public instance throttle olabilir, biraz bekleyip dene' },
+    { time: 16, dur: 8, text: 'RD\'de bu video yoksa: önce Omni\'de Play tuşuna bas (RD library\'e eklenir)' },
   ],
   no_translation: [
     { time: 0,  dur: 8, text: '⚠️ Çeviri sağlayıcısı aktif değil' },
