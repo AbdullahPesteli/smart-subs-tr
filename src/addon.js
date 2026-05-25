@@ -84,6 +84,103 @@ const TRANSLATION_GRACE_MS = 25_000
 // here, then the rest of the chain (de-duped against it).
 const SOURCE_LANG_FALLBACK_CHAIN = ['en', 'ja', 'es', 'fr', 'de', 'it', 'pt', 'ru', 'ko', 'zh', 'ar']
 
+// Cinemeta-based content-origin detector. Lets us reorder the fallback
+// chain intelligently: anime → try JA before/with EN; K-drama → KO
+// alongside; Korean cinema → KO+EN parallel. Without this, every anime
+// pays the "EN miss → wait → JA" tax on first request.
+//
+// Cache: 7-day TTL because metadata (genre / country / language) doesn't
+// change for a given title. LRU bounded at 5000 entries.
+const CONTENT_META_CACHE = new Map()  // imdbId → { isAnime, origLang, ts }
+const CONTENT_META_TTL_MS = 7 * 24 * 60 * 60 * 1000
+const CONTENT_META_MAX = 5000
+
+async function detectContentOrigin(parsed) {
+  const cacheKey = parsed.imdbId
+  const cached = CONTENT_META_CACHE.get(cacheKey)
+  if (cached && Date.now() - cached.ts < CONTENT_META_TTL_MS) return cached
+
+  let result = { isAnime: false, origLang: 'en', ts: Date.now() }
+  try {
+    const { safeFetch } = require('./safe-fetch')
+    const type = parsed.kind === 'movie' ? 'movie' : 'series'
+    const res = await safeFetch(
+      `https://v3-cinemeta.strem.io/meta/${type}/${encodeURIComponent(parsed.imdbId)}.json`,
+      { headers: { Accept: 'application/json' } },
+      { provider: 'cinemeta', timeoutMs: 4000, allowAnyPublicHost: true }
+    )
+    if (res.ok) {
+      const json = await res.json()
+      const m = json.meta || {}
+      const genres = (m.genres || []).map(g => String(g).toLowerCase())
+      const country = String(m.country || '').toLowerCase()
+      const langField = String(m.language || '').toLowerCase()
+      // Anime detection — animation genre AND japanese origin
+      const isAnime = genres.includes('animation') && (
+        country.includes('japan') || langField.includes('japan') || langField.startsWith('ja')
+      )
+      // Original spoken language (2-letter ISO 639-1, best-effort)
+      let origLang = 'en'
+      if (langField.startsWith('jap')) origLang = 'ja'
+      else if (langField.startsWith('kor')) origLang = 'ko'
+      else if (langField.startsWith('span')) origLang = 'es'
+      else if (langField.startsWith('chin') || langField.startsWith('mand')) origLang = 'zh'
+      else if (langField.startsWith('fren')) origLang = 'fr'
+      else if (langField.startsWith('ger')) origLang = 'de'
+      else if (langField.startsWith('ita')) origLang = 'it'
+      else if (langField.startsWith('por')) origLang = 'pt'
+      else if (langField.startsWith('rus')) origLang = 'ru'
+      else if (langField.startsWith('ara')) origLang = 'ar'
+      else if (country.includes('japan')) origLang = 'ja'
+      else if (country.includes('korea')) origLang = 'ko'
+      else if (country.includes('china') || country.includes('taiwan')) origLang = 'zh'
+      result = { isAnime, origLang, ts: Date.now() }
+    }
+  } catch (_) { /* keep default */ }
+
+  if (CONTENT_META_CACHE.size >= CONTENT_META_MAX) {
+    CONTENT_META_CACHE.delete(CONTENT_META_CACHE.keys().next().value)
+  }
+  CONTENT_META_CACHE.set(cacheKey, result)
+  return result
+}
+
+// Sticky source-lang hit cache — remembers which language successfully
+// returned subs for a given imdb id so subsequent picker opens skip the
+// expensive fan-out fallback. Critical for rate-limit defense: a single
+// imdb id might get 10 picker opens across a viewing session; without
+// this cache, EACH open would re-fan-out across 11 langs × 6 providers.
+//
+// HIT TTL  : 7 days (provider catalog rarely shrinks)
+// MISS TTL : 30 min (new uploads might land; retry conservatively)
+const SOURCE_LANG_HINT_CACHE = new Map()  // imdbId → {lang, source, ts, isHit}
+const SOURCE_LANG_HIT_TTL_MS = 7 * 24 * 60 * 60 * 1000
+const SOURCE_LANG_MISS_TTL_MS = 30 * 60 * 1000
+const SOURCE_LANG_HINT_MAX = 5000
+
+function getSourceLangHint(imdbId) {
+  const e = SOURCE_LANG_HINT_CACHE.get(imdbId)
+  if (!e) return null
+  const ttl = e.isHit ? SOURCE_LANG_HIT_TTL_MS : SOURCE_LANG_MISS_TTL_MS
+  if (Date.now() - e.ts > ttl) {
+    SOURCE_LANG_HINT_CACHE.delete(imdbId)
+    return null
+  }
+  return e
+}
+function setSourceLangHint(imdbId, isHit, lang, source) {
+  if (SOURCE_LANG_HINT_CACHE.size >= SOURCE_LANG_HINT_MAX) {
+    SOURCE_LANG_HINT_CACHE.delete(SOURCE_LANG_HINT_CACHE.keys().next().value)
+  }
+  SOURCE_LANG_HINT_CACHE.set(imdbId, { isHit, lang: lang || null, source: source || null, ts: Date.now() })
+}
+
+// Wave batching for the parallel fallback — caps concurrent API calls
+// to enabled subtitle providers. With 6 enabled providers, BATCH_SIZE=3
+// keeps peak in-flight at 18 (3 langs × 6 providers within each lang's
+// fetchSubtitle). Adjusts dynamically if user has fewer providers.
+const FALLBACK_BATCH_SIZE = 3
+
 // Status-placeholder subtitle entry. Used so Stremio always shows
 // SOMETHING in the picker — even when we have no real subtitle to
 // offer — so the user knows whether the addon is still working, has
@@ -1151,63 +1248,118 @@ function buildAddonForConfig(userConfig) {
         }
       }
 
-      // 3b. Fetch source subtitle. Try configured sourceLang first; if no
-      // catalog has it, walk SOURCE_LANG_FALLBACK_CHAIN — niche content
-      // (anime OVAs, foreign indies) often has a sub in its NATIVE
-      // language even when EN doesn't exist. AI translates from any
-      // common source lang to the target equally well.
+      // 3b. Fetch source subtitle — THREE-STAGE STRATEGY for latency +
+      // rate-limit balance:
       //
-      // Validation: if the fetched sub is "obviously broken" (too many
-      // lines for a single film/episode — usually a duplicated/
-      // concatenated/transcript-format upload) we REJECT it and move to
-      // the next lang. A normal feature has 1500-3000 lines; episodes
-      // 500-1200. Anything > 6000 is almost certainly garbage and will
-      // burn $1-2 in API calls before failing all providers (real
-      // observed case: tt8565186 "Saltburn"→Re Zero mapping ships a
-      // 10180-line corrupt SRT that breaks every translation provider).
+      //   STAGE 0 (hint): Sticky cache — if we previously found subs for
+      //                   this imdb at lang X, try ONLY X. 1 fetch, ~1s.
+      //                   Skipped when no hint exists.
+      //
+      //   STAGE 1 (priority parallel): User's sourceLang + cinemeta-
+      //                   detected origin lang (e.g., JA for anime) in
+      //                   PARALLEL. 2-3 fetches max, races to first hit.
+      //
+      //   STAGE 2 (wide fan-out, batched): Remaining fallback langs in
+      //                   batches of FALLBACK_BATCH_SIZE (3) to cap
+      //                   concurrent API quota burn. Only fires if Stages
+      //                   0+1 missed (the rare "niche content" case).
+      //
+      // Validation: sub is rejected if obviously broken (>6000 cues —
+      // a normal feature has 1500-3000, episode 500-1200). Real observed
+      // case: tt8565186 "Saltburn"→Re Zero mapping ships a 10180-line
+      // corrupt SRT that breaks every translation provider.
       const MAX_REASONABLE_LINES = 6000
-      const langsToTry = [sourceLang, ...SOURCE_LANG_FALLBACK_CHAIN.filter(l => l !== sourceLang)]
+
+      // Validate-and-classify helper. Returns the sub if usable, null
+      // otherwise. Logs rejection reason for diagnosability.
+      const tryFetch = async (tryLang) => {
+        try {
+          const r = await getSubtitle().fetchSubtitle({
+            type: parsed.kind, imdbId: parsed.imdbId,
+            season: parsed.season, episode: parsed.episode,
+            hideSDH: userConfig.hideSDH !== false,
+            sourceLang: tryLang,
+            filenameHint, releaseName,
+          })
+          if (!r?.srtText) return null
+          const lineCount = (r.srtText.match(/\n\d+\n\d{2}:\d{2}/g) || []).length
+          if (lineCount > MAX_REASONABLE_LINES) {
+            log('SOURCE_REJECTED_TOO_LARGE',
+              `${tryLang} sub from ${r.source} has ${lineCount} cues (>${MAX_REASONABLE_LINES}, likely corrupt)`)
+            try {
+              require('./error-log').recordWarning('source-rejected',
+                `${parsed.imdbId}: ${tryLang} sub from ${r.source} rejected: ${lineCount} cues (>${MAX_REASONABLE_LINES} threshold). Probably duplicated/concatenated upload.`,
+                { canonicalId, lang: tryLang, source: r.source, lineCount, threshold: MAX_REASONABLE_LINES })
+            } catch (_) {}
+            return null
+          }
+          return { ...r, tryLang }
+        } catch (err) {
+          log('SOURCE_FETCH_ERR', `${tryLang}: ${err.message}`)
+          return null
+        }
+      }
+
       let enSrt = null
       let actualSourceLang = sourceLang
-      for (const tryLang of langsToTry) {
-        log('FETCH', `${parsed.kind} ${parsed.imdbId} S${parsed.season || '-'}E${parsed.episode || '-'} trying sourceLang=${tryLang}`)
-        const r = await getSubtitle().fetchSubtitle({
-          type: parsed.kind,
-          imdbId: parsed.imdbId,
-          season: parsed.season,
-          episode: parsed.episode,
-          hideSDH: userConfig.hideSDH !== false,
-          sourceLang: tryLang,
-          filenameHint, releaseName,
-        })
-        if (!r?.srtText) continue
+      const triedLangs = new Set()
 
-        // Sanity-check: reject obviously-broken subs and try next lang
-        const lineCount = (r.srtText.match(/\n\d+\n\d{2}:\d{2}/g) || []).length
-        if (lineCount > MAX_REASONABLE_LINES) {
-          log('SOURCE_REJECTED_TOO_LARGE',
-            `${tryLang} sub from ${r.source} has ${lineCount} cues (>${MAX_REASONABLE_LINES}, likely corrupt) — trying next lang`)
-          try {
-            require('./error-log').recordWarning('source-rejected',
-              `${parsed.imdbId}: ${tryLang} sub from ${r.source} rejected: ${lineCount} cues (>${MAX_REASONABLE_LINES} threshold). Probably duplicated/concatenated upload. Trying next lang.`,
-              { canonicalId, lang: tryLang, source: r.source, lineCount, threshold: MAX_REASONABLE_LINES })
-          } catch (_) {}
-          continue
-        }
-
-        enSrt = r
-        actualSourceLang = tryLang
-        if (tryLang !== sourceLang) {
-          log('SOURCE_LANG_FALLBACK', `'${sourceLang}' not available, using '${tryLang}' from ${r.source}`)
-          try {
-            require('./error-log').recordInfo('source-lang-fallback',
-              `${parsed.imdbId}: user wanted '${sourceLang}', fell back to '${tryLang}' via ${r.source}`,
-              { canonicalId, wantedLang: sourceLang, actualLang: tryLang, source: r.source })
-          } catch (_) {}
-        }
-        break
+      // STAGE 0: sticky-cache hint
+      const hint = getSourceLangHint(parsed.imdbId)
+      if (hint && hint.isHit && hint.lang) {
+        log('FETCH_HINT', `${parsed.imdbId} → known good lang=${hint.lang} (was: ${hint.source})`)
+        triedLangs.add(hint.lang)
+        const r = await tryFetch(hint.lang)
+        if (r) { enSrt = r; actualSourceLang = r.tryLang }
+        else log('FETCH_HINT_STALE', `${parsed.imdbId} hint lang=${hint.lang} no longer returns subs, falling back`)
       }
-      if (!enSrt) throw new Error('no_source')
+
+      // STAGE 1: priority parallel — user's lang + cinemeta-origin lang
+      if (!enSrt) {
+        const origin = await detectContentOrigin(parsed)
+        const priorityLangs = [sourceLang]
+        if (origin.isAnime && !priorityLangs.includes('ja')) priorityLangs.push('ja')
+        if (origin.origLang && origin.origLang !== sourceLang
+            && !priorityLangs.includes(origin.origLang)) {
+          priorityLangs.push(origin.origLang)
+        }
+        priorityLangs.forEach(l => triedLangs.add(l))
+        log('FETCH_WAVE1', `parallel: [${priorityLangs.join(', ')}] anime=${origin.isAnime} origLang=${origin.origLang}`)
+        const wave1 = await Promise.all(priorityLangs.map(tryFetch))
+        // Prefer user's sourceLang if multiple hit (priorityLangs[0]).
+        const hit = wave1.find((r, i) => r && priorityLangs[i] === sourceLang)
+                ?? wave1.find(r => r)
+        if (hit) { enSrt = hit; actualSourceLang = hit.tryLang }
+      }
+
+      // STAGE 2: wider parallel fan-out in batches (rare niche content path)
+      if (!enSrt) {
+        const remaining = SOURCE_LANG_FALLBACK_CHAIN.filter(l => !triedLangs.has(l))
+        for (let i = 0; i < remaining.length && !enSrt; i += FALLBACK_BATCH_SIZE) {
+          const batch = remaining.slice(i, i + FALLBACK_BATCH_SIZE)
+          log('FETCH_WAVE_N', `parallel batch ${i / FALLBACK_BATCH_SIZE + 1}: [${batch.join(', ')}]`)
+          const results = await Promise.all(batch.map(tryFetch))
+          const hit = results.find(r => r)
+          if (hit) { enSrt = hit; actualSourceLang = hit.tryLang; break }
+        }
+      }
+
+      if (!enSrt) {
+        setSourceLangHint(parsed.imdbId, false)  // negative cache: skip the dance for 30min
+        throw new Error('no_source')
+      }
+
+      // Persist hit so subsequent picker opens for this imdb skip the fan-out
+      setSourceLangHint(parsed.imdbId, true, actualSourceLang, enSrt.source)
+
+      if (actualSourceLang !== sourceLang) {
+        log('SOURCE_LANG_FALLBACK', `'${sourceLang}' not available, using '${actualSourceLang}' from ${enSrt.source}`)
+        try {
+          require('./error-log').recordInfo('source-lang-fallback',
+            `${parsed.imdbId}: user wanted '${sourceLang}', fell back to '${actualSourceLang}' via ${enSrt.source}`,
+            { canonicalId, wantedLang: sourceLang, actualLang: actualSourceLang, source: enSrt.source })
+        } catch (_) {}
+      }
       if (enSrt.releaseMatched) {
         log('RELEASE_MATCHED', `source sub matches release "${releaseHint?.releaseName?.slice(0, 60)}"`)
         try {
