@@ -71,6 +71,19 @@ function settleOrTimeout(promise, timeoutMs) {
 // settles; user's NEXT picker open serves the real entry.
 const TRANSLATION_GRACE_MS = 25_000
 
+// Source-language fallback chain — when the user's configured sourceLang
+// (typically 'en') has NO subtitle anywhere in the catalog, we try these
+// langs in order. First non-empty hit wins; result is translated to the
+// target language by AI (which translates from any common source lang
+// equally well). Critical for niche content: a French indie, a Japanese
+// anime OVA, or a Korean B-tier drama often has subtitles in its NATIVE
+// language even when EN doesn't exist. User reported "I open lesser-
+// known stuff and nothing comes back" — this fixes that case.
+//
+// User's configured sourceLang is tried first regardless of position
+// here, then the rest of the chain (de-duped against it).
+const SOURCE_LANG_FALLBACK_CHAIN = ['en', 'ja', 'es', 'fr', 'de', 'it', 'pt', 'ru', 'ko', 'zh', 'ar']
+
 // Status-placeholder subtitle entry. Used so Stremio always shows
 // SOMETHING in the picker — even when we have no real subtitle to
 // offer — so the user knows whether the addon is still working, has
@@ -792,19 +805,39 @@ function buildAddonForConfig(userConfig) {
         }
       }
 
-      // 3b. Fetch source subtitle from configured providers (in order, first
-      //    one that returns content wins). Pass sourceLang so providers can
-      //    request the right language (Hira's finding #2).
-      log('FETCH', `${parsed.kind} ${parsed.imdbId} S${parsed.season || '-'}E${parsed.episode || '-'} sourceLang=${sourceLang}`)
-      const enSrt = await getSubtitle().fetchSubtitle({
-        type: parsed.kind,
-        imdbId: parsed.imdbId,
-        season: parsed.season,
-        episode: parsed.episode,
-        hideSDH: userConfig.hideSDH !== false,
-        sourceLang,
-        filenameHint, releaseName,
-      })
+      // 3b. Fetch source subtitle. Try configured sourceLang first; if no
+      // catalog has it, walk SOURCE_LANG_FALLBACK_CHAIN — niche content
+      // (anime OVAs, foreign indies) often has a sub in its NATIVE
+      // language even when EN doesn't exist. AI translates from any
+      // common source lang to the target equally well.
+      const langsToTry = [sourceLang, ...SOURCE_LANG_FALLBACK_CHAIN.filter(l => l !== sourceLang)]
+      let enSrt = null
+      let actualSourceLang = sourceLang
+      for (const tryLang of langsToTry) {
+        log('FETCH', `${parsed.kind} ${parsed.imdbId} S${parsed.season || '-'}E${parsed.episode || '-'} trying sourceLang=${tryLang}`)
+        const r = await getSubtitle().fetchSubtitle({
+          type: parsed.kind,
+          imdbId: parsed.imdbId,
+          season: parsed.season,
+          episode: parsed.episode,
+          hideSDH: userConfig.hideSDH !== false,
+          sourceLang: tryLang,
+          filenameHint, releaseName,
+        })
+        if (r?.srtText) {
+          enSrt = r
+          actualSourceLang = tryLang
+          if (tryLang !== sourceLang) {
+            log('SOURCE_LANG_FALLBACK', `'${sourceLang}' not available, using '${tryLang}' from ${r.source}`)
+            try {
+              require('./error-log').recordInfo('source-lang-fallback',
+                `${parsed.imdbId}: user wanted '${sourceLang}', fell back to '${tryLang}' via ${r.source}`,
+                { canonicalId, wantedLang: sourceLang, actualLang: tryLang, source: r.source })
+            } catch (_) {}
+          }
+          break
+        }
+      }
       if (!enSrt) throw new Error('no_source')
       if (enSrt.releaseMatched) {
         log('RELEASE_MATCHED', `source sub matches release "${releaseHint?.releaseName?.slice(0, 60)}"`)
@@ -827,9 +860,18 @@ function buildAddonForConfig(userConfig) {
       log('PARSED', `${blocks.length} blocks from ${enSrt.source}`)
       if (blocks.length === 0) throw new Error('empty_source')
 
+      // Pick the translation dispatcher. If the source-lang fallback
+      // chain picked a different lang than the user's configured
+      // sourceLang, we MUST rebuild a one-shot dispatcher with the
+      // actual lang so the AI's system prompt says "translate from
+      // <actualSourceLang> to <targetLang>". The cached getTranslation()
+      // was built with cfg.sourceLang at startup and can't be re-tuned.
+      const tx = actualSourceLang === sourceLang
+        ? getTranslation()
+        : translationDispatcher.buildDispatcher({ ...userConfig, sourceLang: actualSourceLang })
       const t0 = Date.now()
-      const translatedRaw = await getTranslation().translateBlocks(blocks, (done, total) => {
-        if (done === total || done % 5 === 0) log('TRANSLATING', `${done}/${total} batches`)
+      const translatedRaw = await tx.translateBlocks(blocks, (done, total) => {
+        if (done === total || done % 5 === 0) log('TRANSLATING', `${done}/${total} batches (src=${actualSourceLang})`)
       })
 
       // Second strip pass (output side) — Gemini occasionally re-introduces
@@ -864,6 +906,16 @@ function buildAddonForConfig(userConfig) {
       // sees SOMETHING), but next request will be a cache miss and
       // trigger a fresh translation attempt — usually succeeds when
       // the rate-limit that caused the failure has passed.
+      // When the source-lang fallback chain rerouted us to a different
+      // lang than the user configured, append "·from-XX" to the label
+      // so the user can SEE that the translation came from a non-default
+      // source (e.g. "Türkçe (AI · subdl · from ja)" instead of just
+      // "Türkçe (AI · subdl)"). Helpful for transparency on niche
+      // content where EN didn't exist.
+      const labelSource = actualSourceLang === sourceLang
+        ? enSrt.source
+        : `${enSrt.source}·from-${actualSourceLang}`
+
       if (translated._partialFailure) {
         const pf = translated._partialFailure
         log('PARTIAL_FAILURE_NO_CACHE',
@@ -884,23 +936,23 @@ function buildAddonForConfig(userConfig) {
         // (Stremio fetches the manifest each time, gets the new tag).
         const tempTag = cacheTag + '_partial_' + Date.now()
         await cache.writeToCache(canonicalId, targetLang, outSrt, tempTag,
-          { kind: 'AI', source: enSrt.source, partial: true })
+          { kind: 'AI', source: labelSource, partial: true, sourceLang: actualSourceLang })
         return {
           url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, tempTag),
           kind: 'AI',
-          source: enSrt.source,
+          source: labelSource,
         }
       }
 
       // Healthy translation — cache it for future requests, with provider
       // metadata so cache hits keep showing "Türkçe (AI · <source>)".
       await cache.writeToCache(canonicalId, targetLang, outSrt, cacheTag,
-        { kind: 'AI', source: enSrt.source })
+        { kind: 'AI', source: labelSource, sourceLang: actualSourceLang })
       log('CACHE_WRITE', cache.getCachePath(canonicalId, targetLang, cacheTag))
       return {
         url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag),
         kind: 'AI',
-        source: enSrt.source,
+        source: labelSource,
       }
     })()
     inflight.set(inflightKey, promise)
