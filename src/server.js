@@ -355,6 +355,59 @@ app.get('/api/version', (req, res) => {
 // see a duplicate addon). Falls through to a fresh storeConfig if the
 // token doesn't exist anymore (Upstash expiry, Render restart in
 // filesystem mode, etc.) so the user always gets a working URL back.
+// Config migration — copy the encrypted config from one token to another
+// IN PLACE. Useful when a user accidentally has two install URLs (one
+// with stale config, one with the up-to-date config) and wants the
+// stale URL to start serving the up-to-date config WITHOUT re-installing
+// the addon in their Stremio/Omni client.
+//
+// "Auth" is: caller must know BOTH tokens. Anyone holding both tokens
+// is presumed to own both configs (tokens are the credential). The
+// destination token's existing config is OVERWRITTEN — destructive.
+//
+// Request body: { fromToken, toToken }
+// Response:
+//   { ok: true, message, copiedFields }
+//   { ok: false, error }
+app.post('/api/migrate-config', async (req, res) => {
+  res.set('Cache-Control', 'no-store')
+  const { fromToken, toToken } = req.body || {}
+  if (!fromToken || !toToken) {
+    return res.status(400).json({ ok: false, error: 'fromToken + toToken required' })
+  }
+  if (fromToken === toToken) {
+    return res.status(400).json({ ok: false, error: 'tokens are identical, nothing to do' })
+  }
+  try {
+    const sourceCfg = await secretStore.retrieveConfig(fromToken)
+    if (!sourceCfg) {
+      return res.status(404).json({ ok: false, error: `source token ${fromToken.slice(0, 8)}… not found / expired` })
+    }
+    const destCfg = await secretStore.retrieveConfig(toToken)
+    if (!destCfg) {
+      return res.status(404).json({ ok: false, error: `destination token ${toToken.slice(0, 8)}… not found / expired — re-install the addon to mint it first` })
+    }
+    const ok = await secretStore.updateConfig(toToken, sourceCfg)
+    if (!ok) {
+      return res.status(500).json({ ok: false, error: 'updateConfig failed' })
+    }
+    res.json({
+      ok: true,
+      message: `Config copied from ${fromToken.slice(0, 8)}… → ${toToken.slice(0, 8)}…. Stremio/Omni picks up the new config on next subtitle request — no re-install needed.`,
+      copiedFields: {
+        translationProviders: Object.keys(sourceCfg._providers?.translation || {}).filter(k => sourceCfg._providers.translation[k]?.enabled),
+        geminiKeyCount: (sourceCfg.geminiKeys || []).filter(Boolean).length,
+        subtitleProviders: Object.keys(sourceCfg._providers?.subtitle || {}).filter(k => sourceCfg._providers.subtitle[k]?.enabled),
+        rdEnabled: !!sourceCfg.realDebrid?.enabled,
+        aiostreams: !!sourceCfg.streamSources?.aiostreams?.manifestUrl,
+        mediafusion: !!sourceCfg.streamSources?.mediafusion?.manifestUrl,
+      },
+    })
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message })
+  }
+})
+
 app.post('/api/encode', async (req, res) => {
   try {
     const cfg = req.body || {}
