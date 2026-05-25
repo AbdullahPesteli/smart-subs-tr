@@ -205,6 +205,193 @@ app.get('/:cfg/diag', async (req, res) => {
   })
 })
 
+// /:cfg/diag/probe — content-level diagnostic endpoint.
+//
+// Symptom-driven debugging tool: when a user reports "this episode
+// doesn't get subtitles", they hit this URL with the imdb id, and we
+// return a step-by-step diagnostic showing exactly what the addon did
+// (and didn't) for that input. No more "let me ssh in and tail logs"
+// — the user can self-diagnose, or paste the URL output for me.
+//
+// Returns JSON with:
+//   - input echo (parsed id, season, episode)
+//   - cinemeta meta lookup (title, genres, country, origin lang)
+//   - stream-source probe results (which sources tried, hit/miss)
+//   - cache state (catalog hit? embed hit? skip marker?)
+//   - addon handler response (the actual subtitles[] you'd get)
+//   - recent /errors entries filtered to this canonicalId
+//
+// Does NOT trigger translation work — just probes. Safe to hammer.
+//
+// URL shape:
+//   GET /:cfg/diag/probe/series/tt12345678:2:5
+//   GET /:cfg/diag/probe/movie/tt1375666
+//   GET /:cfg/diag/probe/series/tt12345678:2:5.json  (alternate)
+function diagProbeHandler(req, res) {
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+  ;(async () => {
+    const t0 = Date.now()
+    let cfg
+    try {
+      cfg = await resolveConfigFromPath(req.params.cfg)
+    } catch (err) {
+      return res.status(400).json({ ok: false, error: `config_resolve: ${err.message}` })
+    }
+
+    // Parse id from URL — accept both with and without .json suffix
+    const rawType = String(req.params.type || '').toLowerCase()
+    const rawId = decodeURIComponent(req.params.id || '').replace(/\.json$/, '')
+    if (rawType !== 'series' && rawType !== 'movie') {
+      return res.status(400).json({ ok: false, error: `bad type: ${rawType}` })
+    }
+
+    const addonModule = require('./addon')
+    const parsed = addonModule.parseStremioId(rawId)
+    if (!parsed) {
+      return res.status(400).json({ ok: false, error: `unparseable id: ${rawId}` })
+    }
+    const canonicalId = parsed.kind === 'series'
+      ? `${parsed.imdbId}:${parsed.season ?? 1}:${parsed.episode ?? 1}`
+      : parsed.imdbId
+
+    // Cache state — read-only checks, no execute
+    const cache = require('./cache')
+    const targetLang = cfg.targetLang || 'tr'
+    const sourceLang = cfg.sourceLang || 'en'
+    // Best-effort cacheTag reconstruction (matches buildAddonForConfig logic)
+    let cacheTag = 'gemini_default'
+    try {
+      const tx = cfg._providers?.translation || {}
+      for (const id of ['gemini', 'openai', 'anthropic', 'deepl', 'xai', 'deepseek', 'mistral', 'openrouter', 'cloudflare', 'gtranslate']) {
+        if (tx[id]?.enabled) {
+          cacheTag = `${id}_${(tx[id].model || '').replace(/[^a-zA-Z0-9]/g, '')}`
+          break
+        }
+      }
+    } catch (_) {}
+    const embedTag = cacheTag + '_embedded'
+
+    const [catalogExists, embedExists] = await Promise.all([
+      cache.existsInCache(canonicalId, targetLang, cacheTag),
+      cache.existsInCache(canonicalId, targetLang, embedTag),
+    ])
+    const catalogMeta = catalogExists
+      ? await cache.readMetadata(canonicalId, targetLang, cacheTag)
+      : null
+    const embedMeta = embedExists
+      ? await cache.readMetadata(canonicalId, targetLang, embedTag)
+      : null
+
+    // Cinemeta meta lookup (origin language detection)
+    let cinemetaMeta = null
+    try {
+      const { safeFetch } = require('./safe-fetch')
+      const type = parsed.kind === 'movie' ? 'movie' : 'series'
+      const r = await safeFetch(
+        `https://v3-cinemeta.strem.io/meta/${type}/${encodeURIComponent(parsed.imdbId)}.json`,
+        { headers: { Accept: 'application/json' } },
+        { provider: 'cinemeta', timeoutMs: 4000, allowAnyPublicHost: true }
+      )
+      if (r.ok) {
+        const j = await r.json()
+        const m = j.meta || {}
+        cinemetaMeta = {
+          name: m.name,
+          year: m.releaseInfo || m.year,
+          country: m.country,
+          language: m.language,
+          genres: m.genres,
+          status: m.status,
+          imdbRating: m.imdbRating,
+          // For series: confirm season/episode actually exists
+          ...(parsed.kind === 'series' && parsed.season != null && parsed.episode != null
+            ? {
+                episodeExists: (m.videos || []).some(v =>
+                  v.season === parsed.season && v.episode === parsed.episode
+                ),
+                seasonEpisodeCount: (m.videos || []).filter(v => v.season === parsed.season).length,
+              }
+            : {}
+          ),
+        }
+      } else {
+        cinemetaMeta = { error: `cinemeta_http_${r.status}` }
+      }
+    } catch (err) { cinemetaMeta = { error: err.message } }
+
+    // Stream-source probe (read-only, doesn't trigger embed extraction)
+    let streamProbe = null
+    try {
+      const streamDispatcher = require('./stream-source')
+      const dispatcher = streamDispatcher.buildDispatcher(cfg)
+      const sp = await dispatcher.probeStreams({
+        type: parsed.kind, imdbId: parsed.imdbId,
+        season: parsed.season, episode: parsed.episode,
+      })
+      streamProbe = {
+        sourceUsed: sp.sourceUsed || null,
+        streamCount: (sp.streams || []).length,
+        topStream: sp.streams?.[0] ? {
+          filename: sp.streams[0].filename,
+          quality: sp.streams[0].quality,
+          infoHash: sp.streams[0].infoHash,
+        } : null,
+        tried: sp.tried || [],
+      }
+    } catch (err) { streamProbe = { error: err.message } }
+
+    // Recent /errors filtered to this canonicalId / imdbId
+    const errorLog = require('./error-log')
+    const recentEntries = errorLog.list().filter(e => {
+      const blob = JSON.stringify(e)
+      return blob.includes(parsed.imdbId) || blob.includes(canonicalId)
+    }).slice(-20)
+
+    // Actual addon response (triggers fetch + may start translation)
+    let subtitlesResponse = null
+    let handlerErr = null
+    try {
+      const addon = getAddonForConfig(cfg)
+      if (!addon.ready) {
+        handlerErr = { ready: false, errors: addon.errors }
+      } else {
+        const baseUrl = publicBaseFromReq(req)
+        subtitlesResponse = await addon.handler({
+          type: parsed.kind, id: rawId, extra: {}, baseUrl,
+        })
+      }
+    } catch (err) { handlerErr = { error: err.message } }
+
+    res.json({
+      ok: true,
+      probeMs: Date.now() - t0,
+      input: { type: rawType, rawId, parsed, canonicalId, targetLang, sourceLang, cacheTag },
+      cinemeta: cinemetaMeta,
+      streamProbe,
+      cacheState: {
+        catalog: catalogExists ? { exists: true, meta: catalogMeta } : { exists: false },
+        embed: embedExists ? { exists: true, meta: embedMeta, isSkipMarker: !!embedMeta?.skipped } : { exists: false },
+      },
+      addonHandler: handlerErr || {
+        subtitleCount: subtitlesResponse?.subtitles?.length || 0,
+        subtitles: (subtitlesResponse?.subtitles || []).map(s => ({
+          id: s.id, lang: s.lang, name: s.name, url: s.url,
+        })),
+      },
+      recentErrors: recentEntries.map(e => ({
+        ts: e.ts, category: e.category, level: e.level,
+        message: String(e.message || '').slice(0, 200),
+      })),
+    })
+  })().catch(err => {
+    try { res.status(500).json({ ok: false, error: `unhandled: ${err.message}` }) }
+    catch (_) {}
+  })
+}
+app.get('/:cfg/diag/probe/:type/:id', diagProbeHandler)
+app.get('/:cfg/diag/probe/:type/:id.json', diagProbeHandler)
+
 function serveConfigure(req, res) {
   res.setHeader('Cache-Control', 'no-store')
   res.sendFile(path.join(__dirname, '..', 'public', 'configure.html'))

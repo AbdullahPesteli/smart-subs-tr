@@ -58,7 +58,7 @@ function extractReleaseTag(filename) {
   return null
 }
 
-async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode, hideSDH, sourceLang, timeoutMs, releaseName, filenameHint }) {
+async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode, hideSDH, sourceLang, timeoutMs, releaseName, filenameHint, moviehash, moviebytesize }) {
   const numericId = stripTtPrefix(imdbId)
   const lang = (sourceLang || 'en').toLowerCase()
   const params = new URLSearchParams({
@@ -75,6 +75,25 @@ async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode
   // OpenSubtitles boosts release-matched subs in its result ordering.
   // This is independent of the imdb_id filter — both signals combine.
   if (releaseName) params.set('query', releaseName.slice(0, 200))
+
+  // Hash-based perfect-sync lookup. When the caller supplies the
+  // OpenSubtitles 64-bit hash + filesize of the actual video file (we
+  // compute these from RD's direct URL via two Range fetches in
+  // src/opensubtitles-hash.js), OpenSubtitles returns subs that match
+  // THAT specific file's bytes — frame-accurate sync, no offset drift,
+  // even when the imdb id is wrong or missing. This is opensubtitles
+  // PRO's killer feature and the #1 differentiator we've been missing.
+  if (moviehash && /^[a-f0-9]{16}$/i.test(moviehash)) {
+    params.set('moviehash', moviehash.toLowerCase())
+    if (moviebytesize && Number(moviebytesize) > 0) {
+      params.set('moviebytesize', String(moviebytesize))
+    }
+    // moviehash_match=include tells the API to RETURN matched subs even
+    // if imdb_id doesn't match (handles the Stremio-mapped-wrong-imdb
+    // case where the hash still nails the right file). Without this,
+    // OpenSubtitles intersects hash+imdb and may return empty.
+    params.set('moviehash_match', 'include')
+  }
   const ua = userAgent || 'SmartSubsTR v1.0.0'
   const headers = { 'Api-Key': apiKey, 'User-Agent': ua, 'Accept': 'application/json' }
   const searchRes = await fetchWithRetry(`${API_BASE}/subtitles?${params}`, { headers }, { timeoutMs })
@@ -182,7 +201,7 @@ async function fetchViaV3({ type, imdbId, season, episode, sourceLang, timeoutMs
 }
 
 async function fetchSubtitle(opts) {
-  const { state, type, imdbId, season, episode, hideSDH, sourceLang, filenameHint, releaseName } = opts
+  const { state, type, imdbId, season, episode, hideSDH, sourceLang, filenameHint, releaseName, moviehash, moviebytesize } = opts
   if (!state) return null
   const impl = state.impl || (state.apiKey ? 'apikey' : 'v3')
   const timeoutMs = state.providerTimeoutMs
@@ -195,6 +214,11 @@ async function fetchSubtitle(opts) {
         // V3 (the proxy fallback) doesn't expose query params, so we
         // can't apply the hint there; only the API-key path benefits.
         filenameHint, releaseName,
+        // Day 5 hash-based perfect-sync lookup — caller (addon.js)
+        // computed these from the RD direct URL via Range fetches.
+        // Only the API-key path supports them; V3 proxy doesn't expose
+        // hash params. Falsy values are no-ops in fetchViaApiKey.
+        moviehash, moviebytesize,
       })
     }
     return await fetchViaV3({ type, imdbId, season, episode, sourceLang, timeoutMs })

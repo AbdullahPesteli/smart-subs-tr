@@ -181,6 +181,98 @@ function setSourceLangHint(imdbId, isHit, lang, source) {
 // fetchSubtitle). Adjusts dynamically if user has fewer providers.
 const FALLBACK_BATCH_SIZE = 3
 
+// === OpenSubtitles hash-based lookup ===
+//
+// Hash is the killer feature behind opensubtitles PRO's "always-finds-it"
+// reputation. We Range-fetch first+last 64KB of the user's RD direct URL,
+// compute the 64-bit OpenSubtitles hash, pass it as `moviehash` to the
+// V1 search → perfect-sync result, even when imdb id is wrong/missing
+// (Saltburn→Re Zero mapping bug class).
+//
+// Hash cache: keyed by infohash:fileIdx (same key the embed cache uses)
+// so a single hash compute serves all users sharing the same content.
+// 30-day TTL: hash is derived from file BYTES which never change.
+const RD_HASH_CACHE = new Map()  // `${infohash}:${fileIdx}` → {hash, size, ts}
+const RD_HASH_TTL_MS = 30 * 24 * 60 * 60 * 1000
+const RD_HASH_CACHE_MAX = 5000
+
+// Compute OpenSubtitles 64-bit hash from the user's RD direct URL.
+// Returns:
+//   { hash, size, fromCache } on success
+//   null when RD isn't configured / torrent miss / hash compute fails
+// Never throws. Fire-and-forget safe.
+async function resolveRdHash(parsed, userConfig, log) {
+  if (!userConfig.realDebrid?.enabled || !userConfig.realDebrid?.token) return null
+  try {
+    const matcher = require('./debrid/torrent-matcher')
+    const rd = require('./debrid/realdebrid')
+    const osHash = require('./opensubtitles-hash')
+
+    const found = await matcher.findTorrentForImdb(userConfig.realDebrid.token, {
+      imdbId: parsed.imdbId, season: parsed.season, episode: parsed.episode,
+      kind: parsed.kind,
+    })
+    if (!found?.torrent?.hash) {
+      log('HASH_NO_TORRENT', `${parsed.imdbId}: ${found?.error || 'no match'}`)
+      return null
+    }
+    const infoHash = found.torrent.hash.toLowerCase()
+
+    // Get torrent info → pick video file → derive fileIdx for cache key
+    let info = await rd.getTorrentInfo(userConfig.realDebrid.token, found.torrent.id)
+    if (!info.links || info.links.length === 0) {
+      try { await rd.selectFiles(userConfig.realDebrid.token, found.torrent.id, 'all') } catch (_) {}
+      info = await rd.getTorrentInfo(userConfig.realDebrid.token, found.torrent.id)
+    }
+    if (!Array.isArray(info.links) || info.links.length === 0) {
+      log('HASH_NO_LINKS', `${parsed.imdbId}: torrent not ready, status=${info.status}`)
+      return null
+    }
+    const selected = (info.files || []).filter(f => f.selected)
+    const videos = selected
+      .filter(f => /\.(mkv|mp4|avi|m4v|webm)$/i.test(f.path))
+      .sort((a, b) => (b.bytes || 0) - (a.bytes || 0))
+    if (videos.length === 0) return null
+    const chosen = videos[0]
+    const pathSorted = selected.slice().sort((a, b) => String(a.path).localeCompare(String(b.path)))
+    const fileIdx = Math.max(0, pathSorted.findIndex(f => f.id === chosen.id))
+
+    // Sticky cache check — same bytes, same hash, forever (30d TTL)
+    const cacheKey = `${infoHash}:${fileIdx}`
+    const cached = RD_HASH_CACHE.get(cacheKey)
+    if (cached && Date.now() - cached.ts < RD_HASH_TTL_MS) {
+      log('HASH_CACHE_HIT', `${cacheKey} → ${cached.hash}`)
+      return { hash: cached.hash, size: cached.size, fromCache: true }
+    }
+
+    // Cache miss — unrestrict link + compute hash
+    const debridLink = info.links[fileIdx] || info.links[0]
+    const unrestricted = await rd.unrestrictLink(userConfig.realDebrid.token, debridLink)
+    if (!unrestricted?.download) {
+      log('HASH_UNRESTRICT_FAIL', `${parsed.imdbId}`)
+      return null
+    }
+    const fileSize = Number(unrestricted.filesize || chosen.bytes || 0)
+    const result = await osHash.computeOpenSubtitlesHash(unrestricted.download, {
+      knownSize: fileSize > 0 ? fileSize : undefined,
+    })
+    if (RD_HASH_CACHE.size >= RD_HASH_CACHE_MAX) {
+      RD_HASH_CACHE.delete(RD_HASH_CACHE.keys().next().value)
+    }
+    RD_HASH_CACHE.set(cacheKey, { hash: result.hash, size: result.size, ts: Date.now() })
+    log('HASH_COMPUTED', `${cacheKey} → ${result.hash} (${result.elapsedMs}ms, ${result.bytesDownloaded} bytes downloaded)`)
+    try {
+      require('./error-log').recordInfo('os-hash',
+        `Computed OpenSubtitles hash for ${parsed.imdbId} (infohash ${infoHash.slice(0, 12)}…): ${result.hash} in ${result.elapsedMs}ms`,
+        { imdbId: parsed.imdbId, infoHash, fileIdx, hash: result.hash, size: result.size })
+    } catch (_) {}
+    return { hash: result.hash, size: result.size, fromCache: false }
+  } catch (err) {
+    log('HASH_FAIL', `${parsed.imdbId}: ${err.message}`)
+    return null
+  }
+}
+
 // Status-placeholder subtitle entry. Used so Stremio always shows
 // SOMETHING in the picker — even when we have no real subtitle to
 // offer — so the user knows whether the addon is still working, has
@@ -1137,6 +1229,24 @@ function buildAddonForConfig(userConfig) {
       ? startOrJoinEmbed({ parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation })
       : Promise.resolve(null)
 
+    // ✨ Parallel-fire OpenSubtitles hash compute. When RD is configured,
+    // we Range-fetch first+last 64KB of the user's actual video file and
+    // compute the 64-bit OpenSubtitles hash. Same key the embed cache
+    // uses (infohash:fileIdx) → sticky for 30 days. When the hash is
+    // ready (~3-5s for cold compute, <1s for cache hit), tryFetch passes
+    // it as `moviehash` to OpenSubtitles V1, which short-circuits its
+    // catalog lookup to a perfect-sync match — even when imdb id is
+    // wrong (Saltburn→Re Zero class) or sub only exists for a specific
+    // release group.
+    let hashRes = null
+    const hashPromise = (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token)
+      ? resolveRdHash(parsed, userConfig, log).then(r => {
+          hashRes = r
+          if (r) log('HASH_READY', `${parsed.imdbId} → moviehash=${r.hash} size=${r.size}`)
+          return r
+        }).catch(err => { log('HASH_PROMISE_ERR', err.message); return null })
+      : Promise.resolve(null)
+
     const promise = (async () => {
       // Day 2 fast-path: probe Torrentio for the top release of this
       // imdb id. Its filename is passed to subtitle providers as a hint
@@ -1175,20 +1285,24 @@ function buildAddonForConfig(userConfig) {
           const subSvc = getSubtitle()
           const fetchMulti = typeof subSvc.fetchMultiple === 'function'
             && variantsWanted > 1
+          // Pass hash hint if it's ready (set asynchronously by the
+          // parallel resolveRdHash promise above). When hash hits an
+          // OpenSubtitles result, smart-skip gets the perfect-sync
+          // TR sub in addition to whatever imdb-based search returned.
+          const sharedFetchArgs = {
+            type: parsed.kind, imdbId: parsed.imdbId,
+            season: parsed.season, episode: parsed.episode,
+            hideSDH: userConfig.hideSDH !== false,
+            sourceLang: targetLang, filenameHint, releaseName,
+            moviehash: hashRes?.hash || null,
+            moviebytesize: hashRes?.size || null,
+          }
           const tgtSubs = fetchMulti
             ? await subSvc.fetchMultiple({
-                type: parsed.kind, imdbId: parsed.imdbId,
-                season: parsed.season, episode: parsed.episode,
-                hideSDH: userConfig.hideSDH !== false,
-                sourceLang: targetLang, filenameHint, releaseName,
+                ...sharedFetchArgs,
                 totalLimit: variantsWanted, perProvider: variantsWanted,
               })
-            : await subSvc.fetchSubtitle({
-                type: parsed.kind, imdbId: parsed.imdbId,
-                season: parsed.season, episode: parsed.episode,
-                hideSDH: userConfig.hideSDH !== false,
-                sourceLang: targetLang, filenameHint, releaseName,
-              }).then(r => r ? [r] : [])
+            : await subSvc.fetchSubtitle(sharedFetchArgs).then(r => r ? [r] : [])
 
           if (tgtSubs.length > 0) {
             log('SMART_SKIP_HIT', `found ${tgtSubs.length} ${targetLang} variant(s): ${tgtSubs.map(s => s.source).join(', ')}`)
@@ -1272,6 +1386,14 @@ function buildAddonForConfig(userConfig) {
 
       // Validate-and-classify helper. Returns the sub if usable, null
       // otherwise. Logs rejection reason for diagnosability.
+      //
+      // Hash threading: if the parallel hash compute has settled by the
+      // time we fire this fetch, pass moviehash + moviebytesize so
+      // OpenSubtitles V1 can do a perfect-sync lookup. If hash isn't
+      // ready (still computing), we just don't pass it — fetch falls
+      // back to imdb-only behavior. No await on the hash promise here
+      // because we don't want to delay catalog fetches that don't need
+      // the hash.
       const tryFetch = async (tryLang) => {
         try {
           const r = await getSubtitle().fetchSubtitle({
@@ -1280,6 +1402,8 @@ function buildAddonForConfig(userConfig) {
             hideSDH: userConfig.hideSDH !== false,
             sourceLang: tryLang,
             filenameHint, releaseName,
+            moviehash: hashRes?.hash || null,
+            moviebytesize: hashRes?.size || null,
           })
           if (!r?.srtText) return null
           const lineCount = (r.srtText.match(/\n\d+\n\d{2}:\d{2}/g) || []).length
