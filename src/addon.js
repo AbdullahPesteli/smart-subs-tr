@@ -810,6 +810,16 @@ function buildAddonForConfig(userConfig) {
       // (anime OVAs, foreign indies) often has a sub in its NATIVE
       // language even when EN doesn't exist. AI translates from any
       // common source lang to the target equally well.
+      //
+      // Validation: if the fetched sub is "obviously broken" (too many
+      // lines for a single film/episode — usually a duplicated/
+      // concatenated/transcript-format upload) we REJECT it and move to
+      // the next lang. A normal feature has 1500-3000 lines; episodes
+      // 500-1200. Anything > 6000 is almost certainly garbage and will
+      // burn $1-2 in API calls before failing all providers (real
+      // observed case: tt8565186 "Saltburn"→Re Zero mapping ships a
+      // 10180-line corrupt SRT that breaks every translation provider).
+      const MAX_REASONABLE_LINES = 6000
       const langsToTry = [sourceLang, ...SOURCE_LANG_FALLBACK_CHAIN.filter(l => l !== sourceLang)]
       let enSrt = null
       let actualSourceLang = sourceLang
@@ -824,19 +834,32 @@ function buildAddonForConfig(userConfig) {
           sourceLang: tryLang,
           filenameHint, releaseName,
         })
-        if (r?.srtText) {
-          enSrt = r
-          actualSourceLang = tryLang
-          if (tryLang !== sourceLang) {
-            log('SOURCE_LANG_FALLBACK', `'${sourceLang}' not available, using '${tryLang}' from ${r.source}`)
-            try {
-              require('./error-log').recordInfo('source-lang-fallback',
-                `${parsed.imdbId}: user wanted '${sourceLang}', fell back to '${tryLang}' via ${r.source}`,
-                { canonicalId, wantedLang: sourceLang, actualLang: tryLang, source: r.source })
-            } catch (_) {}
-          }
-          break
+        if (!r?.srtText) continue
+
+        // Sanity-check: reject obviously-broken subs and try next lang
+        const lineCount = (r.srtText.match(/\n\d+\n\d{2}:\d{2}/g) || []).length
+        if (lineCount > MAX_REASONABLE_LINES) {
+          log('SOURCE_REJECTED_TOO_LARGE',
+            `${tryLang} sub from ${r.source} has ${lineCount} cues (>${MAX_REASONABLE_LINES}, likely corrupt) — trying next lang`)
+          try {
+            require('./error-log').recordWarning('source-rejected',
+              `${parsed.imdbId}: ${tryLang} sub from ${r.source} rejected: ${lineCount} cues (>${MAX_REASONABLE_LINES} threshold). Probably duplicated/concatenated upload. Trying next lang.`,
+              { canonicalId, lang: tryLang, source: r.source, lineCount, threshold: MAX_REASONABLE_LINES })
+          } catch (_) {}
+          continue
         }
+
+        enSrt = r
+        actualSourceLang = tryLang
+        if (tryLang !== sourceLang) {
+          log('SOURCE_LANG_FALLBACK', `'${sourceLang}' not available, using '${tryLang}' from ${r.source}`)
+          try {
+            require('./error-log').recordInfo('source-lang-fallback',
+              `${parsed.imdbId}: user wanted '${sourceLang}', fell back to '${tryLang}' via ${r.source}`,
+              { canonicalId, wantedLang: sourceLang, actualLang: tryLang, source: r.source })
+          } catch (_) {}
+        }
+        break
       }
       if (!enSrt) throw new Error('no_source')
       if (enSrt.releaseMatched) {
