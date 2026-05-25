@@ -3264,7 +3264,24 @@ async function buildInstall() {
   // instead of creating a new one. The install URL stays identical →
   // Stremio doesn't see a "different" addon → no duplicates → seamless.
   // Server falls back to fresh storeConfig if the token has expired.
-  if (state._installedToken && typeof state._installedToken === 'string') {
+  //
+  // PRIORITY: if the user is viewing configure FROM a /t-XXX/configure
+  // URL (i.e. they opened the page from the addon's install URL itself),
+  // ALWAYS use that URL's token as the destination — even if their
+  // LocalStorage state._installedToken points elsewhere. This fixes the
+  // multi-token drift case: user typed all the settings on one device,
+  // pressed Save → state._installedToken became token A; later opened
+  // configure from Omni's URL which had token B → without this priority
+  // the Save would update A, leaving B (what Omni actually uses) stale.
+  // With this priority, Save updates the URL you're currently on, so
+  // "the URL you arrived at" stays in sync with "the config you saved".
+  const urlPathToken = (() => {
+    const m = location.pathname.match(/^\/t-([a-f0-9]{16,})\//)
+    return m ? m[1] : null
+  })()
+  if (urlPathToken) {
+    projected.updateToken = urlPathToken
+  } else if (state._installedToken && typeof state._installedToken === 'string') {
     projected.updateToken = state._installedToken
   }
   const res = await fetch('/api/encode', {
