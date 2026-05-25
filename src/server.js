@@ -784,7 +784,12 @@ app.get('/api/prewarm/:jobId', (req, res) => {
 app.get('/:cfg/api/translation-stats', async (req, res) => {
   try {
     const userConfig = await resolveConfigFromPath(req.params.cfg)
-    const addon = buildAddonForConfig(userConfig)
+    // BUG FIX: was using buildAddonForConfig (creates fresh instance with
+    // empty stats every call). Must use getAddonForConfig so we read the
+    // SAME cached instance that actually serves subtitle requests — the
+    // one accumulating real per-provider stats. Without this, stats were
+    // always [] regardless of how many translations had run.
+    const addon = getAddonForConfig(userConfig)
     res.json({ ok: true, enabled: addon._dispatcher?.enabled || [], stats: addon._dispatcher?.getStats?.() || [] })
   } catch (err) {
     res.status(400).json({ ok: false, message: err.message })
