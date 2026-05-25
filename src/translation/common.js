@@ -26,7 +26,16 @@ If a line is just music notation (♪), an action (*sighs*), or noise — transl
 // nouns) across batch boundaries. The model is explicitly told NOT to
 // retranslate the context lines — only use them for tone reference.
 function USER_PROMPT(block, prevContext) {
-  const contextHeader = prevContext && prevContext.trim()
+  // CRITICAL FIX: prevContext was treated as a string here (prevContext.trim())
+  // but is actually an object {source, translation}. The .trim() call threw
+  // "prevContext.trim is not a function" on EVERY batch with context enabled
+  // (which is every batch except the first), failing 100% of translations
+  // across ALL providers (gemini, openai, deepl, etc.) since they all use
+  // this shared helper. User's "204/205 batches fail" mystery was THIS.
+  // Real check: does the prevContext have any usable content?
+  const hasContext = prevContext && typeof prevContext === 'object'
+    && (String(prevContext.source || '').trim() || String(prevContext.translation || '').trim())
+  const contextHeader = hasContext
     ? `--- PREVIOUS LINES (reference only — do NOT retranslate, do NOT repeat in your output) ---
 SOURCE: ${prevContext.source || '(none)'}
 TRANSLATION: ${prevContext.translation || '(not yet translated — match register from source)'}
