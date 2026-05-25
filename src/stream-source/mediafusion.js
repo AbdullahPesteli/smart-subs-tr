@@ -101,7 +101,7 @@ async function probeStreams({ manifestUrl, type, imdbId, season, episode }) {
     res = await safeFetch(url, {
       headers: {
         'Accept': 'application/json',
-        'User-Agent': 'SmartSubsTR/1.1.0 (MediaFusion probe)',
+        'User-Agent': 'SmartSubsTR/1.2.0 (MediaFusion probe)',
       },
     }, { provider: 'mediafusion', timeoutMs: DEFAULT_TIMEOUT_MS, allowAnyPublicHost: true })
   } catch (err) {
@@ -170,7 +170,7 @@ async function probeManifest(manifestUrl) {
     const res = await safeFetch(manifestUrl, {
       headers: {
         'Accept': 'application/json',
-        'User-Agent': 'SmartSubsTR/1.1.0 (manifest probe)',
+        'User-Agent': 'SmartSubsTR/1.2.0 (manifest probe)',
       },
     }, { provider: 'mediafusion', timeoutMs: DEFAULT_TIMEOUT_MS, allowAnyPublicHost: true })
     if (!res.ok) {

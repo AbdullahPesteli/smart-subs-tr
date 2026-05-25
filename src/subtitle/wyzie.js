@@ -79,7 +79,7 @@ async function testKey({ apiKey }) {
   let res
   try {
     res = await fetch(url, {
-      headers: { 'User-Agent': 'SmartSubsTR/1.1.0' },
+      headers: { 'User-Agent': 'SmartSubsTR/1.2.0' },
     })
   } catch (err) {
     return { ok: false, message: `Wyzie ulaşılamadı (${err.code || err.message}). Network kontrol et.` }

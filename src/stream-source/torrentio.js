@@ -83,7 +83,7 @@ async function probeStreams({ type, imdbId, season, episode }) {
     res = await safeFetch(url, {
       headers: {
         'Accept': 'application/json',
-        'User-Agent': 'SmartSubsTR/1.1.0 (Torrentio probe)',
+        'User-Agent': 'SmartSubsTR/1.2.0 (Torrentio probe)',
       },
     }, { provider: 'torrentio', timeoutMs: DEFAULT_TIMEOUT_MS })
   } catch (err) {

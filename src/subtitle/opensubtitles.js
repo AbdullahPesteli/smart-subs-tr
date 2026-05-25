@@ -220,7 +220,7 @@ async function testKey({ apiKey, userAgent }) {
   // only have a consumer key but didn't go through the login flow. Search
   // only needs the Api-Key header — if the key is valid we get JSON results,
   // if invalid we get 401/403 from OS.
-  const ua = userAgent || 'SmartSubsTR v1.1.0'
+  const ua = userAgent || 'SmartSubsTR v1.2.0'
   const url = `${API_BASE}/subtitles?imdb_id=1375666&languages=en&order_by=download_count&order_direction=desc`
   const res = await fetch(url, {
     headers: { 'Api-Key': apiKey, 'User-Agent': ua, 'Accept': 'application/json' },
@@ -232,7 +232,7 @@ async function testKey({ apiKey, userAgent }) {
     // Both cases land here — give the user both diagnoses.
     return {
       ok: false,
-      message: `HTTP ${res.status} — Key yanlış olabilir VEYA User-Agent ${ua === 'SmartSubsTR v1.1.0' ? '(default)' : `"${ua}"`} consumer'ında kayıtlı UA ile eşleşmiyor olabilir. Aşağıdaki "User-Agent" alanına consumer'ında kayıtlı UA'yı yazıp tekrar dene. Detay: ${body.slice(0, 120)}`,
+      message: `HTTP ${res.status} — Key yanlış olabilir VEYA User-Agent ${ua === 'SmartSubsTR v1.2.0' ? '(default)' : `"${ua}"`} consumer'ında kayıtlı UA ile eşleşmiyor olabilir. Aşağıdaki "User-Agent" alanına consumer'ında kayıtlı UA'yı yazıp tekrar dene. Detay: ${body.slice(0, 120)}`,
     }
   }
   if (!res.ok) {

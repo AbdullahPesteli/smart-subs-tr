@@ -12,7 +12,7 @@
 // to detect "addon updated"; bumping forces a manifest refresh on clients.
 // Bumping rules: PATCH for bug fixes, MINOR for new features/UI changes,
 // MAJOR for breaking config-schema changes.
-const VERSION = '1.1.0'
+const VERSION = '1.2.0'
 
 // Manifest ID is permanent — `com.smartsubs.tr` matches what existing
 // Stremio installs already have stored. Changing it would orphan every

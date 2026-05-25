@@ -21,7 +21,7 @@ const DEFAULT_TIMEOUT_MS = 15_000
 function authHeaders(token) {
   return {
     'Authorization': `Bearer ${token}`,
-    'User-Agent': 'SmartSubsTR/1.1.0 (Real-Debrid integration)',
+    'User-Agent': 'SmartSubsTR/1.2.0 (Real-Debrid integration)',
   }
 }
 

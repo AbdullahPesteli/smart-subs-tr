@@ -156,7 +156,7 @@ async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang,
   // 7. Download .srt
   const fileRes = await safeFetch(
     dlUrl,
-    { headers: { 'User-Agent': 'SmartSubsTR/1.1.0' } },
+    { headers: { 'User-Agent': 'SmartSubsTR/1.2.0' } },
     { provider: 'gestdown', timeoutMs, allowAnyPublicHost: true },
   )
   if (!fileRes.ok) throw new Error(`Gestdown download ${fileRes.status}`)
@@ -191,7 +191,7 @@ async function testKey() {
   // show. Game of Thrones has rich Turkish coverage on Addic7ed.
   try {
     const res = await fetch(`${BASE}/shows/search/breaking%20bad`, {
-      headers: { 'Accept': 'application/json', 'User-Agent': 'SmartSubsTR/1.1.0' },
+      headers: { 'Accept': 'application/json', 'User-Agent': 'SmartSubsTR/1.2.0' },
     })
     if (!res.ok) {
       return { ok: false, message: `Gestdown HTTP ${res.status}` }
