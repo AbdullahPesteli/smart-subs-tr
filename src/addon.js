@@ -701,14 +701,26 @@ function buildAddonForConfig(userConfig) {
       }
 
       // If RD is configured but embed cache doesn't exist yet, fire BG
-      // extraction so it's available on the NEXT picker open. Also add
-      // an 'extracting' placeholder so the user knows we're trying —
-      // without it they have no signal that embed is even being attempted.
+      // extraction so it's available on the NEXT picker open. Use the
+      // LIVE-URL pattern: add an entry pointing at the FUTURE embed
+      // cache file path. /cache endpoint detects the missing-file +
+      // _embedded suffix and serves the "MKV çıkarılıyor" placeholder
+      // SRT. When extraction completes and writes the cache file, the
+      // SAME URL automatically serves real content — no client-side
+      // re-pick needed.
+      //
+      // Previously used buildPlaceholderEntry with a static
+      // /placeholder/extracting/{ts}.srt URL — that URL ALWAYS served
+      // the placeholder forever, so even after embed extraction
+      // succeeded, the user clicking this entry kept seeing "MKV
+      // çıkarılıyor" text. Live URL fixes that loop.
       if (rdConfigured && !embedExists) {
         startOrJoinEmbed({ parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation })
         if (EMBED_INFLIGHT.has(canonicalId)) {
-          entries.push(buildPlaceholderEntry({
-            canonicalId, targetLang, baseUrl, kind: 'extracting',
+          entries.push(buildSubtitleEntry({
+            canonicalId, targetLang,
+            url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, embedTag),
+            suffix: 'embedded · hazırlanıyor',
           }))
         }
       }
