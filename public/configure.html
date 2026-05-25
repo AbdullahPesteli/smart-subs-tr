@@ -2923,26 +2923,31 @@ document.getElementById('targetLang').addEventListener('change', e => { state.ta
       testBtn.addEventListener('click', async () => {
         const url = (el?.value || '').trim()
         if (!url) {
-          showRdResult(false, 'Önce manifest URL gir.')
+          setStatus('Önce manifest URL gir.', 'error')
           return
         }
         if (!/^https:\/\/.+\/manifest\.json(\?.*)?$/.test(url)) {
-          showRdResult(false, 'URL formatı: https://.../manifest.json ile bitmeli')
+          setStatus('URL formatı: https://.../manifest.json ile bitmeli', 'error')
           return
         }
         testBtn.disabled = true
         const origText = testBtn.textContent
         testBtn.textContent = '⌛'
         try {
+          // Use setStatus (top-level) instead of showRdResult (inner closure):
+          // Chrome's scope resolution was failing when test fired before the
+          // RD card's setup function had fully exited — listener captured
+          // the closure but showRdResult wasn't yet visible. setStatus is
+          // declared at module top, always accessible.
           const res = await fetch('/api/test-stream-source', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ manifestUrl: url }),
           })
           const data = await res.json()
-          showRdResult(!!data.ok, data.message || (data.ok ? 'OK' : 'Test başarısız'))
+          setStatus(data.message || (data.ok ? 'OK' : 'Test başarısız'), data.ok ? 'success' : 'error')
         } catch (err) {
-          showRdResult(false, `Network: ${err.message}`)
+          setStatus(`Test hatası: ${err.message}`, 'error')
         } finally {
           testBtn.disabled = false
           testBtn.textContent = origText
