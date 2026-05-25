@@ -163,6 +163,17 @@ app.get('/:cfg/diag', async (req, res) => {
   }
   const tx = cfg._providers?.translation
   const sub = cfg._providers?.subtitle
+  // Per-provider key health check — enabled WITHOUT a key is the silent
+  // killer that makes translation fall back to Gemini-only despite the
+  // user enabling 5 other providers. Surface it explicitly so the user
+  // knows whether their fallback chain will actually fire.
+  const translationDetail = tx
+    ? Object.entries(tx).filter(([_, v]) => v?.enabled).map(([id, v]) => {
+        const hasKey = !!v.apiKey || (Array.isArray(v.apiKeys) && v.apiKeys.filter(Boolean).length > 0)
+        const keyCount = Array.isArray(v.apiKeys) ? v.apiKeys.filter(Boolean).length : (v.apiKey ? 1 : 0)
+        return { id, hasKey, keyCount, willActuallyRun: id === 'gtranslate' || hasKey }
+      })
+    : (cfg.geminiKeys?.length ? [{ id: 'gemini', hasKey: true, keyCount: cfg.geminiKeys.filter(Boolean).length, willActuallyRun: true }] : [])
   res.json({
     ok: true,
     targetLang: cfg.targetLang,
@@ -170,6 +181,8 @@ app.get('/:cfg/diag', async (req, res) => {
     translationProviders: tx
       ? Object.entries(tx).filter(([_, v]) => v?.enabled).map(([id]) => id)
       : (cfg.geminiKeys?.length ? ['gemini (legacy)'] : []),
+    translationDetail,
+    translationActuallyUsable: translationDetail.filter(p => p.willActuallyRun).map(p => p.id),
     geminiKeyCount: (cfg.geminiKeys || []).filter(Boolean).length,
     subtitleProviders: sub
       ? Object.entries(sub).filter(([_, v]) => v?.enabled).map(([id]) => id)
