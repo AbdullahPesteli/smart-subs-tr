@@ -1,0 +1,63 @@
+# Render Free Tier — keepalive cron
+#
+# Why: Render's free-tier Web Service spins the container DOWN after
+#      ~15 minutes of HTTP idle. Cold start takes 30-60s. Stremio/Omni
+#      subtitle requests time out at 30s, so a request hitting a cold
+#      container returns nothing AND Omni caches the empty response for
+#      24h. Net symptom for the user: "I opened an episode after a long
+#      idle and no subs appeared, even hours later".
+#
+# What this does: pings the cheap /api/health endpoint every 10 minutes
+#      from GitHub's runners. Render sees fresh HTTP traffic → never goes
+#      idle → never spins down → never cold-starts → user always gets
+#      subs in <30s when they open something.
+#
+# Cadence math: Render idle threshold = 15min. We ping every 10min so
+#      there's always 5min of margin (handles GitHub Actions scheduling
+#      jitter — official docs say cron can run up to ~5min late under load).
+#
+# Cost: 0. GitHub Actions is free on public repos. Each run takes ~5sec,
+#      ~30sec/hour, ~12min/day. Well under any cap.
+#
+# Manual trigger: workflow_dispatch lets you run it from the Actions
+#      tab if you need to wake the server NOW (e.g., before a viewing
+#      session) without waiting up to 10min for the next cron tick.
+
+name: keepalive
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'  # every 10 minutes (cron spec is UTC)
+  workflow_dispatch:         # manual run button
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Ping /api/health
+        run: |
+          set -eu
+          URL='https://smart-subs-tr.onrender.com/api/health'
+          echo "Pinging $URL …"
+          # -f → exit non-zero on HTTP >=400
+          # -sS → silent except errors
+          # --max-time 90 → allow cold-start window (cold start = up to 60s,
+          #                 plus DNS + TLS, comfortably under 90s)
+          # --retry 2 with backoff → tolerate a single transient failure
+          response=$(curl -fsS --max-time 90 --retry 2 --retry-delay 15 \
+                       -H 'User-Agent: github-actions-keepalive/1.0' \
+                       "$URL")
+          echo "$response"
+          # Sanity-check the body shape so a 200 with garbage doesn't pass silently
+          if ! echo "$response" | grep -q '"status":"alive"'; then
+            echo "::error::Health response missing status:alive — server may be in bad state"
+            exit 1
+          fi
+          uptime=$(echo "$response" | grep -oE '"uptimeSec":[0-9]+' | head -1 | cut -d: -f2)
+          echo "✓ Server alive, uptime=${uptime}s"
+          # Soft warning if uptime is very low (means a recent cold start —
+          # if this happens too often, our ping cadence isn't enough)
+          if [ "${uptime:-9999}" -lt 60 ]; then
+            echo "::warning::Server was cold-started within the last minute — keepalive may have missed an interval"
+          fi

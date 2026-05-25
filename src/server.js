@@ -375,6 +375,36 @@ app.get('/api/version', (req, res) => {
   res.json(BUILD_INFO)
 })
 
+// Health/liveness endpoint — cheap, no-auth, no-config probe used by
+// external keepalive cron (GitHub Actions every 10min) to prevent Render
+// free-tier spindown. Render sleeps after 15min idle and cold-starts
+// take 30-60s; Stremio/Omni subtitle requests time out at 30s, so a
+// cold-start request returns nothing AND Omni caches the empty response
+// for 24h. Net effect: user opens episode after a long idle period, no
+// subtitles appear, even hours later. 10-min ping cadence keeps the
+// container warm 24/7 without paying the $7/month always-on tier.
+//
+// Response MUST be cheap: no DB hits, no cache enumeration, no
+// disk reads. Just status + uptime + commit so the cron can detect
+// regressions. Returns 200 OK + JSON in <10ms typical.
+app.get('/api/health', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Access-Control-Allow-Origin', '*')
+  const bootMs = Date.parse(BUILD_INFO.bootTime)
+  const uptimeSec = isFinite(bootMs) ? Math.floor((Date.now() - bootMs) / 1000) : 0
+  const mem = process.memoryUsage()
+  res.json({
+    ok: true,
+    status: 'alive',
+    uptimeSec,
+    version: BUILD_INFO.version,
+    commit: BUILD_INFO.commit,
+    bootTime: BUILD_INFO.bootTime,
+    memMB: Math.round(mem.rss / 1024 / 1024),
+    nodeVersion: process.version,
+  })
+})
+
 // Encode a posted config and return the install URL.
 // Supports two modes:
 //   - mode=token (recommended): server stores config encrypted, returns
