@@ -916,7 +916,33 @@ app.use('/cache', (req, res, next) => {
     // is unneeded. Audit finding: ln-621.
     return res.status(403).json({ error: 'invalid_cache_signature' })
   }
-  next()
+  // LIVE URL behavior: if cache file doesn't exist yet (translation still
+  // running in BG), serve a placeholder SRT instead of 404. The placeholder
+  // tells the user we're working; when translation completes and the cache
+  // file lands, subsequent fetches of the SAME URL serve the real content.
+  //
+  // This is the user's "symlink mantığı" insight: stable URL, evolving
+  // content. Solves the "Omni's 30-second window" trap — addon entry
+  // appears instantly with placeholder content, real subtitles replace
+  // it transparently as translation completes.
+  const cachePath = path.join(__dirname, '..', 'cache', filename)
+  fs.access(cachePath, fs.constants.F_OK, (err) => {
+    if (err) {
+      // File doesn't exist → serve placeholder. no-store so client
+      // re-fetches each time, picks up real file once it lands.
+      res.setHeader('Access-Control-Allow-Origin', '*')
+      res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8')
+      res.setHeader('Cache-Control', 'no-store')
+      // Pick placeholder kind from filename hint: '_embedded' suffix → MKV
+      // extraction in progress; '_partial_<ts>' → translation partial
+      // (shouldn't reach here normally, partials are written); otherwise
+      // translation is in flight.
+      let kind = 'translating'
+      if (/_embedded\.srt$/.test(filename)) kind = 'extracting'
+      return res.send('﻿' + buildPlaceholderSrt(kind))
+    }
+    next()
+  })
 }, express.static(path.join(__dirname, '..', 'cache'), {
   setHeaders: (res, p) => {
     res.setHeader('Access-Control-Allow-Origin', '*')

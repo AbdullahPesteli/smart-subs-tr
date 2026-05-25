@@ -990,18 +990,40 @@ function buildAddonForConfig(userConfig) {
     const outcome = await settleOrTimeout(promise, TRANSLATION_GRACE_MS)
 
     if (outcome.kind === 'timeout') {
-      // Translation still in flight — keep promise alive (defer cleanup
-      // until it settles), return placeholder now so user sees something.
+      // ✨ LIVE-URL pattern: instead of returning a separate placeholder
+      // URL that becomes stale when translation finishes, return the
+      // FUTURE cache URL. /cache endpoint serves a placeholder SRT until
+      // the file lands, then real translated content. Same URL the entire
+      // time — Omni's subtitle entry stays valid, content evolves under
+      // it as translation completes in BG.
+      //
+      // User's "symlink mantığı" insight — addon entry appears INSTANTLY
+      // in picker (no 30s wait window missed), placeholder shown until
+      // real subs ready, then real subs replace placeholder transparently
+      // on next picker re-open. Cache-Control: 60 so Omni re-fetches
+      // reasonably soon to pick up the real content.
       promise.then(
         () => inflight.delete(inflightKey),
         () => inflight.delete(inflightKey),
       )
-      log('TRANSLATION_DEFERRED', `${canonicalId} > ${TRANSLATION_GRACE_MS}ms, returning translating placeholder`)
-      const entries = [buildPlaceholderEntry({
-        canonicalId, targetLang, baseUrl,
-        kind: userConfig.realDebrid?.enabled ? 'extracting' : 'translating',
-      })]
-      return { subtitles: entries, cacheMaxAge: 0 }
+      log('TRANSLATION_DEFERRED', `${canonicalId} > ${TRANSLATION_GRACE_MS}ms, returning live URL (serves placeholder until cache lands)`)
+      const liveEntry = buildSubtitleEntry({
+        canonicalId, targetLang,
+        url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag),
+        kind: 'AI',
+        source: 'hazırlanıyor',
+      })
+      const entries = [liveEntry]
+      // If RD also running, add embed live URL alongside (separate cache key)
+      if (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token) {
+        const embedTag = cacheTag + EMBED_CACHE_SUFFIX
+        entries.push(buildSubtitleEntry({
+          canonicalId, targetLang,
+          url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, embedTag),
+          suffix: 'embedded · hazırlanıyor',
+        }))
+      }
+      return { subtitles: entries, cacheMaxAge: 60 }
     }
 
     try {
