@@ -1508,6 +1508,14 @@
       </div>
 
       <div class="switch-row">
+        <div class="switch-text" id="lbl-strict-release">
+          <div class="label">🎯 Strict Release Match — sadece dosyamla birebir eşleşen altyazıyı göster</div>
+          <div class="hint">Açıksa: provider bu sub'ın dosyamla aynı release group'tan olduğunu söylemiyorsa <strong>drop et</strong>. 0 sonuç gelebilir ama gelen sub'ın senkronu garanti. <strong>Power user</strong> için: birden fazla subtitle addon kullanıyorsan, bu addon'u sadece perfect-sync için ayır.</div>
+        </div>
+        <button type="button" class="switch" role="switch" aria-checked="false" aria-labelledby="lbl-strict-release" data-pref="releaseMatchStrict"></button>
+      </div>
+
+      <div class="switch-row">
         <div class="switch-text" id="lbl-prewarm">
           <div class="label">⏭ Auto-prewarm next episode (TV dizileri)</div>
           <div class="hint">Şu anki bölüm bitince bir sonraki bölüm çevirisi arkada başlar, sen bölümü bitirdiğinde çeviri hazır. Sadece <code>tt..:S:E</code> formatlı dizi id'leri için.</div>
@@ -1633,7 +1641,7 @@ const SUBTITLE_PROVIDERS = [
     desc: 'Aggregator — OpenSubtitles, Subf2m, SubDL, Podnapisi, Gestdown, Animetosho, Kitsunekko, Jimaku, YIFY hepsi bir arada.',
     keyUrl: 'https://store.wyzie.io/redeem',
     keyUrlLabel: 'store.wyzie.io/redeem',
-    keyNote: '1000 istek/gün ücretsiz · Gmail doğrulama',
+    keyNote: '1000 istek/gün/key · Gmail doğrulama · BİRDEN FAZLA key girersen virgülle ayır (k1,k2,k3) — round-robin + 429 cool-down ile dağıtılır.',
     status: 'stable',
     defaultEnabled: false,
     needsKey: true,
@@ -1897,6 +1905,7 @@ function defaultState() {
     smartSkipTranslation: true,   // SubMaker/Subtito-style: skip AI if TR sub already exists
     smartSkipVariants: 3,         // how many native-TR release variants to surface (opensubtitles PRO pattern)
     embedMaxGB: 2,                // skip MKV extraction above this size (visible placeholder in picker)
+    releaseMatchStrict: false,    // SubHero v2-style: drop non-release-matched subs (perfect sync only)
     singleBatchMode: false,       // experimental: translate whole subtitle in 1 call
     autoPrewarmNext: true,        // series: pre-translate next episode in background
     // Token mode default (Upstash backend persists across Render restarts).
@@ -2027,6 +2036,7 @@ function mergeConfigInto(fresh, src) {
   fresh.smartSkipTranslation = src.smartSkipTranslation ?? fresh.smartSkipTranslation
   fresh.smartSkipVariants = src.smartSkipVariants ?? fresh.smartSkipVariants
   fresh.embedMaxGB = src.embedMaxGB ?? fresh.embedMaxGB
+  fresh.releaseMatchStrict = src.releaseMatchStrict ?? fresh.releaseMatchStrict
   fresh.singleBatchMode = src.singleBatchMode ?? fresh.singleBatchMode
   fresh.autoPrewarmNext = src.autoPrewarmNext ?? fresh.autoPrewarmNext
   // Real-Debrid merge — preserve full object shape
@@ -3249,6 +3259,7 @@ function projectStateToBackend() {
     smartSkipTranslation: state.smartSkipTranslation !== false,
     smartSkipVariants: Math.max(1, Math.min(10, Number(state.smartSkipVariants) || 3)),
     embedMaxGB: Math.max(0.5, Math.min(10, Number(state.embedMaxGB) || 2)),
+    releaseMatchStrict: !!state.releaseMatchStrict,
     singleBatchMode: !!state.singleBatchMode,
     autoPrewarmNext: state.autoPrewarmNext !== false,
     // Full provider state — this is the canonical config now; flat fields

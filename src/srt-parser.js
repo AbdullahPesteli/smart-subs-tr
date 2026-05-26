@@ -102,6 +102,144 @@ function stripDisplayTags(text) {
     .replace(/&lt;\/?(b|i|u|s|em|strong|small|big|br|font)(\s[^&]*)?&gt;/gi, '')  // HTML-entity-escaped variant
 }
 
+// Detect ASS/SSA format. ASS files start with [Script Info] header
+// and have a [Events] section with Dialogue: lines. We sniff the
+// first few lines so we can convert before treating as SRT.
+function isAssOrSsa(text) {
+  if (!text) return false
+  const head = String(text).slice(0, 2048).toLowerCase()
+  return head.includes('[script info]') || head.includes('[events]')
+    || /^dialogue:\s*\d+,/im.test(head)
+}
+
+// Convert ASS/SSA subtitle text to SRT.
+//
+// ASS (Advanced SubStation Alpha) is the de-facto anime fansub format.
+// It supports rich styling: positioning (\pos, \move), animation (\t,
+// \fad), karaoke (\k, \K, \kf, \ko), font/color/border tags, vector
+// drawings (\p), and per-line styles. Stremio iOS players render most
+// of this as LITERAL TEXT, so the user sees `{\an8}Hi there{\fad(500,500)}`
+// instead of just "Hi there". Stripping is non-trivial — we need a real
+// parser that understands the timing+text columns and the override-tag
+// syntax.
+//
+// Conversion strategy:
+//   1. Parse the [Events] section's Format: line to find column order
+//      (varies by ASS version — usually Layer,Start,End,Style,Name,
+//      MarginL,MarginR,MarginV,Effect,Text but author tools differ).
+//   2. For each Dialogue: line, extract Start, End, and Text columns.
+//   3. Strip override tags from Text: {\anN}, {\pos(x,y)}, {\fad(...)},
+//      {\b1}, {\i1}, {\u1}, {\k50}, {\fs20}, {\c&Hxxxxxx&}, etc. Replace
+//      \N and \n with literal newlines. Replace \h with space.
+//   4. Build a numbered SRT block per surviving Dialogue.
+//   5. Drop lines whose Style is named "Sign", "OP", "ED", "Caption" —
+//      these are typically signs/overlays (e.g. street signs translated),
+//      karaoke for opening/ending songs. They clutter the picker without
+//      adding dialogue value. (Opt-in via opts.keepSigns to retain.)
+//
+// Returns SRT-formatted text suitable for parseSrt(). Idempotent: if
+// input is already SRT (not ASS), returns it unchanged.
+function convertAssToSrt(text, opts = {}) {
+  if (!text) return text
+  if (!isAssOrSsa(text)) return text  // not ASS, pass through
+
+  const keepSigns = !!opts.keepSigns
+  const normalized = normalizeNewlines(stripBom(String(text)))
+
+  // Find [Events] section + its Format line
+  const eventsIdx = normalized.search(/^\[Events\]\s*$/im)
+  if (eventsIdx < 0) {
+    // No Events section found — return original; downstream will error
+    // cleanly if it's truly malformed.
+    return text
+  }
+  const eventsBlock = normalized.slice(eventsIdx)
+  const lines = eventsBlock.split('\n')
+
+  // Find Format: line
+  const formatLine = lines.find(l => /^Format:\s*/i.test(l))
+  if (!formatLine) return text
+  const columns = formatLine
+    .replace(/^Format:\s*/i, '')
+    .split(',')
+    .map(s => s.trim().toLowerCase())
+  const startIdx = columns.indexOf('start')
+  const endIdx = columns.indexOf('end')
+  const textIdx = columns.indexOf('text')
+  const styleIdx = columns.indexOf('style')
+  if (startIdx < 0 || endIdx < 0 || textIdx < 0) return text
+
+  const cues = []
+  for (const line of lines) {
+    if (!/^Dialogue:\s*/i.test(line)) continue
+    const payload = line.replace(/^Dialogue:\s*/i, '')
+    // Split into N columns where the LAST column is Text (which itself
+    // may contain commas — we don't split it further).
+    const parts = payload.split(',')
+    if (parts.length < columns.length) continue
+    const fields = parts.slice(0, columns.length - 1)
+    fields.push(parts.slice(columns.length - 1).join(','))
+
+    const start = fields[startIdx]?.trim()
+    const end = fields[endIdx]?.trim()
+    const rawText = fields[textIdx] || ''
+    const style = fields[styleIdx]?.trim().toLowerCase() || ''
+    if (!start || !end || !rawText) continue
+
+    // Skip signs/karaoke/OP/ED unless caller opts in
+    if (!keepSigns && /^(sign|op|ed|caption|note|title|credit)/i.test(style)) continue
+
+    // Strip ASS override tags + escape sequences
+    const cleanText = rawText
+      .replace(/\{\\[^}]*\}/g, '')   // {\override} blocks
+      .replace(/\\N/g, '\n')         // ASS newline
+      .replace(/\\n/g, '\n')         // soft break (rendered as space sometimes, but SRT-style we use newline)
+      .replace(/\\h/g, ' ')          // ASS hard space
+      .replace(/^\s+|\s+$/g, '')     // trim
+    if (!cleanText) continue
+
+    cues.push({
+      start: assTimeToSrtTime(start),
+      end: assTimeToSrtTime(end),
+      text: cleanText,
+    })
+  }
+  if (cues.length === 0) return text
+
+  // Sort by start time (ASS files often have layered events out of order)
+  cues.sort((a, b) => srtTimeToMs(a.start) - srtTimeToMs(b.start))
+
+  // Serialize to SRT
+  const out = []
+  cues.forEach((c, i) => {
+    out.push(String(i + 1))
+    out.push(`${c.start} --> ${c.end}`)
+    out.push(c.text)
+    out.push('')
+  })
+  return out.join('\n')
+}
+
+// ASS time format: H:MM:SS.cc (centiseconds)
+// SRT time format: HH:MM:SS,mmm (milliseconds)
+function assTimeToSrtTime(assTime) {
+  const m = String(assTime).match(/^(\d{1,2}):(\d{2}):(\d{2})\.(\d{1,3})$/)
+  if (!m) return assTime
+  const hh = m[1].padStart(2, '0')
+  // ASS centiseconds → milliseconds (pad with 0)
+  const ms = (m[4] + '000').slice(0, 3)
+  return `${hh}:${m[2]}:${m[3]},${ms}`
+}
+
+function srtTimeToMs(srtTime) {
+  const m = String(srtTime).match(/^(\d{2}):(\d{2}):(\d{2}),(\d{3})$/)
+  if (!m) return 0
+  return (parseInt(m[1], 10) * 3600000)
+       + (parseInt(m[2], 10) * 60000)
+       + (parseInt(m[3], 10) * 1000)
+       + parseInt(m[4], 10)
+}
+
 function rebuildSrt(blocks) {
   if (!Array.isArray(blocks)) throw new Error('blocks must be an array')
   const out = []
@@ -120,6 +258,8 @@ module.exports = {
   parseSrt,
   rebuildSrt,
   stripDisplayTags,
+  convertAssToSrt,
+  isAssOrSsa,
   // exposed for tests
-  _internal: { normalizeNewlines, stripBom, normalizeTime, BOM },
+  _internal: { normalizeNewlines, stripBom, normalizeTime, BOM, assTimeToSrtTime, srtTimeToMs },
 }

@@ -40,6 +40,14 @@ const DEFAULTS = Object.freeze({
   // connections.
   releaseNameMatch: true,
 
+  // Strict release-match — when ON, subtitle providers must report
+  // releaseMatched=true for a result to be accepted; otherwise drop
+  // (potentially 0 results, but guaranteed perfect sync). Trade-off:
+  // fewer fallback hits but no sync drift. Opt-in for power users who
+  // already have multiple subtitle addons and want THIS one for sync
+  // accuracy only. Default OFF — preserve fallback-rich behavior.
+  releaseMatchStrict: false,
+
   // Real-Debrid integration for embedded subtitle extraction. When the
   // user has a Real-Debrid Premium account, we can fetch the actual video
   // file's first ~200KB via Range request, parse the MKV container, and

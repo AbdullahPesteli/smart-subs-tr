@@ -1,7 +1,7 @@
 'use strict'
 
 const crypto = require('crypto')
-const { parseSrt, rebuildSrt, stripDisplayTags } = require('./srt-parser')
+const { parseSrt, rebuildSrt, stripDisplayTags, convertAssToSrt } = require('./srt-parser')
 const translationDispatcher = require('./translation')
 const subtitleDispatcher = require('./subtitle')
 const streamSourceDispatcher = require('./stream-source')
@@ -109,6 +109,12 @@ async function detectContentOrigin(parsed) {
     canonicalImdbId: null, // cinemeta's view of the imdb id — may differ from Stremio's
     name: null,
     year: null,
+    // Anime-only enrichment from Jikan/AniList — populated when Cinemeta
+    // returns empty for a niche/cult anime AND the secondary lookup hits.
+    // Provides alternate titles (English/Romanji/Japanese) that subtitle
+    // providers like Jimaku/Kitsunekko index by.
+    animeMeta: null,
+    nameHints: [],       // ordered title candidates for provider searches
     ts: Date.now(),
   }
   try {
@@ -157,10 +163,42 @@ async function detectContentOrigin(parsed) {
       result = {
         isAnime, origLang, tmdbId, tvdbId, canonicalImdbId,
         name: m.name || null, year: m.year || m.releaseInfo || null,
+        animeMeta: null, nameHints: [],
         ts: Date.now(),
       }
     }
   } catch (_) { /* keep default */ }
+
+  // Anime metadata fallback — Jikan + AniList. Fires when:
+  //   (a) Cinemeta returned no name → fully unknown content (Texhnolyze
+  //       tt0287842 class — niche/cult, IMDB-valid but Cinemeta blank)
+  //   (b) Cinemeta detected anime but missing alternate titles
+  // Result enriches `animeMeta` + `nameHints` with English/Romanji/
+  // Japanese title variants, which Jimaku/Kitsunekko-side providers
+  // search by. ~1-2s additional latency on Cinemeta-miss path only;
+  // never blocks the common path because origin promise is already
+  // background-fired by the handler.
+  const needsAnimeFallback = !result.name || (result.isAnime && (!result.tmdbId || result.origLang === 'ja'))
+  if (needsAnimeFallback) {
+    try {
+      const animeMeta = require('./anime-meta')
+      const anime = await animeMeta.resolveAnimeMeta(parsed.imdbId, {
+        name: result.name,
+        year: typeof result.year === 'string' ? parseInt(result.year, 10) : result.year,
+      })
+      if (anime) {
+        result.animeMeta = anime
+        result.nameHints = animeMeta.buildNameHints(anime)
+        // Force-flag isAnime when Jikan/AniList confirms it (overrides
+        // Cinemeta's null/false when Cinemeta had no record at all).
+        result.isAnime = true
+        result.origLang = 'ja'
+        // Fill in name if Cinemeta had nothing
+        if (!result.name) result.name = anime.englishTitle || anime.title
+        if (!result.year && anime.year) result.year = anime.year
+      }
+    } catch (_) { /* anime meta is best-effort; never breaks the request */ }
+  }
 
   if (CONTENT_META_CACHE.size >= CONTENT_META_MAX) {
     CONTENT_META_CACHE.delete(CONTENT_META_CACHE.keys().next().value)
@@ -681,7 +719,10 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
     // 7. Parse → translate → cache (with EMBED_CACHE_SUFFIX tag)
     // Strip display tags BEFORE translation — MKV ASS tracks especially
     // ship with rich formatting (subrip/ASS) that the player can't render.
-    const blocks = parseSrt(ex.srt).map(b => ({
+    // ASS/SSA passthrough — anime MKV embed tracks are almost always
+    // ASS (rich styling for fansub credits, signs, karaoke). convertAssToSrt
+    // is a no-op when input is already SRT, so safe to apply unconditionally.
+    const blocks = parseSrt(convertAssToSrt(ex.srt)).map(b => ({
       ...b, text: stripDisplayTags(b.text),
     }))
     if (blocks.length === 0) { log('EMBED_PARSE_EMPTY', ''); return { ok: false, reason: 'parse_empty' } }
@@ -1378,7 +1419,10 @@ function buildAddonForConfig(userConfig) {
               // literal text (user reported "<b>...</b>" appearing in
               // jenerik). Even when forceSrtOutput is off we still strip
               // because the tags are a player-rendering bug regardless.
-              const cleanedBlocks = parseSrt(tgtSrt.srtText).map(b => ({
+              // ASS/SSA passthrough — anime smart-skip TR subs occasionally
+              // ship as ASS (especially from Subf2m/Kitsunekko). Convert
+              // to clean SRT before display-tag strip.
+              const cleanedBlocks = parseSrt(convertAssToSrt(tgtSrt.srtText)).map(b => ({
                 ...b, text: stripDisplayTags(b.text),
               }))
               const outSrt = rebuildSrt(cleanedBlocks)
@@ -1467,6 +1511,16 @@ function buildAddonForConfig(userConfig) {
             tmdbId: originRes?.tmdbId || null,
           })
           if (!r?.srtText) return null
+          // Strict release-match (opt-in via userConfig.releaseMatchStrict):
+          // when set, ONLY accept subs whose provider reported releaseMatched=true.
+          // Otherwise drop, even if the sub itself is otherwise valid. Trade-off
+          // is fewer (possibly zero) results in exchange for guaranteed-sync
+          // matches only — SubHero v2's headline feature. Power-user toggle.
+          if (userConfig.releaseMatchStrict && filenameHint && !r.releaseMatched) {
+            log('RELEASE_STRICT_DROP',
+              `${tryLang} sub from ${r.source} dropped (no release match, strict mode on)`)
+            return null
+          }
           const lineCount = (r.srtText.match(/\n\d+\n\d{2}:\d{2}/g) || []).length
           if (lineCount > MAX_REASONABLE_LINES) {
             log('SOURCE_REJECTED_TOO_LARGE',
@@ -1560,7 +1614,12 @@ function buildAddonForConfig(userConfig) {
       // text). Stremio iOS player renders these literal — user reported
       // "<b>Tereddüdü…</b>" appearing in jenerik (credits). Both ends
       // get stripped for defense in depth.
-      const blocks = parseSrt(enSrt.srtText).map(b => ({
+      //
+      // ASS/SSA passthrough — Kitsunekko/Subf2m/Jimaku frequently serve
+      // anime subs in ASS format with rich styling that bombards iOS
+      // players with literal `{\an8}…{\fad(...)}` text. convertAssToSrt
+      // is a no-op for already-SRT input, so safe to apply unconditionally.
+      const blocks = parseSrt(convertAssToSrt(enSrt.srtText)).map(b => ({
         ...b, text: stripDisplayTags(b.text),
       }))
       log('PARSED', `${blocks.length} blocks from ${enSrt.source}`)
@@ -1866,7 +1925,7 @@ function buildAddonForConfig(userConfig) {
 // after the response is sent. AIO Subtitle PRO ergonomics.
 async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, userConfig, log, getSubtitle, getTranslation, cacheTag }) {
   const cache = require('./cache')
-  const { parseSrt, rebuildSrt, stripDisplayTags } = require('./srt-parser')
+  const { parseSrt, rebuildSrt, stripDisplayTags, convertAssToSrt } = require('./srt-parser')
   const nextEpisode = parsed.episode + 1
   const nextCanonicalId = `${parsed.imdbId}:${parsed.season}:${nextEpisode}`
   // Already cached? skip silently.
@@ -1899,8 +1958,9 @@ async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, use
         filenameHint, releaseName,
       })
       if (tgtSrt?.srtText) {
+        // ASS/SSA passthrough — same anime sub case as main path.
         // Strip <b>/<i>/<font> tags before caching (same fix as main path).
-        const cleanedBlocks = parseSrt(tgtSrt.srtText).map(b => ({
+        const cleanedBlocks = parseSrt(convertAssToSrt(tgtSrt.srtText)).map(b => ({
           ...b, text: stripDisplayTags(b.text),
         }))
         const outSrt = rebuildSrt(cleanedBlocks)
@@ -1926,8 +1986,8 @@ async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, use
       log('PREWARM_NO_SOURCE', `S${parsed.season}E${nextEpisode}`)
       return
     }
-    // Strip display tags BEFORE translation (same as main path).
-    const blocks = parseSrt(enSrt.srtText).map(b => ({
+    // ASS passthrough + strip display tags BEFORE translation (same as main path).
+    const blocks = parseSrt(convertAssToSrt(enSrt.srtText)).map(b => ({
       ...b, text: stripDisplayTags(b.text),
     }))
     if (blocks.length === 0) return
