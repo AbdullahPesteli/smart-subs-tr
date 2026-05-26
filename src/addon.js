@@ -1216,8 +1216,19 @@ function buildAddonForConfig(userConfig) {
         // Multi-variant cache hit (opensubtitles PRO-style native TR).
         // Primary cache meta stores the variants list so we can re-emit
         // every entry without re-fetching subtitle providers.
+        //
+        // Respect user's CURRENT smartSkipVariants setting — if they
+        // dropped from 3 to 1 (default after Omni picker UX research),
+        // we shouldn't keep returning the historical 3-variant cache
+        // because Omni can't visually disambiguate same-addon same-lang
+        // entries. Clamp the variants list to (configured - 1) since
+        // the primary entry is already pushed above.
         if (Array.isArray(meta?.variants)) {
-          for (const v of meta.variants) {
+          const wantedTotal = Math.max(1, Math.min(10,
+            Number(userConfig.smartSkipVariants) || 1))
+          const variantSlots = Math.max(0, wantedTotal - 1)
+          const surfaced = meta.variants.slice(0, variantSlots)
+          for (const v of surfaced) {
             if (!v?.tag) continue
             entries.push(buildSubtitleEntry({
               canonicalId, targetLang,
@@ -1226,7 +1237,11 @@ function buildAddonForConfig(userConfig) {
               source: v.source,
             }))
           }
-          log('CACHE_HIT_VARIANTS', `+${meta.variants.length} extra variants from primary meta`)
+          if (surfaced.length > 0) {
+            log('CACHE_HIT_VARIANTS', `+${surfaced.length}/${meta.variants.length} extra variants surfaced (clamped to current config ${wantedTotal})`)
+          } else if (meta.variants.length > 0) {
+            log('CACHE_HIT_VARIANTS_SUPPRESSED', `${meta.variants.length} variants in cache but config=${wantedTotal} → single-entry mode`)
+          }
         }
       }
 
@@ -1387,11 +1402,19 @@ function buildAddonForConfig(userConfig) {
       // chosen URL specifically.
       //
       // Opt-in via userConfig.smartSkipTranslation (default true).
-      // Multi-variant count via userConfig.smartSkipVariants (default 3).
+      // Multi-variant count via userConfig.smartSkipVariants (default 1).
+      //
+      // Why default=1: Omni iOS player strips our per-entry `name` field
+      // and renders ALL entries as "Subtitle (<manifest.name> • <lang>)".
+      // Multi-entry from the same addon with the same lang therefore
+      // appears visually IDENTICAL in Omni — user can't tell sources
+      // apart. Returning 1 entry avoids this confusion. Stremio Desktop
+      // does respect `name`, so users on Desktop can opt-in to 2-3 for
+      // release-variant choice.
       if (userConfig.smartSkipTranslation !== false && targetLang !== sourceLang) {
         try {
           const variantsWanted = Math.max(1, Math.min(10,
-            Number(userConfig.smartSkipVariants) || 3))
+            Number(userConfig.smartSkipVariants) || 1))
           log('SMART_SKIP_CHECK', `looking for existing ${targetLang} subtitles (up to ${variantsWanted} variants)`)
           const subSvc = getSubtitle()
           const fetchMulti = typeof subSvc.fetchMultiple === 'function'

@@ -1366,8 +1366,8 @@
             </div>
             <div>
               <label class="label" style="font-size: 12px;">Smart-Skip Variants</label>
-              <input class="input" type="number" id="smartSkipVariants" min="1" max="5" value="3">
-              <div class="hint">Hazır TR altyazı bulduğumuzda kaç release variant'ını picker'da göster (1–5). 1 = sadece en iyi sıralı; 3 = farklı release group'larından üç alternatif (opensubtitles PRO benzeri).</div>
+              <input class="input" type="number" id="smartSkipVariants" min="1" max="5" value="1">
+              <div class="hint">Hazır TR altyazı bulduğumuzda kaç release variant'ını picker'da göster (1–5). <strong>Default 1 (önerilen)</strong> — Omni player tüm entry'leri "Subtitle (Submarine • TR)" olarak gösterip görsel ayrıştırmayı imkansız kılıyor (Stremio SDK limit'i). 2-3 yapmak ancak Stremio Desktop'ta işe yarar.</div>
             </div>
           </div>
         </div>
@@ -1903,7 +1903,7 @@ function defaultState() {
     contextTailSize: 4,
     mismatchRetries: 2,
     smartSkipTranslation: true,   // SubMaker/Subtito-style: skip AI if TR sub already exists
-    smartSkipVariants: 3,         // how many native-TR release variants to surface (opensubtitles PRO pattern)
+    smartSkipVariants: 1,         // single entry by default — Omni player can't visually disambiguate multi-entry from same addon
     embedMaxGB: 2,                // skip MKV extraction above this size (visible placeholder in picker)
     releaseMatchStrict: false,    // SubHero v2-style: drop non-release-matched subs (perfect sync only)
     singleBatchMode: false,       // experimental: translate whole subtitle in 1 call
@@ -3116,11 +3116,11 @@ if (emgInput) {
 const ssvInput = document.getElementById('smartSkipVariants')
 if (ssvInput) {
   ssvInput.addEventListener('input', e => {
-    state.smartSkipVariants = clampNumberInput(e.target, 3)
+    state.smartSkipVariants = clampNumberInput(e.target, 1)
     saveState()
   })
   ssvInput.addEventListener('blur', e => {
-    state.smartSkipVariants = clampNumberInput(e.target, 3)
+    state.smartSkipVariants = clampNumberInput(e.target, 1)
     saveState()
   })
 }
@@ -3257,7 +3257,7 @@ function projectStateToBackend() {
     contextTailSize: state.contextTailSize,
     mismatchRetries: state.mismatchRetries,
     smartSkipTranslation: state.smartSkipTranslation !== false,
-    smartSkipVariants: Math.max(1, Math.min(10, Number(state.smartSkipVariants) || 3)),
+    smartSkipVariants: Math.max(1, Math.min(10, Number(state.smartSkipVariants) || 1)),
     embedMaxGB: Math.max(0.5, Math.min(10, Number(state.embedMaxGB) || 2)),
     releaseMatchStrict: !!state.releaseMatchStrict,
     singleBatchMode: !!state.singleBatchMode,
