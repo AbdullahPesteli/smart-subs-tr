@@ -33,10 +33,57 @@ function formBody(obj) {
     .join('&')
 }
 
+// === Rate limiter (DMM-pattern, May 2026 add) ===
+//
+// RD's official limit is 250 req/min ≈ 240ms between calls. Without
+// enforcement, our addon can burst (multi-user, multiple in-flight
+// extractions) and hit 429. DMM's solution: global serialized queue,
+// 240ms gap between ANY API call. We adopt the same pattern.
+//
+// Plus: retry-with-backoff for 429/503 (transient throttle / outage).
+// Exponential: 1s → 2s → 4s. Max 3 attempts. Most transient issues
+// resolve within 5s — beyond that, fail and let the caller fall back
+// to placeholder UI.
+const RD_MIN_REQUEST_INTERVAL_MS = 240
+let _rdRequestQueue = Promise.resolve()
+let _rdLastRequestTime = 0
+let _rdRateLimitedUntil = 0
+
+async function enforceRateLimit() {
+  // Honor a recent 429: don't queue more requests until cool-down expires
+  const now = Date.now()
+  if (_rdRateLimitedUntil > now) {
+    await new Promise(r => setTimeout(r, _rdRateLimitedUntil - now))
+  }
+  _rdRequestQueue = _rdRequestQueue.then(async () => {
+    const since = Date.now() - _rdLastRequestTime
+    if (since < RD_MIN_REQUEST_INTERVAL_MS) {
+      await new Promise(r => setTimeout(r, RD_MIN_REQUEST_INTERVAL_MS - since))
+    }
+    _rdLastRequestTime = Date.now()
+  })
+  await _rdRequestQueue
+}
+
+function recordRateLimited() {
+  // Cool-down: skip RD calls for 5s after a 429. Smaller than RD's
+  // 60s bucket reset but enough to absorb the immediate burst.
+  _rdRateLimitedUntil = Date.now() + 5000
+}
+
 // Common error mapping — translates RD's HTTP responses to a structured
 // {ok, message} shape so callers don't have to re-write switch statements.
+//
+// With retry-with-backoff for 429/503: most transient throttles clear
+// in 1-4s; we retry up to 3 times with 1s/2s/4s exponential backoff
+// before giving up. 401/403/4xx-other are NOT retried (permanent
+// failures or token issues — same answer next time).
 async function rdRequest(token, path, opts = {}) {
-  const { method = 'GET', body, timeoutMs = DEFAULT_TIMEOUT_MS } = opts
+  const { method = 'GET', body, timeoutMs = DEFAULT_TIMEOUT_MS, _retryCount = 0 } = opts
+  const MAX_RETRIES = 3
+
+  await enforceRateLimit()
+
   const fetchOpts = {
     method,
     headers: { ...authHeaders(token) },
@@ -51,8 +98,16 @@ async function rdRequest(token, path, opts = {}) {
   })
   if (res.status === 401) throw new Error('RD 401: token invalid or expired')
   if (res.status === 403) throw new Error('RD 403: premium required')
-  if (res.status === 429) throw new Error('RD 429: rate limited (250 req/min cap)')
-  if (res.status === 503) throw new Error('RD 503: service unavailable (peak hours? retry)')
+  if (res.status === 429 || res.status === 503) {
+    recordRateLimited()
+    if (_retryCount < MAX_RETRIES) {
+      // Exponential backoff: 1s, 2s, 4s
+      const delayMs = Math.pow(2, _retryCount) * 1000
+      await new Promise(r => setTimeout(r, delayMs))
+      return rdRequest(token, path, { ...opts, _retryCount: _retryCount + 1 })
+    }
+    throw new Error(`RD ${res.status}: throttled (${MAX_RETRIES} retries exhausted)`)
+  }
   if (!res.ok) {
     const text = await res.text().catch(() => '')
     throw new Error(`RD HTTP ${res.status}: ${text.slice(0, 200)}`)

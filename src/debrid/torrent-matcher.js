@@ -149,10 +149,45 @@ function scoreTorrent(torrent, { titleNorm, season, episode, kind }) {
   return { score: score + bonusScore(torrent), matchedFileIdx: null }
 }
 
-// Bonus signals applied uniformly: file size, freshness, status.
+// Bonus signals applied uniformly: file size, freshness, status, AND
+// sub-format-friendliness (critical for embed extraction).
+//
+// Sub-format bias: matroska-subtitles only extracts TEXT codec subs
+// (S_TEXT/UTF8, S_TEXT/ASS). PGS (BluRay native) and VobSub (DVD
+// native) are BITMAP — need OCR which we don't have. So we prefer
+// torrents likely to have text subs (fansub releases) over BluRay
+// remuxes (which carry PGS).
 function bonusScore(torrent) {
   let bonus = 0
+  const filename = String(torrent.filename || '').toLowerCase()
   const bytes = Number(torrent.bytes || 0)
+
+  // Fansub group keywords — these communities encode with text subs
+  // (ASS for anime, allows karaoke/styling, lighter than BluRay PGS).
+  // Discovered May 2026 after user's Dororo S1E10 case: OZR BD batch
+  // was matched first but PGS-only → extraction failed. Erai-raws
+  // batch (also in library) would have ASS subs but was lower-scored.
+  // Now bias toward fansub releases for anime/Asian content.
+  const TEXT_SUB_FRIENDLY = [
+    'erai-raws', 'erai_raws', 'subsplease', 'horriblesubs', 'judas',
+    'asw', 'yameii', 'commie', 'gjm', 'asakura', 'crunchyroll',
+    'ember', 'lostyears', 'beatrice-raws', 'kawaiika', 'gst',
+    'cleo', 'fff', 'underwater', 'doki', 'mezashite',
+  ]
+  if (TEXT_SUB_FRIENDLY.some(g => filename.includes(g))) {
+    bonus += 60  // strong preference — extraction will likely succeed
+  }
+
+  // BluRay / REMUX / known PGS-only encoders — penalize because
+  // bitmap subs are unusable for extraction. User can still pick
+  // these manually via Stremio if they have an external sub source,
+  // but for OUR embed extraction path we prefer text-sub torrents.
+  const PGS_LIKELY = /\b(bluray|blu-ray|bdrip|remux|tigole|joy|ctrlhd|hdr10|dovi)\b/i
+  const BD_TAG = /\bbd\b|\[ozr\]|\[zmnt\]/i
+  if (PGS_LIKELY.test(filename) || BD_TAG.test(filename)) {
+    bonus -= 40  // demote
+  }
+
   if (bytes > 500 * 1024 * 1024) bonus += 5
   if (bytes > 2 * 1024 * 1024 * 1024) bonus += 10
   if (torrent.added) {
@@ -229,6 +264,13 @@ async function findTorrentForImdb(token, { imdbId, season, episode, kind = 'seri
       title,
       candidatesChecked: torrents.length,
       runnerUp: phase1[1]?.score || 0,
+      // Top-5 alternatives so caller (runEmbedExtraction) can fall
+      // back to next match when first hits no_text_subs (PGS-only BD).
+      alternatives: phase1.slice(0, 5).map(s => ({
+        torrent: s.torrent,
+        score: s.score,
+        matchedFileIdx: s.matchedFileIdx,
+      })),
     }
   }
 
@@ -280,6 +322,11 @@ async function findTorrentForImdb(token, { imdbId, season, episode, kind = 'seri
     candidatesChecked: torrents.length,
     batchesScanned: titleMatched.length,
     runnerUp: phase2[1]?.score || 0,
+    alternatives: phase2.slice(0, 5).map(s => ({
+      torrent: s.torrent,
+      score: s.score,
+      matchedFileIdx: s.matchedFileIdx,
+    })),
   }
 }
 

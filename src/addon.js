@@ -604,11 +604,13 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
 
   try {
     const matcher = require('./debrid/torrent-matcher')
-    const rd = require('./debrid/realdebrid')
-    const trackEnum = require('./mkv/track-enum')
-    const extract = require('./mkv/subtitle-extract')
 
-    // 1. Find user's RD torrent for this episode
+    // 1. Find user's RD torrent for this episode. New behavior (May 2026):
+    // findTorrentForImdb returns `alternatives` (top-5 sorted matches).
+    // We try them sequentially when the first one has no extractable
+    // text subs (PGS-only BluRays etc) — a real-world Dororo case had
+    // 4 different encodes in user's library, matcher topped the OZR BD
+    // (PGS bitmap → useless), but Erai-raws (ASS text) was alternate 2.
     const found = await matcher.findTorrentForImdb(userConfig.realDebrid.token, {
       imdbId: parsed.imdbId, season: parsed.season, episode: parsed.episode,
       kind: parsed.kind,
@@ -620,7 +622,75 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
         { canonicalId, error: found?.error })
       return { ok: false, reason: 'no_torrent' }
     }
-    log('EMBED_TORRENT', `${found.torrent.filename} (score=${found.score}, runnerUp=${found.runnerUp}${found.matchedFileIdx != null ? `, batch-fileIdx=${found.matchedFileIdx}` : ''})`)
+
+    // Build candidates list: alternatives from matcher (sorted) or just
+    // the top single match if matcher pre-dates the alternatives API.
+    const candidates = (Array.isArray(found.alternatives) && found.alternatives.length > 0)
+      ? found.alternatives
+      : [{ torrent: found.torrent, score: found.score, matchedFileIdx: found.matchedFileIdx }]
+
+    log('EMBED_CANDIDATES', `${candidates.length} candidate(s): ${candidates.map(c => `${c.torrent.filename?.slice(0, 50)} (score=${c.score})`).join(' | ')}`)
+
+    // Try each candidate. Stop on first success. Skip-to-next on
+    // no_text_subs (PGS-only — try another encode). Bail on other
+    // failures (those typically don't differ between alternatives:
+    // too_large stays too_large, no_links stays no_links).
+    let lastFailure = null
+    for (let i = 0; i < candidates.length; i++) {
+      const candidate = candidates[i]
+      log('EMBED_TRY', `attempt ${i + 1}/${candidates.length}: ${candidate.torrent.filename}`)
+      const result = await tryExtractFromCandidate(
+        { parsed, userConfig, targetLang, sourceLang, cacheTag, log, errLog, getTranslation },
+        candidate,
+        canonicalId,
+        embeddedTag
+      )
+      if (result?.ok) {
+        if (i > 0) {
+          log('EMBED_ALT_SUCCESS', `alternative #${i + 1} succeeded after primary failed`)
+        }
+        return result
+      }
+      lastFailure = result
+      // no_text_subs is the SPECIFIC reason to try alternatives — different
+      // encode (Erai-raws vs BluRay) may have different sub formats.
+      if (result?.reason === 'no_text_subs' && i + 1 < candidates.length) {
+        log('EMBED_NO_TEXT_NEXT', `candidate #${i + 1} was PGS-only, trying alternative`)
+        continue
+      }
+      // Other failures shouldn't be retried with different torrents —
+      // they're shared characteristics or are stage-specific.
+      if (result?.reason && !['no_text_subs'].includes(result.reason)) {
+        break
+      }
+    }
+    return lastFailure || { ok: false, reason: 'all_candidates_failed' }
+  } catch (err) {
+    log('EMBED_FAIL', `${canonicalId}: ${err.message}`)
+    errLog?.recordWarning('embed-extract',
+      `Embedded extraction errored for ${canonicalId}: ${err.message}`,
+      { canonicalId })
+    return null
+  }
+}
+
+// Inner helper — does the actual per-torrent work. Extracted from
+// runEmbedExtraction so the outer function can loop over alternatives.
+// Returns the same shape as before. Reusable for both regular and
+// hybrid (directUrl) paths in the future.
+async function tryExtractFromCandidate(
+  { parsed, userConfig, targetLang, sourceLang, cacheTag, log, errLog, getTranslation },
+  candidate,
+  canonicalId,
+  embeddedTag
+) {
+  try {
+    const rd = require('./debrid/realdebrid')
+    const trackEnum = require('./mkv/track-enum')
+    const extract = require('./mkv/subtitle-extract')
+    const found = candidate  // alias for backwards-compat with existing logic
+
+    log('EMBED_TORRENT', `${found.torrent.filename} (score=${found.score}${found.matchedFileIdx != null ? `, batch-fileIdx=${found.matchedFileIdx}` : ''})`)
 
     // 1b. Cross-user content-hash cache check. The infohash is the
     // universal identifier for this torrent's bytes — same hash means
