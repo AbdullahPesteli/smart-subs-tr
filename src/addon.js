@@ -1469,16 +1469,65 @@ function buildAddonForConfig(userConfig) {
       .catch(err => { log('ORIGIN_ERR', err.message); return null })
 
     const promise = (async () => {
-      // Day 2 fast-path: probe Torrentio for the top release of this
-      // imdb id. Its filename is passed to subtitle providers as a hint
-      // so they can prefer release-matched subs (kills the sync mismatch
-      // between user's debrid file and a generic-popular subtitle).
-      // Cached for 1h per imdb id; non-blocking on failure.
+      // Release-hint resolution — two parallel sources, prefer the one
+      // that reflects what the USER is actually watching:
       //
-      // Skipped when userConfig.releaseNameMatch === false (opt-out).
+      //   (a) RD library (PRIMARY when configured): if user already
+      //       Play'lediği bölüm RD library'sinde varsa, matched torrent'in
+      //       (veya batch içindeki episode dosyasının) filename'i tam
+      //       senin izlediğin file'a denk gelir. Subtitle catalog'a bunu
+      //       hint olarak vermek = guaranteed release-match.
+      //
+      //   (b) AIO/MF/Torrentio probe (FALLBACK): user Play'lememiş veya
+      //       RD'de yoksa stream-source aggregator'lara sor, top-ranked
+      //       release'in filename'ini al. Daha az kesin (user farklı
+      //       encode izliyor olabilir) ama hiç hint'ten iyidir.
+      //
+      // Önce ikisini PARALLEL fire et. Hangisi sonuç verirse o öne
+      // alınır. RD library ~200-500ms (single API call + bizim
+      // matcher Phase 1/2), AIO/MF probe ~500-1500ms.
       let releaseHint = null
+      let releaseHintSource = null
       if (userConfig.releaseNameMatch !== false) {
-        releaseHint = await probeReleaseHint(parsed, userConfig, log)
+        const rdMatcher = require('./debrid/torrent-matcher')
+        const rdLookupPromise = (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token)
+          ? rdMatcher.findTorrentForImdb(userConfig.realDebrid.token, {
+              imdbId: parsed.imdbId, season: parsed.season,
+              episode: parsed.episode, kind: parsed.kind,
+            }).catch(err => { log('RELEASE_HINT_RD_ERR', err.message); return null })
+          : Promise.resolve(null)
+        const externalProbePromise = probeReleaseHint(parsed, userConfig, log)
+          .catch(err => { log('RELEASE_HINT_EXT_ERR', err.message); return null })
+
+        const [rdFound, externalHint] = await Promise.all([rdLookupPromise, externalProbePromise])
+
+        // Prefer RD-matched filename — it's the EXACT file the user is
+        // (or will be) watching. AIO/MF top-ranked could differ from
+        // user's chosen release.
+        if (rdFound?.torrent) {
+          // Batch case: matchedFileIdx points to the specific episode
+          // inside the batch. Use that file's PATH (which contains
+          // S01E10 + release group) instead of the batch's top-level
+          // name. Single-file case: torrent.filename itself is the
+          // release filename.
+          let bestFilename = rdFound.torrent.filename
+          if (rdFound.matchedFileIdx != null && Array.isArray(rdFound.torrent.files)) {
+            const f = rdFound.torrent.files[rdFound.matchedFileIdx]
+            if (f?.path) bestFilename = f.path.replace(/^\/+/, '')
+          }
+          releaseHint = {
+            filename: bestFilename,
+            releaseName: bestFilename,
+            infoHash: rdFound.torrent.hash || null,
+            sourceUsed: 'rd-library',
+          }
+          releaseHintSource = 'rd-library'
+          log('RELEASE_HINT_FROM_RD', `using user's actual RD file: ${bestFilename.slice(0, 80)}`)
+        } else if (externalHint) {
+          releaseHint = externalHint
+          releaseHintSource = externalHint.sourceUsed || 'external'
+          log('RELEASE_HINT_FROM_EXT', `RD library miss → using ${releaseHintSource} top-stream: ${externalHint.filename?.slice(0, 80) || '?'}`)
+        }
       }
       const filenameHint = releaseHint?.filename || null
       const releaseName = releaseHint?.releaseName || null
@@ -2078,7 +2127,27 @@ async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, use
     const nextParsed = { ...parsed, episode: nextEpisode }
     let nextHint = null
     if (userConfig.releaseNameMatch !== false) {
-      nextHint = await probeReleaseHint(nextParsed, userConfig, log)
+      // Same parallel-source preference as main handler — prefer RD
+      // library when user already has the next episode cached.
+      const rdMatcher = require('./debrid/torrent-matcher')
+      const rdNextPromise = (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token)
+        ? rdMatcher.findTorrentForImdb(userConfig.realDebrid.token, {
+            imdbId: parsed.imdbId, season: parsed.season,
+            episode: nextEpisode, kind: 'series',
+          }).catch(() => null)
+        : Promise.resolve(null)
+      const extNextPromise = probeReleaseHint(nextParsed, userConfig, log).catch(() => null)
+      const [rdFound, extHint] = await Promise.all([rdNextPromise, extNextPromise])
+      if (rdFound?.torrent) {
+        let bestFilename = rdFound.torrent.filename
+        if (rdFound.matchedFileIdx != null && Array.isArray(rdFound.torrent.files)) {
+          const f = rdFound.torrent.files[rdFound.matchedFileIdx]
+          if (f?.path) bestFilename = f.path.replace(/^\/+/, '')
+        }
+        nextHint = { filename: bestFilename, releaseName: bestFilename, infoHash: rdFound.torrent.hash || null }
+      } else if (extHint) {
+        nextHint = extHint
+      }
     }
     const filenameHint = nextHint?.filename || null
     const releaseName = nextHint?.releaseName || null
