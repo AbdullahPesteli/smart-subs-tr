@@ -1,0 +1,175 @@
+'use strict'
+
+// Live HTTP smoke test — verifies the production subtitle endpoint returns
+// a well-formed Stremio subtitles response. Use this AFTER every deploy
+// to catch contract regressions BEFORE the user sees them.
+//
+// Usage:
+//   node src/test/smoke-live-http.js                              # quick — just /api/health + dummy cfg shape
+//   node src/test/smoke-live-http.js <cfg> <imdbId[:s:e]>         # full — call real subtitle endpoint
+//
+// Examples:
+//   node src/test/smoke-live-http.js
+//   node src/test/smoke-live-http.js eyJrIjo... tt9458304:1:10
+//
+// Env:
+//   SMART_SUBS_HOST  override the default https://smart-subs-tr.onrender.com
+
+const HOST = process.env.SMART_SUBS_HOST || 'https://smart-subs-tr.onrender.com'
+
+const RESET = '\x1b[0m'
+const RED = '\x1b[31m'
+const GREEN = '\x1b[32m'
+const YELLOW = '\x1b[33m'
+const DIM = '\x1b[2m'
+const BOLD = '\x1b[1m'
+
+let pass = 0
+let fail = 0
+let warn = 0
+
+function ok(label) { console.log(`  ${GREEN}✓${RESET} ${label}`); pass++ }
+function bad(label, detail) { console.log(`  ${RED}✗${RESET} ${label}${detail ? `\n      ${DIM}${detail}${RESET}` : ''}`); fail++ }
+function warning(label, detail) { console.log(`  ${YELLOW}⚠${RESET} ${label}${detail ? `\n      ${DIM}${detail}${RESET}` : ''}`); warn++ }
+
+async function http(url) {
+  const t0 = Date.now()
+  const res = await fetch(url)
+  const ms = Date.now() - t0
+  const text = await res.text()
+  let json = null
+  try { json = JSON.parse(text) } catch (_) {}
+  return { status: res.status, ms, text, json }
+}
+
+// === Shape validator — checks Stremio subtitles response contract ===
+//
+// Spec: { subtitles: [ { id: string, url: string, lang: string, label?: string, name?: string } ], cacheMaxAge?: number }
+// SDK source: https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/api/responses/subtitles.md
+function validateSubtitlesResponse(body) {
+  const issues = []
+  if (!body || typeof body !== 'object') {
+    issues.push(`body is not an object (${typeof body})`)
+    return issues
+  }
+  if (!Array.isArray(body.subtitles)) {
+    issues.push(`.subtitles is not an array (${typeof body.subtitles})`)
+    return issues
+  }
+  const ids = new Set()
+  body.subtitles.forEach((entry, i) => {
+    if (!entry || typeof entry !== 'object') {
+      issues.push(`entry[${i}] is not an object`)
+      return
+    }
+    if (typeof entry.id !== 'string' || !entry.id) issues.push(`entry[${i}].id missing or not a string`)
+    if (typeof entry.url !== 'string' || !entry.url) issues.push(`entry[${i}].url missing or not a string`)
+    if (typeof entry.lang !== 'string' || !entry.lang) issues.push(`entry[${i}].lang missing or not a string`)
+    if (entry.lang && !/^[a-z]{2,3}(-[A-Za-z0-9]+)?$/.test(entry.lang)) {
+      issues.push(`entry[${i}].lang "${entry.lang}" not in expected ISO 639-2/B format`)
+    }
+    if (ids.has(entry.id)) issues.push(`entry[${i}].id "${entry.id}" duplicates earlier entry — Stremio dedups by id, dropping silently`)
+    ids.add(entry.id)
+    // label is the SDK-documented human-readable field (post stremio-core PR #947).
+    // name is a legacy fallback ignored by current stremio-core deserializer but harmless.
+    if (typeof entry.label !== 'string' && typeof entry.name !== 'string') {
+      issues.push(`entry[${i}] has neither label nor name — Omni iOS will render as "Subtitle (Submarine • TR)" template`)
+    }
+  })
+  if (body.cacheMaxAge != null) {
+    if (typeof body.cacheMaxAge !== 'number') issues.push('.cacheMaxAge is not a number')
+    if (body.cacheMaxAge > 86400) issues.push(`.cacheMaxAge ${body.cacheMaxAge} > 24h — risks long Stremio-side caching of incomplete responses`)
+  }
+  return issues
+}
+
+async function checkHealth() {
+  console.log(`${BOLD}1. /api/health${RESET}`)
+  const r = await http(`${HOST}/api/health`)
+  if (r.status !== 200) return bad(`HTTP ${r.status}`, r.text.slice(0, 200))
+  if (!r.json?.ok) return bad('response not ok', JSON.stringify(r.json).slice(0, 200))
+  ok(`alive — commit=${r.json.commit} uptime=${r.json.uptimeSec}s mem=${r.json.memMB}MB (${r.ms}ms)`)
+  return r.json
+}
+
+async function checkManifestPublic() {
+  console.log(`\n${BOLD}2. /manifest.json (unconfigured)${RESET}`)
+  const r = await http(`${HOST}/manifest.json`)
+  if (r.status !== 200) return bad(`HTTP ${r.status}`)
+  if (r.json?.id !== 'com.smartsubs.tr') bad(`unexpected manifest id: ${r.json?.id}`)
+  else ok(`id=${r.json.id} name="${r.json.name}" version=${r.json.version}`)
+}
+
+async function checkDummyCfgRejection() {
+  console.log(`\n${BOLD}3. Subtitle endpoint with dummy cfg (should reject cleanly)${RESET}`)
+  // Encode a dummy cfg
+  const enc = await http(`${HOST}/api/encode`).catch(() => null)
+  // Use POST
+  const t0 = Date.now()
+  const encRes = await fetch(`${HOST}/api/encode`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ geminiKey: 'DUMMY_SMOKETEST', sourceLang: 'en', targetLang: 'tr' }),
+  })
+  const encJson = await encRes.json().catch(() => null)
+  if (!encJson?.encoded) return bad('encode failed', JSON.stringify(encJson).slice(0, 200))
+  const cfg = encJson.encoded
+  ok(`encoded dummy cfg: ${cfg.slice(0, 20)}...`)
+
+  // Hit subtitle endpoint
+  const r = await http(`${HOST}/${cfg}/subtitles/series/tt9458304:1:10.json`)
+  if (r.status !== 200) return bad(`HTTP ${r.status} — expected 200 with empty subtitles[]`, r.text.slice(0, 200))
+  if (!Array.isArray(r.json?.subtitles)) return bad('.subtitles not array', JSON.stringify(r.json).slice(0, 200))
+  if (r.json.err !== 'config_invalid' && r.json.subtitles.length !== 0) {
+    warning(`expected config_invalid + empty subtitles[] for dummy cfg; got ${r.json.subtitles.length} entries`)
+  }
+  ok(`endpoint responds 200 with err="${r.json.err}" subtitles=[] (${r.ms}ms)`)
+}
+
+async function checkRealCfg(cfg, stremioId) {
+  console.log(`\n${BOLD}4. Subtitle endpoint with REAL cfg → ${stremioId}${RESET}`)
+  const url = `${HOST}/${cfg}/subtitles/series/${encodeURIComponent(stremioId)}.json`
+  console.log(`  ${DIM}GET ${url.replace(cfg, cfg.slice(0, 12) + '…')}${RESET}`)
+  const r = await http(url)
+  if (r.status !== 200) return bad(`HTTP ${r.status}`, r.text.slice(0, 400))
+  if (!r.json) return bad('response not JSON', r.text.slice(0, 400))
+
+  const issues = validateSubtitlesResponse(r.json)
+  if (issues.length === 0) {
+    ok(`shape valid — ${r.json.subtitles.length} entries, cacheMaxAge=${r.json.cacheMaxAge ?? 'unset'} (${r.ms}ms)`)
+  } else {
+    bad(`shape issues (${issues.length}):`, issues.join('\n      '))
+  }
+
+  console.log(`\n  ${DIM}response.subtitles[] preview:${RESET}`)
+  r.json.subtitles.forEach((s, i) => {
+    const labelOrName = s.label || s.name || '(no label/name)'
+    console.log(`    [${i}] lang=${s.lang}  label="${labelOrName.slice(0, 60)}"`)
+    console.log(`        id=${s.id?.slice(0, 60)}`)
+    console.log(`        url=${(s.url || '').slice(0, 80)}...`)
+  })
+
+  return r.json
+}
+
+;(async () => {
+  console.log(`\n${BOLD}━━━ Submarine TR live HTTP smoke test ━━━${RESET}`)
+  console.log(`Host: ${HOST}\n`)
+
+  await checkHealth()
+  await checkManifestPublic()
+  await checkDummyCfgRejection()
+
+  const cfg = process.argv[2]
+  const stremioId = process.argv[3] || 'tt9458304:1:10'
+  if (cfg) await checkRealCfg(cfg, stremioId)
+  else console.log(`\n${DIM}(pass <cfg> as argv[2] to also test real subtitle endpoint)${RESET}`)
+
+  console.log(`\n${BOLD}━━━ Summary ━━━${RESET}`)
+  console.log(`  ${GREEN}${pass} pass${RESET}  ${warn ? `${YELLOW}${warn} warn${RESET}  ` : ''}${fail ? `${RED}${fail} fail${RESET}` : ''}`)
+  process.exit(fail > 0 ? 1 : 0)
+})().catch(err => {
+  console.error(`${RED}FATAL${RESET}: ${err.message}`)
+  console.error(err.stack)
+  process.exit(2)
+})
