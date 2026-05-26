@@ -38,24 +38,22 @@ const ANIME_META_MAX = 2000
 // hammer Jikan (which has aggressive rate-limit).
 const INFLIGHT = new Map()  // imdbId → Promise
 
-// Jikan IMDB → MAL ID cross-reference. Returns MAL anime ID or null.
-// Used as the entry point when we have only an IMDB id and need to
-// resolve to MAL/AniList. Jikan's /external endpoint indexes the
-// external_links table on MAL — coverage isn't 100% but it's the
-// largest free IMDB→MAL bridge.
-async function jikanFromImdb(imdbId) {
-  const url = `${JIKAN_BASE}/anime?external_links=${encodeURIComponent(imdbId)}&limit=1`
-  try {
-    const res = await safeFetch(url, {
-      headers: { Accept: 'application/json', 'User-Agent': 'SmartSubsTR/1.2.0 (anime-meta)' },
-    }, { provider: 'jikan', timeoutMs: 5000, allowAnyPublicHost: true })
-    if (!res.ok) return null
-    const j = await res.json()
-    const hit = (j.data || [])[0]
-    if (!hit) return null
-    return jikanNormalize(hit)
-  } catch (_) { return null }
-}
+// NOTE: Jikan does NOT support IMDB → MAL direct lookup. We initially
+// tried `?external_links=ttXXXXX` thinking it would filter by external
+// IMDB id; in practice Jikan silently IGNORES unknown query params and
+// returns the default-sorted first anime (MAL ID 1 = Cowboy Bebop).
+// This caused a false-positive bug where Texhnolyze enrichment polluted
+// nameHints with Cowboy Bebop data.
+//
+// Removed the broken IMDB lookup. Anime-meta enrichment now only runs
+// when we have a name from Cinemeta — name-based search is the only
+// reliable path. Cinemeta-empty cases (Texhnolyze tt0287842 class) get
+// no enrichment but also no false positive.
+//
+// A future improvement would be to integrate the anime-offline-database
+// static cross-ref JSON (https://github.com/manami-project/anime-offline-
+// database) which DOES have proper IMDB→MAL/AniList mappings. ~5 MB
+// file, downloadable once at boot. Out of scope for this pass.
 
 // Jikan free-text search by title. Used when we have a name (from
 // Cinemeta or scraping) but no MAL id mapping. Returns the top-ranked
@@ -172,15 +170,21 @@ async function anilistByName(name, year) {
 }
 
 // Main entry: resolve anime metadata for an IMDB id (or name as fallback).
-// Strategy:
+// Strategy (post-bug-fix — IMDB direct lookup removed, see note above):
 //   1. Cache lookup — 7-day TTL
-//   2. Jikan IMDB → MAL bridge — most reliable cross-ref
-//   3. Jikan name search (if name provided as second arg)
-//   4. AniList name search — wider coverage for indie
-// Returns null when nothing matches → caller falls back to non-anime path.
+//   2. REQUIRES a name from caller (typically passed after Cinemeta gave
+//      us a partial-but-anime hit — name+country=Japan but missing
+//      alternate titles). Without a name, returns null immediately —
+//      no fabricated false-positive results.
+//   3. Jikan name search — most coverage for mainstream anime
+//   4. AniList name search — wider coverage for indie/cult
+// Returns null when no name OR no match → caller falls back to non-anime path.
 async function resolveAnimeMeta(imdbId, opts = {}) {
   if (!imdbId) return null
-  const cacheKey = imdbId
+  // Cannot search without a name — bail out cleanly to avoid the
+  // Cowboy-Bebop-from-Jikan false-positive class.
+  if (!opts.name) return null
+  const cacheKey = `${imdbId}::${opts.name}`
   const cached = ANIME_META_CACHE.get(cacheKey)
   if (cached && Date.now() - cached.ts < ANIME_META_TTL_MS) {
     return cached.value
@@ -189,16 +193,10 @@ async function resolveAnimeMeta(imdbId, opts = {}) {
   if (INFLIGHT.has(cacheKey)) return INFLIGHT.get(cacheKey)
 
   const promise = (async () => {
-    let result = null
-    // Step 1: Jikan IMDB direct lookup
-    result = await jikanFromImdb(imdbId)
-    // Step 2: Jikan name search if we have a name (passed from caller after
-    // Cinemeta gave us a partial-but-no-meta hit, or after another resolver)
-    if (!result && opts.name) {
-      result = await jikanByName(opts.name, opts.year)
-    }
-    // Step 3: AniList name search as second-source backup
-    if (!result && opts.name) {
+    // Step 1: Jikan name search
+    let result = await jikanByName(opts.name, opts.year)
+    // Step 2: AniList name search as second-source backup
+    if (!result) {
       result = await anilistByName(opts.name, opts.year)
     }
     return result
@@ -240,7 +238,8 @@ function buildNameHints(animeMeta) {
 module.exports = {
   resolveAnimeMeta,
   buildNameHints,
-  jikanFromImdb,
+  // jikanFromImdb removed in v1.2.x — Jikan doesn't support IMDB → MAL
+  // direct lookup, the previous implementation returned false-positives.
   jikanByName,
   anilistByName,
 }

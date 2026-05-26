@@ -169,16 +169,19 @@ async function detectContentOrigin(parsed) {
     }
   } catch (_) { /* keep default */ }
 
-  // Anime metadata fallback — Jikan + AniList. Fires when:
-  //   (a) Cinemeta returned no name → fully unknown content (Texhnolyze
-  //       tt0287842 class — niche/cult, IMDB-valid but Cinemeta blank)
-  //   (b) Cinemeta detected anime but missing alternate titles
-  // Result enriches `animeMeta` + `nameHints` with English/Romanji/
-  // Japanese title variants, which Jimaku/Kitsunekko-side providers
-  // search by. ~1-2s additional latency on Cinemeta-miss path only;
-  // never blocks the common path because origin promise is already
-  // background-fired by the handler.
-  const needsAnimeFallback = !result.name || (result.isAnime && (!result.tmdbId || result.origLang === 'ja'))
+  // Anime metadata enrichment — Jikan + AniList by NAME. Fires when:
+  //   - Cinemeta detected anime (genre/country) AND we have a name
+  //   - We don't already have all alt-titles (would be redundant)
+  //
+  // We REQUIRE a name to search by because Jikan/AniList don't support
+  // IMDB → MAL direct lookup. Without a name, we'd silently fabricate
+  // false-positive matches (the Cowboy-Bebop-from-Jikan bug). Cinemeta-
+  // empty cases skip this enrichment but get other fallbacks (smart-skip
+  // via embed extraction, source-lang chain).
+  //
+  // ~1-2s additional latency, but origin promise is background-fired by
+  // the main handler so it doesn't block the common path.
+  const needsAnimeFallback = !!result.name && (result.isAnime || result.origLang === 'ja')
   if (needsAnimeFallback) {
     try {
       const animeMeta = require('./anime-meta')
@@ -187,15 +190,19 @@ async function detectContentOrigin(parsed) {
         year: typeof result.year === 'string' ? parseInt(result.year, 10) : result.year,
       })
       if (anime) {
-        result.animeMeta = anime
-        result.nameHints = animeMeta.buildNameHints(anime)
-        // Force-flag isAnime when Jikan/AniList confirms it (overrides
-        // Cinemeta's null/false when Cinemeta had no record at all).
-        result.isAnime = true
-        result.origLang = 'ja'
-        // Fill in name if Cinemeta had nothing
-        if (!result.name) result.name = anime.englishTitle || anime.title
-        if (!result.year && anime.year) result.year = anime.year
+        // Sanity check — fuzzy-match the returned title against our
+        // input name. If Jikan/AniList returned a totally different
+        // anime (rare but possible for very short titles), drop it
+        // rather than pollute nameHints with wrong data.
+        const inputNorm = String(result.name).toLowerCase().replace(/[^a-z0-9]/g, '')
+        const animeNorm = String(anime.title || anime.englishTitle || '').toLowerCase().replace(/[^a-z0-9]/g, '')
+        const matchScore = animeNorm.includes(inputNorm) || inputNorm.includes(animeNorm)
+        if (matchScore) {
+          result.animeMeta = anime
+          result.nameHints = animeMeta.buildNameHints(anime)
+          result.isAnime = true
+          if (!result.year && anime.year) result.year = anime.year
+        }
       }
     } catch (_) { /* anime meta is best-effort; never breaks the request */ }
   }
