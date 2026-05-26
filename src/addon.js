@@ -573,7 +573,13 @@ function startOrJoinEmbed(params) {
 async function checkEmbedSkipMarker(canonicalId, targetLang, embeddedTag) {
   const meta = await cache.readMetadata(canonicalId, targetLang, embeddedTag)
   if (!meta || !meta.skipped) return { skipped: false }
-  const ttl = Number(meta.skipTtlMs) || 60 * 60 * 1000
+  // TTL precedence: CURRENT code constant > stored value > 1h default.
+  // The stored skipTtlMs is a snapshot from write-time; if we changed
+  // the policy since then (e.g. lowered no_text_subs from 30d → 1h)
+  // the on-disk number would otherwise lock users out indefinitely.
+  // Current code wins — old markers expire on the new schedule.
+  const reason = meta.skipReason || 'unknown'
+  const ttl = EMBED_SKIP_TTL_MS[reason] || Number(meta.skipTtlMs) || 60 * 60 * 1000
   const age = Date.now() - Number(meta.writtenAt || 0)
   const expired = age > ttl
   return {
