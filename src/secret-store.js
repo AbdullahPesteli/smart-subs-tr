@@ -60,6 +60,13 @@ function ensureDataDir() {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
 }
 
+// Track WHERE the master key came from so the operator can verify
+// MASTER_KEY env var actually took effect across deploys (vs silently
+// falling back to the ephemeral filesystem path and rotating on every
+// restart — the #1 cause of "token_expired" loops for hosted users).
+let MASTER_KEY_SOURCE = 'unknown'
+let MASTER_KEY_FINGERPRINT = null
+
 function loadMasterKey() {
   ensureDataDir()
   // Env override path (Cenk #1 fix): strict 64-hex required; no silent
@@ -71,7 +78,11 @@ function loadMasterKey() {
     if (!/^[0-9a-fA-F]{64}$/.test(env)) {
       throw new Error('MASTER_KEY must be exactly 64 hex chars (32 bytes). Use: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'hex\'))"')
     }
-    return Buffer.from(env, 'hex')
+    MASTER_KEY_SOURCE = 'env'
+    const buf = Buffer.from(env, 'hex')
+    MASTER_KEY_FINGERPRINT = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 12)
+    console.log(`[SECRET-STORE] master.key source=ENV (fingerprint=${MASTER_KEY_FINGERPRINT}) — STABLE across deploys ✓`)
+    return buf
   }
   // File-backed path (Cenk #3 fix): verify exactly 32 bytes on read so a
   // truncated/corrupt master.key surfaces as a hard error instead of
@@ -83,15 +94,34 @@ function loadMasterKey() {
     }
     const buf = Buffer.from(raw, 'hex')
     if (buf.length !== 32) throw new Error('master.key hex decoded to ' + buf.length + ' bytes, expected 32')
+    MASTER_KEY_SOURCE = 'file'
+    MASTER_KEY_FINGERPRINT = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 12)
+    console.log(`[SECRET-STORE] master.key source=FILE (${MASTER_KEY_PATH}, fingerprint=${MASTER_KEY_FINGERPRINT}) — ⚠️  ephemeral on Render free tier, rotates on restart`)
     return buf
   }
   // First-run: generate, persist with restrictive mode, return
   const fresh = crypto.randomBytes(32)
   fs.writeFileSync(MASTER_KEY_PATH, fresh.toString('hex'), { mode: 0o600 })
+  MASTER_KEY_SOURCE = 'generated'
+  MASTER_KEY_FINGERPRINT = crypto.createHash('sha256').update(fresh).digest('hex').slice(0, 12)
+  console.log(`[SECRET-STORE] master.key source=GENERATED (new random, fingerprint=${MASTER_KEY_FINGERPRINT}) — ⚠️  ALL prior tokens are now invalid. Set MASTER_KEY env var to prevent regeneration on every restart.`)
   return fresh
 }
 
 const MASTER_KEY = loadMasterKey()
+
+// Public accessor — health/diag endpoints surface this so we can verify
+// MASTER_KEY env actually took effect without inspecting Render's UI.
+function getMasterKeyDiag() {
+  return {
+    source: MASTER_KEY_SOURCE,
+    fingerprint: MASTER_KEY_FINGERPRINT,
+    stable: MASTER_KEY_SOURCE === 'env',
+    warning: MASTER_KEY_SOURCE !== 'env'
+      ? 'Master key was NOT loaded from MASTER_KEY env var — it will rotate on every restart and invalidate all stored tokens. Set MASTER_KEY env on the deploy.'
+      : null,
+  }
+}
 
 // === Token-based config storage ===
 
@@ -295,6 +325,7 @@ module.exports = {
   deleteConfig,
   signCacheKey,
   verifyCacheSignature,
+  getMasterKeyDiag,
   // Boot-time diagnostics
   USE_UPSTASH,
   TOKEN_TTL_SECONDS,

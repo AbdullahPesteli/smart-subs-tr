@@ -832,6 +832,12 @@ app.get('/api/health', (req, res) => {
   const bootMs = Date.parse(BUILD_INFO.bootTime)
   const uptimeSec = isFinite(bootMs) ? Math.floor((Date.now() - bootMs) / 1000) : 0
   const mem = process.memoryUsage()
+  // Surface master.key source — env-backed = stable across deploys;
+  // file/generated = ephemeral, every restart invalidates user tokens.
+  // This is the single most useful signal for diagnosing "token_expired"
+  // loops on the hosted instance.
+  let masterKey = null
+  try { masterKey = secretStore.getMasterKeyDiag() } catch (_) {}
   res.json({
     ok: true,
     status: 'alive',
@@ -841,6 +847,7 @@ app.get('/api/health', (req, res) => {
     bootTime: BUILD_INFO.bootTime,
     memMB: Math.round(mem.rss / 1024 / 1024),
     nodeVersion: process.version,
+    masterKey,
   })
 })
 
