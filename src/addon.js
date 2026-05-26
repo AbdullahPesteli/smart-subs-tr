@@ -475,7 +475,10 @@ const EMBED_REASON_TO_PLACEHOLDER_KIND = {
 // reasons (too_large, no_text_subs) stay permanent (the file's bytes
 // won't change — re-trying would just fail again).
 const EMBED_SKIP_TTL_MS = {
-  no_torrent: 60 * 60 * 1000,    // 1 hour — user might Play again
+  // no_torrent shortened 1h → 5min: user often Play's the episode RIGHT
+  // AFTER seeing the placeholder. 1h was too long — locked the user out
+  // of the embed flow even after they fixed the RD library state.
+  no_torrent: 5 * 60 * 1000,
   too_large: 30 * 24 * 60 * 60 * 1000,    // 30 days — file is what it is
   no_text_subs: 30 * 24 * 60 * 60 * 1000, // 30 days — codec is what it is
 }

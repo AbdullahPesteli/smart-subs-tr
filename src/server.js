@@ -348,6 +348,64 @@ function diagProbeHandler(req, res) {
       return blob.includes(parsed.imdbId) || blob.includes(canonicalId)
     }).slice(-20)
 
+    // RD library sample — when RD is configured, list the top 20 most
+    // recent torrents to debug "no_torrent" matcher failures. Without
+    // this, when our matcher says "RD library yok" the user can't see
+    // whether the addon CAN'T see the torrent or whether it's actually
+    // missing. Privacy: user's own diag URL only (HMAC-token gated).
+    let rdLibrarySample = null
+    let matcherTrace = null
+    if (cfg.realDebrid?.enabled && cfg.realDebrid?.token) {
+      try {
+        const realdebrid = require('./debrid/realdebrid')
+        const matcher = require('./debrid/torrent-matcher')
+        const torrents = await realdebrid.listTorrents(cfg.realDebrid.token, { limit: 50 })
+        rdLibrarySample = {
+          totalCount: torrents.length,
+          sample: torrents.slice(0, 20).map(t => ({
+            filename: (t.filename || '').slice(0, 100),
+            size: t.bytes,
+            status: t.status,
+            hash: (t.hash || '').slice(0, 12) + '…',
+            added: t.added,
+          })),
+        }
+        // Replay the matcher logic against this user's request to expose
+        // whether Phase 1 / Phase 2 fires + why it fails
+        try {
+          const result = await matcher.findTorrentForImdb(cfg.realDebrid.token, {
+            imdbId: parsed.imdbId,
+            season: parsed.season,
+            episode: parsed.episode,
+            kind: parsed.kind,
+          })
+          if (result?.torrent) {
+            matcherTrace = {
+              matched: true,
+              filename: (result.torrent.filename || '').slice(0, 100),
+              score: result.score,
+              matchedFileIdx: result.matchedFileIdx,
+              candidatesChecked: result.candidatesChecked,
+              batchesScanned: result.batchesScanned,
+              title: result.title,
+            }
+          } else {
+            matcherTrace = {
+              matched: false,
+              error: result?.error,
+              candidatesChecked: result?.candidatesChecked,
+              batchesScanned: result?.batchesScanned,
+              title: result?.title,
+            }
+          }
+        } catch (matchErr) {
+          matcherTrace = { matched: false, exception: matchErr.message }
+        }
+      } catch (rdErr) {
+        rdLibrarySample = { error: rdErr.message }
+      }
+    }
+
     // Actual addon response (triggers fetch + may start translation)
     let subtitlesResponse = null
     let handlerErr = null
@@ -398,6 +456,8 @@ function diagProbeHandler(req, res) {
         ts: e.ts, category: e.category, level: e.level,
         message: String(e.message || '').slice(0, 200),
       })),
+      rdLibrary: rdLibrarySample,
+      matcherTrace,
     })
   })().catch(err => {
     try { res.status(500).json({ ok: false, error: `unhandled: ${err.message}` }) }
