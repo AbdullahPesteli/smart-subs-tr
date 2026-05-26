@@ -1402,19 +1402,23 @@ function buildAddonForConfig(userConfig) {
       // chosen URL specifically.
       //
       // Opt-in via userConfig.smartSkipTranslation (default true).
-      // Multi-variant count via userConfig.smartSkipVariants (default 1).
+      // Multi-variant count via userConfig.smartSkipVariants (default 3).
       //
-      // Why default=1: Omni iOS player strips our per-entry `name` field
-      // and renders ALL entries as "Subtitle (<manifest.name> • <lang>)".
-      // Multi-entry from the same addon with the same lang therefore
-      // appears visually IDENTICAL in Omni — user can't tell sources
-      // apart. Returning 1 entry avoids this confusion. Stremio Desktop
-      // does respect `name`, so users on Desktop can opt-in to 2-3 for
-      // release-variant choice.
+      // Multi-entry behavior in Omni: Omni renders each entry as
+      // "Subtitle (<manifest.name> • <lang>)" — visually identical for
+      // same-addon same-lang. BUT each entry points to a DIFFERENT
+      // cache URL serving a DIFFERENT SRT (release variant). User can
+      // try entry-1, find it sync-mismatched, try entry-2 — one of
+      // them usually release-matches their video.
+      //
+      // Per user feedback: this is the CORE value of multi-entry —
+      // having sync-rescue alternatives — even if names look identical.
+      // Stremio Desktop additionally shows our `name` field properly,
+      // making source attribution visible there.
       if (userConfig.smartSkipTranslation !== false && targetLang !== sourceLang) {
         try {
           const variantsWanted = Math.max(1, Math.min(10,
-            Number(userConfig.smartSkipVariants) || 1))
+            Number(userConfig.smartSkipVariants) || 3))
           log('SMART_SKIP_CHECK', `looking for existing ${targetLang} subtitles (up to ${variantsWanted} variants)`)
           const subSvc = getSubtitle()
           const fetchMulti = typeof subSvc.fetchMultiple === 'function'
