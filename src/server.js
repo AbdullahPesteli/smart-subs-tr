@@ -579,35 +579,51 @@ async function diagRdRawHandler(req, res) {
     result.torrentsRaw = { fetchError: e.message }
   }
 
-  // 3) Also try /downloads endpoint — RD splits between "torrents"
-  // (active+recent) and "downloads" (all completed file links). If
-  // user's torrents are expired-but-files-still-valid, /downloads
-  // would show them while /torrents wouldn't.
-  try {
-    const dlUrl = 'https://api.real-debrid.com/rest/1.0/downloads?offset=0&limit=5'
-    const dlRes = await fetch(dlUrl, {
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Accept': 'application/json',
-        'User-Agent': 'SmartSubsTR/1.x (rd-debug)',
-      },
-      timeout: 15000,
-    })
-    const dlText = await dlRes.text()
-    result.downloadsRaw = {
-      status: dlRes.status,
-      bodyLength: dlText.length,
-      bodyPreview: dlText.slice(0, 500),
-    }
+  // 3) Try /downloads + multiple endpoint/param combinations to figure
+  // out which auth pathway works for this token. User reports having
+  // 4 pages of torrents in RD's own web UI (real-debrid.com/torrents)
+  // but our /torrents API call returns 204. Token works for /user.
+  // Try every reasonable variant to triangulate what RD wants.
+  const variants = [
+    { label: 'torrents-default', url: 'https://api.real-debrid.com/rest/1.0/torrents' },
+    { label: 'torrents-page1',   url: 'https://api.real-debrid.com/rest/1.0/torrents?page=1&limit=10' },
+    { label: 'torrents-filter-active', url: 'https://api.real-debrid.com/rest/1.0/torrents?filter=active&limit=10' },
+    { label: 'downloads-default', url: 'https://api.real-debrid.com/rest/1.0/downloads' },
+    { label: 'downloads-page1',   url: 'https://api.real-debrid.com/rest/1.0/downloads?page=1&limit=10' },
+    { label: 'traffic',           url: 'https://api.real-debrid.com/rest/1.0/traffic' },
+    { label: 'traffic-details',   url: 'https://api.real-debrid.com/rest/1.0/traffic/details' },
+    { label: 'time',              url: 'https://api.real-debrid.com/rest/1.0/time' },
+    { label: 'hosts',             url: 'https://api.real-debrid.com/rest/1.0/hosts' },
+  ]
+  result.endpointMatrix = {}
+  for (const v of variants) {
     try {
-      const parsed = JSON.parse(dlText)
-      result.downloadsRaw.parsedType = Array.isArray(parsed) ? 'array' : typeof parsed
-      result.downloadsRaw.parsedLength = Array.isArray(parsed) ? parsed.length : null
+      const r = await fetch(v.url, {
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Accept': 'application/json',
+          'User-Agent': 'SmartSubsTR/1.x (rd-debug)',
+        },
+        timeout: 10000,
+      })
+      const txt = await r.text()
+      const cell = {
+        status: r.status,
+        bodyLength: txt.length,
+        bodyPreview: txt.slice(0, 200),
+      }
+      try {
+        const parsed = JSON.parse(txt)
+        cell.parsedType = Array.isArray(parsed) ? 'array' : typeof parsed
+        cell.parsedLength = Array.isArray(parsed) ? parsed.length : null
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          cell.objectKeys = Object.keys(parsed).slice(0, 10)
+        }
+      } catch (_) { cell.parseError = true }
+      result.endpointMatrix[v.label] = cell
     } catch (e) {
-      result.downloadsRaw.parseError = e.message
+      result.endpointMatrix[v.label] = { fetchError: e.message }
     }
-  } catch (e) {
-    result.downloadsRaw = { fetchError: e.message }
   }
 
   res.json({ ok: true, result })
