@@ -699,20 +699,19 @@ async function writeEmbedFailMarker(canonicalId, targetLang, embedTag, reason, e
   }
   const bucket = classifyFailureReason(reason, errorMsg)
   const ttl = EMBED_FAIL_RETRY_MS[bucket] || EMBED_FAIL_RETRY_MS._default
-  // Write ONLY the meta sidecar — no .srt stub. Coverage check reads
-  // meta via cache.readMetadata which is .meta.json-only.
+  // Backend-agnostic meta-only write — works for both Upstash Redis and
+  // filesystem fallback. Previously this used direct fs.writeFile which
+  // silently dropped fail markers when Upstash was the active backend
+  // (filesystem path was wiped on every Render deploy anyway).
   try {
-    const fsp = require('fs').promises
-    const metaPath = cache.getCachePath(canonicalId, targetLang, embedTag) + '.meta.json'
-    await fsp.mkdir(require('path').dirname(metaPath), { recursive: true })
-    await fsp.writeFile(metaPath, JSON.stringify({
+    await cache.writeMetadataOnly(canonicalId, targetLang, embedTag, {
       embedFailed: true,
       failedReason: bucket,
       failedDetail: String(errorMsg || reason || '').slice(0, 200),
       failedAt: Date.now(),
       retryAfter: Date.now() + ttl,
       retryTtlMs: ttl,
-    }))
+    })
   } catch (_) { /* best-effort */ }
 }
 
@@ -1729,7 +1728,16 @@ const LANG_ISO3 = {
 function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source }) {
   const cleanId = String(canonicalId).replace(/:/g, '_')
   const displayName = LANG_DISPLAY[targetLang] || targetLang.toUpperCase()
-  const langCode3 = LANG_ISO3[targetLang] || targetLang
+  // Embed-extracted entries use a BCP 47 region/extension variant of the
+  // user's targetLang so Omni iOS groups them in a separate category from
+  // the catalog/AI entries. User feedback: "internetten çekilenler ile
+  // MKV'den çıkarılanları ayrı başlık altında göstersek". `tur-x-mkv` is
+  // a BCP 47 private-use subtag — Omni iOS recognizes 'tur' prefix and
+  // keeps it in the Turkish filter, but the picker labels it distinctly.
+  // Falls back gracefully on strict clients that don't parse the suffix.
+  const isEmbed = kind === 'embed' || suffix === 'embedded' || (suffix && suffix.startsWith('embedded'))
+  const baseLang = LANG_ISO3[targetLang] || targetLang
+  const langCode3 = isEmbed ? `${baseLang}-x-mkv` : baseLang
 
   // Sanitize source/suffix/kind for the display name — strict subtitle
   // clients (Omni iOS) truncate display strings at colons. So replace

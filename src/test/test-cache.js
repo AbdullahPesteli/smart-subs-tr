@@ -52,8 +52,13 @@ async function test_write_then_exists_then_read() {
   assert.strictEqual(await cache.existsInCache(id, lang), false)
   await cache.writeToCache(id, lang, content)
   assert.strictEqual(await cache.existsInCache(id, lang), true)
-  assert.strictEqual(await cache.readFromCache(id, lang), content)
-  console.log('  ✓ write/exists/read roundtrip (async)')
+  // writeToCache unconditionally prepends UTF-8 BOM (production iOS/Omni
+  // requires it to render Turkish chars correctly). readFromCache returns
+  // bytes verbatim — so the read result includes BOM. The HTTP /cache
+  // handler also adds BOM when missing, but here we're going through the
+  // raw cache module API directly so BOM is present once.
+  assert.strictEqual(await cache.readFromCache(id, lang), '﻿' + content)
+  console.log('  ✓ write/exists/read roundtrip (async, BOM-prefixed)')
 }
 
 function test_url_construction() {
@@ -85,8 +90,9 @@ async function test_different_langs_isolated() {
   const id = 'tt9999999:1:1'
   await cache.writeToCache(id, 'tr', 'turkish')
   await cache.writeToCache(id, 'es', 'spanish')
-  assert.strictEqual(await cache.readFromCache(id, 'tr'), 'turkish')
-  assert.strictEqual(await cache.readFromCache(id, 'es'), 'spanish')
+  // BOM-prefixed on read (writeToCache adds it)
+  assert.strictEqual(await cache.readFromCache(id, 'tr'), '﻿turkish')
+  assert.strictEqual(await cache.readFromCache(id, 'es'), '﻿spanish')
   console.log('  ✓ different languages isolated')
 }
 
@@ -94,8 +100,8 @@ async function test_different_extras_isolated() {
   const id = 'tt6666666'
   await cache.writeToCache(id, 'tr', 'gemini-version', 'gemini__flash')
   await cache.writeToCache(id, 'tr', 'openai-version', 'openai__gpt5')
-  assert.strictEqual(await cache.readFromCache(id, 'tr', 'gemini__flash'), 'gemini-version')
-  assert.strictEqual(await cache.readFromCache(id, 'tr', 'openai__gpt5'), 'openai-version')
+  assert.strictEqual(await cache.readFromCache(id, 'tr', 'gemini__flash'), '﻿gemini-version')
+  assert.strictEqual(await cache.readFromCache(id, 'tr', 'openai__gpt5'), '﻿openai-version')
   console.log('  ✓ different model/provider fingerprints isolated in cache')
 }
 

@@ -1416,33 +1416,45 @@ app.use('/cache', (req, res, next) => {
   // tells the user we're working; when translation completes and the cache
   // file lands, subsequent fetches of the SAME URL serve the real content.
   //
-  // This is the user's "symlink mantığı" insight: stable URL, evolving
-  // content. Solves the "Omni's 30-second window" trap — addon entry
-  // appears instantly with placeholder content, real subtitles replace
-  // it transparently as translation completes.
-  const cachePath = path.join(__dirname, '..', 'cache', filename)
-  fs.access(cachePath, fs.constants.F_OK, (err) => {
-    if (err) {
-      // File doesn't exist → serve placeholder. no-store so client
-      // re-fetches each time, picks up real file once it lands.
+  // Backend-agnostic — Upstash-backed cache and filesystem cache both
+  // resolve through cache.readByFilename(). Direct filesystem reads (the
+  // old fs.access/fs.readFile path) wouldn't see Upstash-stored SRTs and
+  // would always serve placeholders even though real content was cached.
+  ;(async () => {
+    const srt = await require('./cache').readByFilename(filename).catch(() => null)
+    if (srt == null) {
+      // Cache miss → serve placeholder. no-store so client re-fetches
+      // each time and picks up real content once it lands.
       res.setHeader('Access-Control-Allow-Origin', '*')
       res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8')
       res.setHeader('Cache-Control', 'no-store')
-      // Pick placeholder kind from filename hint: '_embedded' suffix → MKV
-      // extraction in progress; '_partial_<ts>' → translation partial
-      // (shouldn't reach here normally, partials are written); otherwise
-      // translation is in flight.
+      let kind = 'translating'
+      if (/_embedded(_[a-z0-9-]+_\d+)?\.srt$/.test(filename)) kind = 'extracting'
+      return res.send('﻿' + buildPlaceholderSrt(kind))
+    }
+    res.setHeader('Access-Control-Allow-Origin', '*')
+    res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8')
+    res.setHeader('Cache-Control', 'public, max-age=86400')
+    // Prepend UTF-8 BOM if missing. Idempotent — writeToCache already
+    // ensures BOM, but legacy cache entries may lack it.
+    const out = srt.charCodeAt(0) === 0xFEFF ? srt : '﻿' + srt
+    res.send(out)
+  })().catch(err => {
+    console.error('[CACHE] /cache handler error:', err.message)
+    res.status(500).json({ error: 'cache_read_failed' })
+  })
+  return  // ↓ legacy fs-only branch below is dead code, kept for context
+  // eslint-disable-next-line no-unreachable
+  const cachePath = path.join(__dirname, '..', 'cache', filename)
+  fs.access(cachePath, fs.constants.F_OK, (err) => {
+    if (err) {
+      res.setHeader('Access-Control-Allow-Origin', '*')
+      res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8')
+      res.setHeader('Cache-Control', 'no-store')
       let kind = 'translating'
       if (/_embedded\.srt$/.test(filename)) kind = 'extracting'
       return res.send('﻿' + buildPlaceholderSrt(kind))
     }
-    // File exists — read + ensure BOM + send. Custom handler instead of
-    // express.static because some cache files were written before our
-    // BOM-on-write fix (cache.js); without runtime BOM injection iOS
-    // Stremio/Omni renders Turkish characters as BLANK (user reported
-    // "Subtitle (Submarine) bom boş" — sub was there but Omni couldn't
-    // decode without BOM). Reading the whole file into memory is fine —
-    // SRT files are tiny (5-50 KB typical).
     fs.readFile(cachePath, (readErr, buf) => {
       if (readErr) {
         return res.status(500).json({ error: 'cache_read_failed' })
@@ -1450,8 +1462,6 @@ app.use('/cache', (req, res, next) => {
       res.setHeader('Access-Control-Allow-Origin', '*')
       res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8')
       res.setHeader('Cache-Control', 'public, max-age=86400')
-      // Prepend UTF-8 BOM if missing (EF BB BF in bytes). Idempotent —
-      // files written by our updated writeToCache already have BOM.
       const HAS_BOM = buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF
       if (HAS_BOM) {
         res.send(buf)

@@ -110,14 +110,73 @@ async function ping() {
   return command(['PING'])
 }
 
+// SCAN cursor [MATCH pattern] [COUNT n] → [next_cursor, [keys...]]
+// Cursor "0" starts a fresh iteration. Return value's cursor will be "0"
+// when the scan is complete. Use scanAll() for one-shot full enumeration.
+async function scan(cursor, { match, count = 100 } = {}) {
+  const args = ['SCAN', String(cursor)]
+  if (match) args.push('MATCH', match)
+  if (count) args.push('COUNT', String(count))
+  return command(args)
+}
+
+// Iterate every matching key. Convenience over raw SCAN — handles cursor
+// loop. Caps at maxKeys to prevent runaway iteration on misconfigured
+// patterns. Returns deduplicated array.
+async function scanAll({ match, count = 200, maxKeys = 10000 } = {}) {
+  const seen = new Set()
+  let cursor = '0'
+  let iters = 0
+  do {
+    const [next, keys] = await scan(cursor, { match, count })
+    for (const k of (keys || [])) seen.add(k)
+    cursor = next
+    iters += 1
+    if (seen.size >= maxKeys || iters > 200) break
+  } while (cursor !== '0')
+  return Array.from(seen)
+}
+
+// SET key value [EX seconds] but value is a RAW STRING (not JSON).
+// Used by the cache layer where SRT bytes are stored verbatim — JSON
+// round-tripping would needlessly bloat (escape every newline) and slow
+// down the hot path. Caller is responsible for value safety.
+async function setRaw(key, rawValue, { ttlSeconds } = {}) {
+  const args = ['SET', key, String(rawValue)]
+  if (ttlSeconds && Number.isFinite(ttlSeconds) && ttlSeconds > 0) {
+    args.push('EX', String(Math.floor(ttlSeconds)))
+  }
+  return command(args)
+}
+
+// GET key as raw string (no JSON parsing). Returns null if key missing.
+async function getRaw(key) {
+  const raw = await command(['GET', key])
+  return raw == null ? null : String(raw)
+}
+
+// STRLEN key → length in bytes (Redis counts bytes for binary strings,
+// chars for text — for our UTF-8 SRTs the distinction is bounded since
+// they're mostly ASCII + multibyte Turkish chars; length is "good enough"
+// for the size column displayed in cache list endpoints).
+async function strlen(key) {
+  const n = await command(['STRLEN', key])
+  return Number(n) || 0
+}
+
 module.exports = {
   isConfigured,
   set,
   get,
+  setRaw,
+  getRaw,
   del,
   expire,
   exists,
   ping,
+  scan,
+  scanAll,
+  strlen,
   // Exposed for advanced cases / testing
   command,
 }

@@ -3,6 +3,31 @@
 const fs = require('fs')
 const fsp = require('fs/promises')
 const path = require('path')
+const upstash = require('./store/upstash')
+
+// === Backend selection ===
+//
+// Render free tier has an ephemeral filesystem — cache/ gets wiped on
+// every deploy/restart, which means cross-user SRT cache (the network
+// effect of multi-encode extraction) becomes worthless. Each push
+// invalidated everyone's translations and forced a fresh 2-3 min
+// extraction wait for the next viewer.
+//
+// Fix: when Upstash Redis is configured, store SRT bytes + metadata in
+// Redis instead of the filesystem. Persistent across restarts/deploys.
+// 256MB free tier ≈ 17k cached SRTs at ~15KB each — enough headroom
+// for popular content + per-encode variants without paying for storage.
+//
+// Filesystem stays as the fallback for local dev (no Upstash configured).
+// All public functions are async and route to whichever backend is active.
+const USE_UPSTASH = upstash.isConfigured()
+const CACHE_KEY_PREFIX = 'srtcache:'
+const CACHE_TTL_SECONDS = 30 * 24 * 60 * 60  // 30 days sliding window
+if (USE_UPSTASH) {
+  console.log(`[CACHE] backend=Upstash Redis (key prefix=${CACHE_KEY_PREFIX}, ttl=30d) — persistent across restarts`)
+} else {
+  console.log(`[CACHE] backend=filesystem (ephemeral on Render — set UPSTASH_REDIS_REST_URL/_TOKEN to persist)`)
+}
 
 // UTF-8 byte-order mark (BOM). MANDATORY prefix for all SRT files we
 // serve to Stremio iOS / Omni — without it, Turkish characters (ç ş ğ
@@ -108,6 +133,12 @@ function getHashCachePath(infoHash, fileIdx, targetLang, extra) {
 }
 
 async function existsInHashCache(infoHash, fileIdx, targetLang, extra) {
+  const key = buildHashCacheKey(infoHash, fileIdx, targetLang, extra)
+  if (!key) return false
+  if (USE_UPSTASH) {
+    try { return (await upstash.exists(CACHE_KEY_PREFIX + key)) === 1 }
+    catch (_) { return false }
+  }
   const p = getHashCachePath(infoHash, fileIdx, targetLang, extra)
   if (!p) return false
   try { await fsp.access(p); return true }
@@ -115,14 +146,26 @@ async function existsInHashCache(infoHash, fileIdx, targetLang, extra) {
 }
 
 async function writeToHashCache(infoHash, fileIdx, targetLang, srtContent, extra, meta) {
+  const key = buildHashCacheKey(infoHash, fileIdx, targetLang, extra)
+  if (!key) return null
+  const bomSrt = ensureBom(srtContent)
+  if (USE_UPSTASH) {
+    try {
+      await upstash.setRaw(CACHE_KEY_PREFIX + key, bomSrt, { ttlSeconds: CACHE_TTL_SECONDS })
+      if (meta && typeof meta === 'object') {
+        await upstash.set(CACHE_KEY_PREFIX + key + ':meta', { ...meta, writtenAt: Date.now() }, { ttlSeconds: CACHE_TTL_SECONDS })
+      }
+      return key
+    } catch (err) {
+      console.error(`[CACHE] Upstash hash-cache write failed for ${key}: ${err.message}`)
+      return null
+    }
+  }
   const p = getHashCachePath(infoHash, fileIdx, targetLang, extra)
   if (!p) return null
   await ensureCacheDirAsync()
   const tmp = `${p}.tmp.${process.pid}.${Date.now()}`
-  // UTF-8 BOM prepended unconditionally for SRT files. iOS Stremio /
-  // Omni silently render Turkish characters / emojis as BLANK without
-  // the BOM marker. Idempotent — won't double if caller already added.
-  await fsp.writeFile(tmp, ensureBom(srtContent), { encoding: 'utf8' })
+  await fsp.writeFile(tmp, bomSrt, { encoding: 'utf8' })
   await fsp.rename(tmp, p)
   if (meta && typeof meta === 'object') {
     try {
@@ -136,6 +179,12 @@ async function writeToHashCache(infoHash, fileIdx, targetLang, srtContent, extra
 }
 
 async function readFromHashCache(infoHash, fileIdx, targetLang, extra) {
+  const key = buildHashCacheKey(infoHash, fileIdx, targetLang, extra)
+  if (!key) return null
+  if (USE_UPSTASH) {
+    try { return await upstash.getRaw(CACHE_KEY_PREFIX + key) }
+    catch (_) { return null }
+  }
   const p = getHashCachePath(infoHash, fileIdx, targetLang, extra)
   if (!p) return null
   try { return await fsp.readFile(p, { encoding: 'utf8' }) }
@@ -159,6 +208,11 @@ function getHashCacheUrl(infoHash, fileIdx, targetLang, baseUrl, extra) {
 }
 
 async function existsInCache(stremioId, targetLang, extra) {
+  if (USE_UPSTASH) {
+    const key = buildCacheKey(stremioId, targetLang, extra)
+    try { return (await upstash.exists(CACHE_KEY_PREFIX + key)) === 1 }
+    catch (_) { return false }
+  }
   try {
     await fsp.access(getCachePath(stremioId, targetLang, extra))
     return true
@@ -166,19 +220,27 @@ async function existsInCache(stremioId, targetLang, extra) {
 }
 
 async function writeToCache(stremioId, targetLang, srtContent, extra, meta) {
+  const bomSrt = ensureBom(srtContent)
+  if (USE_UPSTASH) {
+    const key = buildCacheKey(stremioId, targetLang, extra)
+    try {
+      await upstash.setRaw(CACHE_KEY_PREFIX + key, bomSrt, { ttlSeconds: CACHE_TTL_SECONDS })
+      if (meta && typeof meta === 'object') {
+        await upstash.set(CACHE_KEY_PREFIX + key + ':meta', { ...meta, writtenAt: Date.now() }, { ttlSeconds: CACHE_TTL_SECONDS })
+      }
+      return key
+    } catch (err) {
+      console.error(`[CACHE] Upstash write failed for ${key}: ${err.message}`)
+      return null
+    }
+  }
   await ensureCacheDirAsync()
   const p = getCachePath(stremioId, targetLang, extra)
   // Selin #3 fix: atomic write to avoid serving a partially-written file
   // when concurrent translation+read races. Same pattern as secret-store.
   const tmp = `${p}.tmp.${process.pid}.${Date.now()}`
-  await fsp.writeFile(tmp, srtContent, { encoding: 'utf8' })
+  await fsp.writeFile(tmp, bomSrt, { encoding: 'utf8' })
   await fsp.rename(tmp, p)
-  // Optional metadata sidecar — used so cache hits can still surface
-  // "Türkçe (AI · gestdown)" labels (which provider originally sourced
-  // the EN sub, AI vs native-TR mode, when it was cached). Stored
-  // beside the .srt with the same key + ".meta.json" suffix. Best-effort:
-  // failure to write meta MUST NOT bubble — the SRT is the canonical
-  // artifact, the meta is just a nice-to-have label hint.
   if (meta && typeof meta === 'object') {
     try {
       const metaPath = p + '.meta.json'
@@ -191,14 +253,48 @@ async function writeToCache(stremioId, targetLang, srtContent, extra, meta) {
 }
 
 async function readFromCache(stremioId, targetLang, extra) {
+  if (USE_UPSTASH) {
+    const key = buildCacheKey(stremioId, targetLang, extra)
+    try { return await upstash.getRaw(CACHE_KEY_PREFIX + key) }
+    catch (_) { return null }
+  }
   const p = getCachePath(stremioId, targetLang, extra)
   try { return await fsp.readFile(p, { encoding: 'utf8' }) }
   catch (_) { return null }
 }
 
+// Write ONLY the metadata sidecar without touching the SRT body. Used
+// by fail-marker writes that need to record { embedFailed, retryAfter,
+// ... } without overwriting any successful SRT that may exist under the
+// same key. Both backends supported.
+async function writeMetadataOnly(stremioId, targetLang, extra, meta) {
+  if (!meta || typeof meta !== 'object') return
+  if (USE_UPSTASH) {
+    const key = buildCacheKey(stremioId, targetLang, extra)
+    try {
+      await upstash.set(CACHE_KEY_PREFIX + key + ':meta', { ...meta, writtenAt: Date.now() }, { ttlSeconds: CACHE_TTL_SECONDS })
+    } catch (err) {
+      console.error(`[CACHE] writeMetadataOnly Upstash failed for ${key}: ${err.message}`)
+    }
+    return
+  }
+  await ensureCacheDirAsync()
+  const metaPath = getCachePath(stremioId, targetLang, extra) + '.meta.json'
+  try {
+    const tmpMeta = `${metaPath}.tmp.${process.pid}.${Date.now()}`
+    await fsp.writeFile(tmpMeta, JSON.stringify({ ...meta, writtenAt: Date.now() }), { encoding: 'utf8' })
+    await fsp.rename(tmpMeta, metaPath)
+  } catch (_) {}
+}
+
 // Read metadata sidecar (kind, source, writtenAt) if it exists.
 // Returns null on missing/broken meta — caller falls back to defaults.
 async function readMetadata(stremioId, targetLang, extra) {
+  if (USE_UPSTASH) {
+    const key = buildCacheKey(stremioId, targetLang, extra)
+    try { return await upstash.get(CACHE_KEY_PREFIX + key + ':meta') }
+    catch (_) { return null }
+  }
   const p = getCachePath(stremioId, targetLang, extra) + '.meta.json'
   try {
     const raw = await fsp.readFile(p, { encoding: 'utf8' })
@@ -222,11 +318,42 @@ function getCacheUrl(stremioId, targetLang, baseUrl, extra) {
 }
 
 async function deleteFromCache(stremioId, targetLang, extra) {
+  if (USE_UPSTASH) {
+    const key = buildCacheKey(stremioId, targetLang, extra)
+    try {
+      const n = await upstash.del(CACHE_KEY_PREFIX + key, CACHE_KEY_PREFIX + key + ':meta')
+      return n > 0
+    } catch (_) { return false }
+  }
   const p = getCachePath(stremioId, targetLang, extra)
-  try { await fsp.unlink(p); return true } catch (_) { return false }
+  try {
+    await fsp.unlink(p)
+    try { await fsp.unlink(p + '.meta.json') } catch (_) {}
+    return true
+  } catch (_) { return false }
 }
 
 async function listCacheFiles() {
+  if (USE_UPSTASH) {
+    try {
+      const keys = await upstash.scanAll({ match: CACHE_KEY_PREFIX + '*.srt', count: 200 })
+      // Resolve each key's byte length in parallel — Upstash STRLEN is
+      // cheap (constant time, no value transfer). Skipping is also fine
+      // if STRLEN ever fails individually.
+      const out = await Promise.all(keys.map(async k => {
+        const filename = k.slice(CACHE_KEY_PREFIX.length)
+        let size = 0
+        try { size = await upstash.strlen(k) } catch (_) {}
+        return { file: filename, size, mtime: 0 }
+      }))
+      // Without per-key write timestamp, we can't sort by mtime — sort
+      // alphabetically (stable) so listings are deterministic.
+      return out.sort((a, b) => a.file.localeCompare(b.file))
+    } catch (err) {
+      console.error('[CACHE] Upstash listCacheFiles failed:', err.message)
+      return []
+    }
+  }
   await ensureCacheDirAsync()
   const names = await fsp.readdir(CACHE_DIR)
   const out = []
@@ -252,6 +379,24 @@ async function getCacheStats() {
 }
 
 async function clearAllCache() {
+  if (USE_UPSTASH) {
+    try {
+      const keys = await upstash.scanAll({ match: CACHE_KEY_PREFIX + '*', count: 500 })
+      if (keys.length === 0) return 0
+      // Batch DEL — Upstash supports varargs but conservative chunk size
+      // avoids hitting any per-command limit on very large caches.
+      let total = 0
+      for (let i = 0; i < keys.length; i += 100) {
+        const chunk = keys.slice(i, i + 100)
+        total += (await upstash.del(...chunk)) || 0
+      }
+      // Count only the .srt keys (meta sidecar :meta entries are paired)
+      return keys.filter(k => k.endsWith('.srt')).length
+    } catch (err) {
+      console.error('[CACHE] Upstash clearAllCache failed:', err.message)
+      return 0
+    }
+  }
   await ensureCacheDirAsync()
   const names = await fsp.readdir(CACHE_DIR)
   let deleted = 0
@@ -264,12 +409,47 @@ async function clearAllCache() {
 
 async function deleteByFilename(filename) {
   if (!/^[a-zA-Z0-9_-]+\.srt$/.test(filename)) return false
+  if (USE_UPSTASH) {
+    try {
+      const n = await upstash.del(CACHE_KEY_PREFIX + filename, CACHE_KEY_PREFIX + filename + ':meta')
+      return n > 0
+    } catch (_) { return false }
+  }
   const p = path.join(CACHE_DIR, filename)
-  try { await fsp.unlink(p); return true } catch (_) { return false }
+  try {
+    await fsp.unlink(p)
+    try { await fsp.unlink(p + '.meta.json') } catch (_) {}
+    return true
+  } catch (_) { return false }
+}
+
+// Direct-by-filename readers used by the /cache HTTP handler. When
+// Upstash is the backend, this skips the regex-based key reconstruction
+// and just queries by the cached key directly.
+async function readByFilename(filename) {
+  if (!/^[a-zA-Z0-9_-]+\.srt$/.test(filename)) return null
+  if (USE_UPSTASH) {
+    try { return await upstash.getRaw(CACHE_KEY_PREFIX + filename) }
+    catch (_) { return null }
+  }
+  try { return await fsp.readFile(path.join(CACHE_DIR, filename), { encoding: 'utf8' }) }
+  catch (_) { return null }
+}
+
+async function existsByFilename(filename) {
+  if (!/^[a-zA-Z0-9_-]+\.srt$/.test(filename)) return false
+  if (USE_UPSTASH) {
+    try { return (await upstash.exists(CACHE_KEY_PREFIX + filename)) === 1 }
+    catch (_) { return false }
+  }
+  try { await fsp.access(path.join(CACHE_DIR, filename)); return true }
+  catch (_) { return false }
 }
 
 module.exports = {
   CACHE_DIR,
+  USE_UPSTASH,
+  CACHE_KEY_PREFIX,
   ensureCacheDir,
   ensureCacheDirAsync,
   buildCacheKey,
@@ -278,12 +458,18 @@ module.exports = {
   writeToCache,
   readFromCache,
   readMetadata,
+  writeMetadataOnly,
   getCacheUrl,
   deleteFromCache,
   listCacheFiles,
   getCacheStats,
   clearAllCache,
   deleteByFilename,
+  // Filename-direct helpers — used by HTTP /cache handler so it doesn't
+  // have to reverse-engineer the (stremioId, lang, extra) tuple from a
+  // raw filename. Just looks up the storage by exact name.
+  readByFilename,
+  existsByFilename,
   // Cross-user content-hash cache (MKV embed shared across users)
   buildHashCacheKey,
   getHashCachePath,

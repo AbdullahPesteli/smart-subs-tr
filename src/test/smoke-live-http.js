@@ -65,8 +65,11 @@ function validateSubtitlesResponse(body) {
     if (typeof entry.id !== 'string' || !entry.id) issues.push(`entry[${i}].id missing or not a string`)
     if (typeof entry.url !== 'string' || !entry.url) issues.push(`entry[${i}].url missing or not a string`)
     if (typeof entry.lang !== 'string' || !entry.lang) issues.push(`entry[${i}].lang missing or not a string`)
-    if (entry.lang && !/^[a-z]{2,3}(-[A-Za-z0-9]+)?$/.test(entry.lang)) {
-      issues.push(`entry[${i}].lang "${entry.lang}" not in expected ISO 639-2/B format`)
+    // Accept ISO 639-2/B base ("tur") plus BCP 47 extension/private-use
+    // subtags ("tur-x-mkv", "tur-TR", "tur-Latn-TR"). Used to mark embed
+    // entries distinct from catalog entries in Omni iOS picker grouping.
+    if (entry.lang && !/^[a-z]{2,3}(-[A-Za-z0-9]+)*$/.test(entry.lang)) {
+      issues.push(`entry[${i}].lang "${entry.lang}" not in expected ISO 639 / BCP 47 format`)
     }
     if (ids.has(entry.id)) issues.push(`entry[${i}].id "${entry.id}" duplicates earlier entry — Stremio dedups by id, dropping silently`)
     ids.add(entry.id)
