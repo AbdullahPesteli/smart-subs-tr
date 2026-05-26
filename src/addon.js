@@ -883,6 +883,230 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
   // exactly as long as the promise resolution does.
 }
 
+// === HYBRID embed extraction ===
+//
+// "Senin önerin yapıldı" — user feedback (verbatim): "ben bi filmi
+// açtığımda zaten realdebrid cachesine o an tak diye düşüyo ya, bizim
+// eklenti direkt bu dosyayı görebiliyo". Doğru gözlem: MediaFusion
+// (and some other stream-sources) return stream objects with `url`
+// field containing the USER'S RD-pre-resolved CDN URL — meaning the
+// content is already cached on user's RD account, accessible without
+// needing to addMagnet/getInfo/unrestrict.
+//
+// This flow bypasses the RD library lookup entirely:
+//   1. Stream probe — get top stream's directUrl + infoHash + fileIdx
+//   2. If directUrl is HTTP(S) (real CDN URL, not magnet) → extract
+//      DIRECTLY from it (same matroska-subtitles streaming pipe)
+//   3. Translate + cache as usual
+//
+// When this works: user opens picker → speculative extract fires →
+// embed sub lands in cache → user sees embed entry on next picker
+// open WITHOUT having pressed Play. The cost is paid by us (Render
+// bandwidth) not the user's RD slot quota.
+//
+// When this doesn't help: stream-source returns infoHash only (no
+// directUrl) — that's the magnet-style path, falls back to normal
+// runEmbedExtraction which waits for user's Play.
+//
+// Returns same shape as runEmbedExtraction so cache-hit logic works
+// uniformly.
+async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation }, canonicalId, directUrl, infoHash, fileIdx) {
+  if (!directUrl || !/^https?:\/\//.test(directUrl)) return null
+
+  const embeddedTag = cacheTag + EMBED_CACHE_SUFFIX
+  // Cache already populated by another path? Skip silently.
+  if (await cache.existsInCache(canonicalId, targetLang, embeddedTag)) {
+    return { ok: true, embeddedTag, fromCache: true }
+  }
+
+  // Cross-user hash cache check (in case it was populated since we
+  // last looked). Same key shape as regular embed extraction.
+  if (infoHash) {
+    const probes = []
+    if (fileIdx != null) probes.push(fileIdx)
+    probes.push(null)
+    for (const idx of probes) {
+      if (await cache.existsInHashCache(infoHash, idx, targetLang, cacheTag)) {
+        const sharedSrt = await cache.readFromHashCache(infoHash, idx, targetLang, cacheTag)
+        if (sharedSrt) {
+          await cache.writeToCache(canonicalId, targetLang, sharedSrt, embeddedTag,
+            { kind: 'AI', source: 'embedded', sharedHashHit: true, infoHash, fileIdx: idx, hybridViaCrossUser: true })
+          log('HYBRID_XUSER_HIT', `${canonicalId} via cross-user (fileIdx=${idx}, hash=${infoHash.slice(0,8)}…)`)
+          return { ok: true, embeddedTag, fromHashCache: true }
+        }
+      }
+    }
+  }
+
+  const errLog = (() => { try { return require('./error-log') } catch { return null } })()
+  log('HYBRID_EMBED_START', `${canonicalId} via directUrl (bypassing RD library lookup)`)
+
+  try {
+    const trackEnum = require('./mkv/track-enum')
+    const extract = require('./mkv/subtitle-extract')
+
+    // Step 1: Range-fetch tracks header from the pre-resolved URL
+    const enumRes = await trackEnum.enumerateTracks(directUrl)
+    if (!enumRes.ok) {
+      log('HYBRID_EMBED_ENUM_FAIL', enumRes.message)
+      return { ok: false, reason: 'enum_failed', detail: enumRes.message }
+    }
+    log('HYBRID_EMBED_ENUM', enumRes.summary)
+    if (!enumRes.hasTextSubs) {
+      log('HYBRID_EMBED_NO_TEXT_SUBS', `image-only — skipping`)
+      errLog?.recordInfo('hybrid-embed-extract',
+        `${canonicalId}: file has only image-based subs (PGS/VobSub), no text track. Falling back to imdb-based catalog.`,
+        { canonicalId, codecs: enumRes.imageTracks?.map(t => t.codec) })
+      return { ok: false, reason: 'no_text_subs' }
+    }
+
+    // Step 2: Pick best text track
+    const best = trackEnum.pickBestTrack(enumRes.textTracks, { sourceLang })
+    if (!best) {
+      log('HYBRID_EMBED_NO_BEST', '')
+      return { ok: false, reason: 'no_best_track' }
+    }
+
+    // Step 3: Extract subtitle via streaming parse. Respect user's
+    // configured cap (default 4GB now).
+    const maxBytes = getEmbedMaxBytes(userConfig)
+    log('HYBRID_EMBED_EXTRACT_START', `track ${best.id} ${best.codec} lang=${best.lang}`)
+    const ex = await extract.extractSrtFromUrl(directUrl, {
+      trackNumber: best.id,
+      sourceLang,
+      maxBytes,
+      onProgress: (b) => {
+        if (Math.floor(b / (50 * 1024 * 1024)) > Math.floor((b - 1024 * 1024) / (50 * 1024 * 1024))) {
+          log('HYBRID_EMBED_PROGRESS', `${(b / 1024 / 1024).toFixed(0)} MB`)
+        }
+      },
+    })
+    if (!ex.ok) {
+      log('HYBRID_EMBED_EXTRACT_FAIL', ex.message)
+      // If the failure is a size-cap rejection, surface visibly so user
+      // knows to raise the cap. Otherwise infra error — silently fail.
+      if (/file too large/i.test(ex.message)) {
+        return { ok: false, reason: 'too_large', detail: ex.message }
+      }
+      return { ok: false, reason: 'extract_failed', detail: ex.message }
+    }
+    log('HYBRID_EMBED_EXTRACT_OK', `${ex.cueCount} cues, ${(ex.bytesDownloaded / 1024 / 1024).toFixed(0)} MB, ${(ex.elapsedMs / 1000).toFixed(1)}s`)
+
+    // Step 4: Strip tags, translate, rebuild SRT
+    const blocks = parseSrt(convertAssToSrt(ex.srt)).map(b => ({
+      ...b, text: stripDisplayTags(b.text),
+    }))
+    if (blocks.length === 0) {
+      log('HYBRID_EMBED_PARSE_EMPTY', '')
+      return { ok: false, reason: 'parse_empty' }
+    }
+    log('HYBRID_EMBED_TX_START', `${blocks.length} blocks`)
+    const tx = getTranslation()
+    const translatedRaw = await tx.translateBlocks(blocks)
+    if (translatedRaw._partialFailure) {
+      log('HYBRID_EMBED_TX_PARTIAL', `${translatedRaw._partialFailure.failedLines} lines failed`)
+      return {
+        ok: false, reason: 'tx_partial',
+        detail: `${translatedRaw._partialFailure.failedLines}/${translatedRaw._partialFailure.totalBatches * 5} lines failed`,
+      }
+    }
+    const translatedClean = translatedRaw.map(b => ({
+      ...b, text: stripDisplayTags(b.text),
+    }))
+    const outSrt = rebuildSrt(translatedClean)
+
+    // Step 5: Cache per-imdb + cross-user (so future requests for the
+    // same content from ANY user are instant)
+    await cache.writeToCache(canonicalId, targetLang, outSrt, embeddedTag, {
+      kind: 'AI', source: 'embedded', codec: ex.codec, trackLang: ex.language,
+      via: 'directUrl-hybrid',
+    })
+    if (infoHash) {
+      try {
+        await cache.writeToHashCache(infoHash, null, targetLang, outSrt, cacheTag, {
+          kind: 'AI', source: 'embedded', codec: ex.codec, trackLang: ex.language,
+          firstSeenCanonicalId: canonicalId, fileIdx: null, via: 'hybrid',
+        })
+        if (fileIdx != null) {
+          await cache.writeToHashCache(infoHash, fileIdx, targetLang, outSrt, cacheTag, {
+            kind: 'AI', source: 'embedded', codec: ex.codec, trackLang: ex.language,
+            firstSeenCanonicalId: canonicalId, fileIdx, via: 'hybrid',
+          })
+        }
+        log('HYBRID_EMBED_HASH_CACHE_WRITE', `${canonicalId} → cross-user cache (hash=${infoHash.slice(0,8)}…)`)
+      } catch (cacheErr) {
+        log('HYBRID_EMBED_HASH_CACHE_FAIL', `${canonicalId}: ${cacheErr.message}`)
+      }
+    }
+
+    // Bandwidth telemetry (same as regular extraction)
+    const observedMBps = ex.elapsedMs > 0
+      ? ((ex.bytesDownloaded || 0) / 1024 / 1024) / (ex.elapsedMs / 1000) : 0
+    log('HYBRID_EMBED_CACHED', `✓ ${canonicalId} via directUrl — ${observedMBps.toFixed(1)}MB/s over ${(ex.elapsedMs / 1000).toFixed(1)}s`)
+    errLog?.recordInfo('hybrid-embed-extract',
+      `✓ Hybrid embed extracted (no Play needed) for ${canonicalId} — ${blocks.length} lines @ ${observedMBps.toFixed(1)}MB/s.`,
+      {
+        canonicalId, lines: blocks.length, downloadMs: ex.elapsedMs,
+        bytesDownloaded: ex.bytesDownloaded,
+        observedMBps: Number(observedMBps.toFixed(2)),
+        via: 'directUrl', infoHash,
+      })
+    return { ok: true, embeddedTag, codec: ex.codec, language: ex.language }
+  } catch (err) {
+    log('HYBRID_EMBED_FAIL', `${canonicalId}: ${err.message}`)
+    errLog?.recordWarning('hybrid-embed-extract',
+      `Hybrid extraction errored for ${canonicalId}: ${err.message}`,
+      { canonicalId })
+    return null
+  }
+}
+
+// Public entry point for hybrid extraction. Registers in EMBED_INFLIGHT
+// so the live-URL pattern (cache-hit branch + grace timeout) works the
+// same as for regular extraction. Also writes skip markers for visible-
+// fail reasons identical to runEmbedExtraction.
+function startHybridEmbed(params, directUrl, infoHash, fileIdx) {
+  const { parsed, targetLang, cacheTag, log } = params
+  const canonicalId = parsed.kind === 'series'
+    ? `${parsed.imdbId}:${parsed.season ?? 1}:${parsed.episode ?? 1}`
+    : parsed.imdbId
+
+  // Already running? Join it (avoid double-extract).
+  const existing = EMBED_INFLIGHT.get(canonicalId)
+  if (existing) {
+    log('HYBRID_EMBED_JOIN_INFLIGHT', canonicalId)
+    return existing
+  }
+
+  const promise = runHybridEmbedExtraction(params, canonicalId, directUrl, infoHash, fileIdx)
+    .catch(err => {
+      log('HYBRID_EMBED_UNCAUGHT', err.message)
+      return null
+    })
+    .then(async (result) => {
+      // Skip marker for visible-fail reasons (same TTLs as regular embed)
+      if (result && result.ok === false && EMBED_REASON_TO_PLACEHOLDER_KIND[result.reason]) {
+        try {
+          const embeddedTag = cacheTag + EMBED_CACHE_SUFFIX
+          const placeholderSrt = buildSkipSrt(result.reason)
+          await cache.writeToCache(canonicalId, targetLang, placeholderSrt, embeddedTag, {
+            skipped: true,
+            skipReason: result.reason,
+            skipDetail: result.detail || null,
+            skipTtlMs: EMBED_SKIP_TTL_MS[result.reason] || 60 * 60 * 1000,
+            via: 'hybrid',
+          })
+          log('HYBRID_EMBED_SKIP_MARKER', `${canonicalId} reason=${result.reason}`)
+        } catch (_) {}
+      }
+      return result
+    })
+    .finally(() => EMBED_INFLIGHT.delete(canonicalId))
+
+  EMBED_INFLIGHT.set(canonicalId, promise)
+  return promise
+}
+
 // Module-level Torrentio probe cache. Stream lists for an imdb id don't
 // churn quickly (releases get uploaded over days, not seconds) — we
 // safely cache for 1 hour to avoid hammering torrentio.strem.fun on
@@ -1291,12 +1515,15 @@ function buildAddonForConfig(userConfig) {
     // Only fires when: (a) RD configured, (b) no real embed yet, (c) no
     // active skip marker locking us out. Cost: 1 stream-probe + 1-2 cache
     // existence checks. Fully cached after first speculation per imdb.
+    let speculativeStreamHint = null
     if (rdConfigured && !embedReal && !embedSkipKind) {
       try {
-        // Stream-probe gives us the top-ranked release's infoHash. We
-        // already would have done this for releaseHint inside the IIFE,
-        // but we need it BEFORE the cache-hit branch decision now.
-        const streamHint = await probeReleaseHint(parsed, userConfig, log)
+        // Stream-probe gives us the top-ranked release's infoHash + a
+        // possibly pre-resolved directUrl. We need both BEFORE the cache-
+        // hit branch decision: infoHash for cross-user cache lookup,
+        // directUrl for hybrid extraction (no RD library needed).
+        speculativeStreamHint = await probeReleaseHint(parsed, userConfig, log)
+        const streamHint = speculativeStreamHint
         const speculativeHash = streamHint?.infoHash
         const speculativeFileIdx = streamHint?.fileIdx
         if (speculativeHash) {
@@ -1338,6 +1565,36 @@ function buildAddonForConfig(userConfig) {
         }
       } catch (specErr) {
         log('XUSER_HASH_SPEC_ERR', `${canonicalId}: ${specErr.message}`)
+      }
+    }
+
+    // ✨ HYBRID EXTRACT — user feedback: "ben bi filmi açtığımda zaten
+    // realdebrid cachesine o an tak diye düşüyo ya, bizim eklenti direkt
+    // bu dosyayı görebiliyo".
+    //
+    // When the stream-source returned a directUrl (RD pre-resolved CDN
+    // URL — typical for MediaFusion configured with user's RD token),
+    // we can extract WITHOUT requiring user to Play the episode. The
+    // URL points to bytes already in user's RD cache; we just Range-
+    // fetch them ourselves.
+    //
+    // Fires async (background). User sees a "hazırlanıyor" entry on
+    // current picker, then real subs when they reopen picker after
+    // ~1-3 min. Skipped when cross-user hit above succeeded (embedReal
+    // is true now) or when stream-source returned no directUrl.
+    if (rdConfigured && !embedReal && !embedSkipKind && speculativeStreamHint?.directUrl) {
+      const dUrl = speculativeStreamHint.directUrl
+      if (/^https?:\/\//.test(dUrl)) {
+        log('HYBRID_EMBED_KICKOFF',
+          `${canonicalId} pre-cached directUrl from ${speculativeStreamHint.sourceUsed || 'stream-probe'} — starting extraction WITHOUT requiring Play`)
+        // Fire and forget — registers in EMBED_INFLIGHT so the existing
+        // live-URL pattern downstream emits "hazırlanıyor" entry.
+        startHybridEmbed(
+          { parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation },
+          dUrl,
+          speculativeStreamHint.infoHash,
+          speculativeStreamHint.fileIdx
+        )
       }
     }
 
