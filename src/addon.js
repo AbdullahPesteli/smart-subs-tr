@@ -685,24 +685,34 @@ function classifyFailureReason(reason, errorMsg) {
 }
 
 // Write a fail-marker sidecar for an embed-tag so the next coverage
-// check knows to skip it until its TTL expires. Stored alongside the
-// .srt path even though no .srt was actually written — readMetadata
-// works on the .meta.json regardless of whether the .srt exists.
+// check knows to skip it until its TTL expires.
+//
+// CRITICAL: do NOT overwrite an existing successful extraction. The
+// old behavior wrote an EMPTY .srt + fail meta, which would clobber a
+// real cached SRT if the same tag was reused (BG retry path with prior
+// success). Instead: bail early if .srt exists, and write ONLY the
+// meta sidecar so success caches stay intact.
 async function writeEmbedFailMarker(canonicalId, targetLang, embedTag, reason, errorMsg) {
+  // Don't clobber a successful extraction — the real .srt wins.
+  if (await cache.existsInCache(canonicalId, targetLang, embedTag)) {
+    return
+  }
   const bucket = classifyFailureReason(reason, errorMsg)
   const ttl = EMBED_FAIL_RETRY_MS[bucket] || EMBED_FAIL_RETRY_MS._default
-  // Write an empty .srt + meta so cache.readMetadata finds the sidecar.
-  // The .srt is a 1-byte stub (server's BOM-injection middleware will
-  // still serve it as a placeholder if anyone tries to fetch it).
+  // Write ONLY the meta sidecar — no .srt stub. Coverage check reads
+  // meta via cache.readMetadata which is .meta.json-only.
   try {
-    await cache.writeToCache(canonicalId, targetLang, '', embedTag, {
+    const fsp = require('fs').promises
+    const metaPath = cache.getCachePath(canonicalId, targetLang, embedTag) + '.meta.json'
+    await fsp.mkdir(require('path').dirname(metaPath), { recursive: true })
+    await fsp.writeFile(metaPath, JSON.stringify({
       embedFailed: true,
       failedReason: bucket,
       failedDetail: String(errorMsg || reason || '').slice(0, 200),
       failedAt: Date.now(),
       retryAfter: Date.now() + ttl,
       retryTtlMs: ttl,
-    })
+    }))
   } catch (_) { /* best-effort */ }
 }
 
@@ -962,13 +972,17 @@ async function discoverEmbedVariants(canonicalId, targetLang, cacheTag, primaryT
     for (const f of allFiles) {
       if (!f.file.startsWith(prefix) || !f.file.endsWith('.srt')) continue
       if (f.file === primaryFilename) continue
+      // Skip fail-marker stubs (empty .srt left over from older writes)
+      // and tiny placeholder files. Real SRTs are 5-50 KB.
+      if (f.size < 500) continue
       // Reverse the tag from the filename suffix: between prefix and .srt
       const tagPart = f.file.slice(prefix.length, -4) // strip prefix + .srt
-      // tagPart looks like "judas-tgx_1" — convert to original embeddedTag
       const variantTag = `${cacheTag}${EMBED_CACHE_SUFFIX}_${tagPart}`
       const meta = await cache.readMetadata(canonicalId, targetLang, variantTag).catch(() => null)
       if (meta?.skipped) continue // skip generic placeholders
-      if (meta?.embedFailed) continue // skip fail-markers — they have empty .srt
+      // Don't skip on meta.embedFailed — the .srt file size check above
+      // is the authoritative success signal. A stale embedFailed meta
+      // from a prior bad write shouldn't hide a real SRT that exists.
       extras.push({
         embeddedTag: variantTag,
         encodeName: meta?.encodeName || tagPart.split('_').slice(0, -1).join('-') || 'alt',
