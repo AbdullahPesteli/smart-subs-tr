@@ -1269,6 +1269,78 @@ function buildAddonForConfig(userConfig) {
       }
     }
 
+    // ✨ SPECULATIVE CROSS-USER HASH CACHE HIT
+    //
+    // The cross-user content cache (infohash:fileIdx → SRT) was only
+    // checked AFTER the user's own RD library produced a matched torrent.
+    // That meant users without an active RD-Play for THIS episode never
+    // benefited — even when another user had already extracted the
+    // identical bytes.
+    //
+    // Fix: when the user has RD configured but no real embed entry yet,
+    // do a stream-probe to get the top-stream's infoHash + fileIdx, then
+    // check our cross-user cache. If a hit, copy the SRT into THIS user's
+    // per-imdb embed cache so the rest of the flow (cache-hit branch
+    // below + live-URL pattern) emits the embed entry naturally.
+    //
+    // This is the "more clever way" — user opens picker, embed sub
+    // appears INSTANTLY without needing to Play the episode in Omni.
+    // First user to extract pays the 7-8 min cost; everyone else gets it
+    // free as long as they're watching the same release (same infohash).
+    //
+    // Only fires when: (a) RD configured, (b) no real embed yet, (c) no
+    // active skip marker locking us out. Cost: 1 stream-probe + 1-2 cache
+    // existence checks. Fully cached after first speculation per imdb.
+    if (rdConfigured && !embedReal && !embedSkipKind) {
+      try {
+        // Stream-probe gives us the top-ranked release's infoHash. We
+        // already would have done this for releaseHint inside the IIFE,
+        // but we need it BEFORE the cache-hit branch decision now.
+        const streamHint = await probeReleaseHint(parsed, userConfig, log)
+        const speculativeHash = streamHint?.infoHash
+        const speculativeFileIdx = streamHint?.fileIdx
+        if (speculativeHash) {
+          // Check both shapes (movie key = null fileIdx, series key = fileIdx).
+          // Order matters: prefer series-specific match if we know fileIdx.
+          const probes = []
+          if (speculativeFileIdx != null) {
+            probes.push({ idx: speculativeFileIdx, label: `file-key fileIdx=${speculativeFileIdx}` })
+          }
+          probes.push({ idx: null, label: 'movie-key' })
+
+          for (const probe of probes) {
+            const hit = await cache.existsInHashCache(
+              speculativeHash, probe.idx, targetLang, cacheTag)
+            if (!hit) continue
+            const sharedSrt = await cache.readFromHashCache(
+              speculativeHash, probe.idx, targetLang, cacheTag)
+            if (!sharedSrt) continue
+            // Promote shared cache → user's per-imdb cache so the
+            // existing cache-hit branch picks it up + the next call
+            // is instant cache-hit.
+            await cache.writeToCache(canonicalId, targetLang, sharedSrt, embedTag, {
+              kind: 'AI', source: 'embedded', sharedHashHit: true,
+              infoHash: speculativeHash, fileIdx: probe.idx,
+              speculative: true,
+              speculativeFrom: streamHint?.sourceUsed || 'stream-probe',
+            })
+            embedReal = true  // flip the flag so cache-hit branch emits
+            log('XUSER_HASH_HIT_SPECULATIVE',
+              `${canonicalId} ← cross-user hash cache (${probe.label}, infoHash=${speculativeHash.slice(0, 12)}…, source=${streamHint?.sourceUsed || '?'}) — user didn't need to Play`)
+            try {
+              require('./error-log').recordInfo('xuser-hash-hit',
+                `Pre-emptively served ${canonicalId} from cross-user hash cache (${probe.label}, infohash ${speculativeHash.slice(0, 12)}…). User didn't need to Play; another user already extracted this content.`,
+                { canonicalId, infoHash: speculativeHash, fileIdx: probe.idx,
+                  streamSource: streamHint?.sourceUsed })
+            } catch (_) {}
+            break  // first hit wins
+          }
+        }
+      } catch (specErr) {
+        log('XUSER_HASH_SPEC_ERR', `${canonicalId}: ${specErr.message}`)
+      }
+    }
+
     // Cache-hit branch — only enter when there's something REAL to serve
     // (real catalog OR real embed). A standalone skip marker without
     // catalog should fall through to the normal translation path, where
