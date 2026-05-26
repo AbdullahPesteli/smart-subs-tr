@@ -411,11 +411,16 @@ function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind, detail 
   // clients that filter by ID prefix don't drop us either.
   const base = (baseUrl || '').replace(/\/+$/, '')
   const cacheBust = Date.now()
+  // Same `label` upgrade as buildSubtitleEntry — Omni iOS renders this
+  // directly in the picker (post stremio-core PR #947). Without it the
+  // user sees only "Subtitle (Submarine • TR)" identical to real entries.
+  const phLabel = `ℹ️ Submarine: ${labels[kind] || 'durum bilinmiyor'}`
   return {
     id: `smartsubs-status-${kind}-${cleanId}-${cacheBust}`,
     url: `${base}/placeholder/${kind}/${cacheBust}.srt`,
     lang: langCode3,
-    name: `ℹ️ Submarine: ${labels[kind] || 'durum bilinmiyor'}`,
+    label: phLabel,
+    name: phLabel,
   }
 }
 
@@ -1376,16 +1381,38 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   // Stable id per (lang, episode, distinct-source) so Stremio's per-sub
   // preference memory survives across requests. Old IDs (no suffix/source)
   // stay unchanged to avoid breaking existing user prefs.
-  const idTagRaw = suffix || source
+  //
+  // Defensive: when idTagRaw is empty (legacy/cache-only paths with no
+  // source meta), fall back to a stable short hash of the URL so two
+  // empty-tag entries in the same response don't collide. Picked over
+  // Date.now() because the cache URL itself is the stable distinct
+  // identity — every variant has a different cache filename.
+  let idTagRaw = suffix || source
+  if (!idTagRaw && url) {
+    idTagRaw = require('crypto').createHash('sha1').update(String(url)).digest('hex').slice(0, 8)
+  }
   const id = idTagRaw
     ? `smartsubs-${targetLang}-${cleanId}-${idTagRaw.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
     : `smartsubs-${targetLang}-${cleanId}`
 
+  // Stremio addon SDK contract: the documented field for human-readable
+  // entry labels is `label` (added to stremio-core via PR #947, Mar 2026).
+  // Older code paths used `name` — but per stremio-core's deserializer,
+  // `name` has never been in the spec, just silently dropped. Omni iOS
+  // modern builds render `label` directly in the picker without applying
+  // the "Subtitle (Submarine • TR)" template override, which is what
+  // makes multi-entry responses (catalog + variant + embed) visually
+  // distinguishable to the user.
+  //
+  // Keep `name` as a legacy fallback for any extra-old clients that
+  // might still read it — the SDK drops unknown fields harmlessly.
+  const displayLabel = `${displayName} (${tag})`
   return {
     id,
     url,
     lang: langCode3,
-    name: `${displayName} (${tag})`,
+    label: displayLabel,
+    name: displayLabel,
   }
 }
 
