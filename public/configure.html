@@ -1366,8 +1366,8 @@
             </div>
             <div>
               <label class="label" style="font-size: 12px;">Smart-Skip Variants</label>
-              <input class="input" type="number" id="smartSkipVariants" min="1" max="5" value="3">
-              <div class="hint">Hazır TR altyazı bulduğumuzda kaç release variant'ını picker'da göster (1–5). Default 3 — Omni'de hepsi "Subtitle (Submarine • TR)" olarak gözükür <strong>ama her biri farklı bir SRT dosyasıdır</strong>. Senkron tutmazsa ilkini bırakıp ikinciyi/üçüncüyü dene — birinde release-match olur.</div>
+              <input class="input" type="number" id="smartSkipVariants" min="1" max="10" value="5">
+              <div class="hint">Hazır TR altyazı bulduğumuzda kaç release variant'ını picker'da göster (1–10). Default <strong>5</strong> — anime intro'suz sürümlerinde sync drift'i için ek alternatif gerekiyor. Hepsi "Subtitle (Submarine • TR)" olarak gözükür ama her biri farklı SRT — content-hash dedup ile aynı dosya tekrar listelenmez. Senkron tutmazsa diğerini dene.</div>
             </div>
           </div>
         </div>
@@ -1903,7 +1903,7 @@ function defaultState() {
     contextTailSize: 4,
     mismatchRetries: 2,
     smartSkipTranslation: true,   // SubMaker/Subtito-style: skip AI if TR sub already exists
-    smartSkipVariants: 3,         // multi-entry by default — Omni renders all as "TR" but each entry is a DIFFERENT srt → user can try alternates when sync drifts
+    smartSkipVariants: 5,         // multi-entry: 5 alternates by default (bumped from 3 — anime sync-drift edge cases need more options, dedup filters dups so no waste)
     embedMaxGB: 2,                // skip MKV extraction above this size (visible placeholder in picker)
     releaseMatchStrict: false,    // SubHero v2-style: drop non-release-matched subs (perfect sync only)
     singleBatchMode: false,       // experimental: translate whole subtitle in 1 call
@@ -3116,11 +3116,11 @@ if (emgInput) {
 const ssvInput = document.getElementById('smartSkipVariants')
 if (ssvInput) {
   ssvInput.addEventListener('input', e => {
-    state.smartSkipVariants = clampNumberInput(e.target, 3)
+    state.smartSkipVariants = clampNumberInput(e.target, 5)
     saveState()
   })
   ssvInput.addEventListener('blur', e => {
-    state.smartSkipVariants = clampNumberInput(e.target, 3)
+    state.smartSkipVariants = clampNumberInput(e.target, 5)
     saveState()
   })
 }
@@ -3257,7 +3257,7 @@ function projectStateToBackend() {
     contextTailSize: state.contextTailSize,
     mismatchRetries: state.mismatchRetries,
     smartSkipTranslation: state.smartSkipTranslation !== false,
-    smartSkipVariants: Math.max(1, Math.min(10, Number(state.smartSkipVariants) || 3)),
+    smartSkipVariants: Math.max(1, Math.min(10, Number(state.smartSkipVariants) || 5)),
     embedMaxGB: Math.max(0.5, Math.min(10, Number(state.embedMaxGB) || 2)),
     releaseMatchStrict: !!state.releaseMatchStrict,
     singleBatchMode: !!state.singleBatchMode,

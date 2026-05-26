@@ -1441,7 +1441,7 @@ function buildAddonForConfig(userConfig) {
       if (userConfig.smartSkipTranslation !== false && targetLang !== sourceLang) {
         try {
           const variantsWanted = Math.max(1, Math.min(10,
-            Number(userConfig.smartSkipVariants) || 3))
+            Number(userConfig.smartSkipVariants) || 5))
           log('SMART_SKIP_CHECK', `looking for existing ${targetLang} subtitles (up to ${variantsWanted} variants)`)
           const subSvc = getSubtitle()
           const fetchMulti = typeof subSvc.fetchMultiple === 'function'
