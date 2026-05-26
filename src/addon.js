@@ -644,28 +644,128 @@ const MAX_PARALLEL_EMBED_EXTRACTIONS = 3
 //   { ok: false, reason } on visible-skip cases (all candidates failed
 //     for the SAME reason — too_large, no_text_subs everywhere, etc).
 //   null on infra error.
+// Per-failure-reason retry TTLs. Used by coverage tracking so we don't
+// hammer RD's API on transient errors but also don't waste cycles on
+// permanent failures.
+//   - Transient (RD API hiccup, 503, network) → retry within an hour.
+//   - no_text_subs (PGS/VobSub only) → encode is what it is, week TTL.
+//   - too_large (file > 4GB) → file size doesn't change, month TTL.
+//   - no_torrent → user might add it any time, short TTL so we re-check.
+//   - extract_failed (mid-extract crash) → could be matroska-subtitles
+//     edge case for this specific file, treat as semi-permanent.
+const EMBED_FAIL_RETRY_MS = {
+  // RD-side transient
+  rd_unrestrict_failed: 60 * 60 * 1000,        // 1h
+  rd_503: 15 * 60 * 1000,                       // 15min
+  network: 30 * 60 * 1000,                      // 30min
+  extract_threw: 6 * 60 * 60 * 1000,            // 6h (likely genuine bug)
+  // Encode-permanent
+  no_text_subs: 7 * 24 * 60 * 60 * 1000,        // 7d
+  too_large: 30 * 24 * 60 * 60 * 1000,          // 30d
+  // RD library-state-dependent
+  no_torrent: 5 * 60 * 1000,                    // 5min
+  no_links: 30 * 60 * 1000,                     // 30min
+  no_video: 24 * 60 * 60 * 1000,                // 1d
+  unrestrict_failed: 60 * 60 * 1000,            // 1h
+  // Default fallback for unknown reasons
+  _default: 60 * 60 * 1000,                     // 1h
+}
+
+// Classify a failure reason into a normalized retry-TTL bucket. Inputs
+// come from tryExtractFromCandidate's result.reason, which can be free-
+// form. We map known patterns to EMBED_FAIL_RETRY_MS keys.
+function classifyFailureReason(reason, errorMsg) {
+  if (!reason && !errorMsg) return '_default'
+  const blob = `${reason || ''} ${errorMsg || ''}`.toLowerCase()
+  if (blob.includes('unrestrict')) return 'rd_unrestrict_failed'
+  if (blob.includes('503') || blob.includes('service unavailable')) return 'rd_503'
+  if (blob.includes('econnreset') || blob.includes('etimedout') || blob.includes('network')) return 'network'
+  if (reason && EMBED_FAIL_RETRY_MS[reason] != null) return reason
+  return '_default'
+}
+
+// Write a fail-marker sidecar for an embed-tag so the next coverage
+// check knows to skip it until its TTL expires. Stored alongside the
+// .srt path even though no .srt was actually written — readMetadata
+// works on the .meta.json regardless of whether the .srt exists.
+async function writeEmbedFailMarker(canonicalId, targetLang, embedTag, reason, errorMsg) {
+  const bucket = classifyFailureReason(reason, errorMsg)
+  const ttl = EMBED_FAIL_RETRY_MS[bucket] || EMBED_FAIL_RETRY_MS._default
+  // Write an empty .srt + meta so cache.readMetadata finds the sidecar.
+  // The .srt is a 1-byte stub (server's BOM-injection middleware will
+  // still serve it as a placeholder if anyone tries to fetch it).
+  try {
+    await cache.writeToCache(canonicalId, targetLang, '', embedTag, {
+      embedFailed: true,
+      failedReason: bucket,
+      failedDetail: String(errorMsg || reason || '').slice(0, 200),
+      failedAt: Date.now(),
+      retryAfter: Date.now() + ttl,
+      retryTtlMs: ttl,
+    })
+  } catch (_) { /* best-effort */ }
+}
+
+async function readEmbedFailMarker(canonicalId, targetLang, embedTag) {
+  const meta = await cache.readMetadata(canonicalId, targetLang, embedTag).catch(() => null)
+  if (!meta?.embedFailed) return null
+  return {
+    reason: meta.failedReason,
+    detail: meta.failedDetail,
+    failedAt: meta.failedAt,
+    retryAfter: meta.retryAfter,
+    expired: meta.retryAfter ? Date.now() > meta.retryAfter : true,
+  }
+}
+
 async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation }, canonicalId) {
   if (!userConfig.realDebrid?.enabled || !userConfig.realDebrid?.token) return null
 
   const primaryTag = cacheTag + EMBED_CACHE_SUFFIX
+  const errLog = (() => { try { return require('./error-log') } catch { return null } })()
 
-  // Fast-path: if the legacy single-encode cache exists, we still serve
-  // it as the primary — but we ALSO check for sibling _embedded_<group>
-  // entries written by prior multi-extractions and surface them as
-  // _extraVariants. This lets cache-hit branches discover all available
-  // encodes without re-running the matcher.
-  if (await cache.existsInCache(canonicalId, targetLang, primaryTag)) {
+  // === Coverage-aware fast path ===
+  //
+  // Old behavior: if primary `_embedded` cache existed → return immediately,
+  // never re-check other candidates. This trapped users whose top-scored
+  // encode succeeded but a sibling (e.g. their actually-playing HEVC2 batch)
+  // had failed silently — the failure was never retried.
+  //
+  // New behavior: read matcher candidates AND check coverage per encode.
+  // Determine which candidates are:
+  //   - covered (success cache exists)
+  //   - dead (fail-marker, not yet retry-eligible)
+  //   - missing (no cache and no fail-marker, or fail-marker expired)
+  // Surface covered ones immediately. Kick off missing ones in BACKGROUND
+  // (not blocking the response — user already gets covered entries now).
+  // Next picker open includes any newly-cached ones for free.
+  const primaryExists = await cache.existsInCache(canonicalId, targetLang, primaryTag)
+
+  if (primaryExists && !(await readEmbedFailMarker(canonicalId, targetLang, primaryTag))) {
+    // Primary success cache present → return synchronously with discovered
+    // siblings. ALSO kick off coverage check in BG to retry any missing
+    // siblings whose fail markers may have expired.
     const extras = await discoverEmbedVariants(canonicalId, targetLang, cacheTag, primaryTag)
+    const primaryMeta = await cache.readMetadata(canonicalId, targetLang, primaryTag) || {}
+
+    // Background coverage: don't block response, but kick off any
+    // missing-candidate extracts so the cache catches up over time.
+    setImmediate(() => {
+      bgRetryMissingCandidates({
+        parsed, userConfig, targetLang, sourceLang, cacheTag,
+        log, errLog, getTranslation,
+      }, canonicalId).catch(err => log('BG_RETRY_ERR', err.message))
+    })
+
     return {
       ok: true,
       embeddedTag: primaryTag,
-      encodeName: (await cache.readMetadata(canonicalId, targetLang, primaryTag))?.encodeName || null,
+      encodeName: primaryMeta.encodeName || null,
       _extraVariants: extras,
       fromCache: true,
     }
   }
 
-  const errLog = (() => { try { return require('./error-log') } catch { return null } })()
   log('EMBED_START', canonicalId)
 
   try {
@@ -712,11 +812,60 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
       }
     })
 
+    // Per-candidate coverage check before extraction — skip ones already
+    // succeeded (cache hit) or recently failed (fail-marker not yet expired).
+    // This is what makes the system self-healing: missing candidates get
+    // retried, recently-failed ones get to cool down, succeeded ones don't
+    // get re-extracted.
+    const extractableCandidates = []
+    for (const tc of taggedCandidates) {
+      const successHit = await cache.existsInCache(canonicalId, targetLang, tc.embeddedTag)
+      if (successHit) {
+        const meta = await cache.readMetadata(canonicalId, targetLang, tc.embeddedTag) || {}
+        if (!meta.embedFailed) {
+          // Already extracted, skip
+          log('EMBED_COVERED', `[${tc.index}] ${tc.encodeName} already cached, skipping`)
+          continue
+        }
+        // It's a fail marker — check if retry window elapsed
+        const failInfo = await readEmbedFailMarker(canonicalId, targetLang, tc.embeddedTag)
+        if (failInfo && !failInfo.expired) {
+          const minsLeft = Math.round((failInfo.retryAfter - Date.now()) / 60000)
+          log('EMBED_COOLDOWN', `[${tc.index}] ${tc.encodeName} fail-marker (${failInfo.reason}), retry in ${minsLeft}min`)
+          continue
+        }
+        // Fail-marker expired → retry
+        log('EMBED_RETRY', `[${tc.index}] ${tc.encodeName} previous failure (${failInfo?.reason}) cooled down, retrying`)
+      }
+      extractableCandidates.push(tc)
+    }
+
+    if (extractableCandidates.length === 0) {
+      // Everything's either covered or in cooldown — return whatever's cached.
+      // discoverEmbedVariants will surface them. Primary may not exist yet
+      // (cold start where all candidates are in cooldown) → return null so
+      // caller can produce a placeholder.
+      if (primaryExists) {
+        const extras = await discoverEmbedVariants(canonicalId, targetLang, cacheTag, primaryTag)
+        const primaryMeta = await cache.readMetadata(canonicalId, targetLang, primaryTag) || {}
+        return {
+          ok: true,
+          embeddedTag: primaryTag,
+          encodeName: primaryMeta.encodeName || null,
+          _extraVariants: extras,
+          fromCache: true,
+        }
+      }
+      log('EMBED_ALL_COOLDOWN', `${canonicalId}: every candidate in fail-cooldown`)
+      return { ok: false, reason: 'all_candidates_failed' }
+    }
+
     // Parallel kick off — Promise.allSettled so one failure doesn't kill
     // the others. Per-candidate failures are normal (PGS-only encode,
-    // file>4GB, etc) — we collect successes and skip failures.
+    // file>4GB, etc) — we collect successes and write fail-markers for
+    // future coverage checks.
     const settled = await Promise.allSettled(
-      taggedCandidates.map(({ candidate, embeddedTag, encodeName, index }) =>
+      extractableCandidates.map(({ candidate, embeddedTag, encodeName, index }) =>
         tryExtractFromCandidate(
           { parsed, userConfig, targetLang, sourceLang, cacheTag, log, errLog, getTranslation },
           candidate,
@@ -733,20 +882,29 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
     )
 
     // Partition into successes vs failures, preserving original scoring order.
+    // Failures get a fail-marker so the next call doesn't re-try immediately.
     const successes = []
     const failures = []
-    for (const s of settled) {
+    for (let i = 0; i < settled.length; i++) {
+      const s = settled[i]
+      const tc = extractableCandidates[i]
       if (s.status === 'rejected') {
-        failures.push({ ok: false, reason: 'extract_threw', error: s.reason?.message })
+        const errorMsg = s.reason?.message || String(s.reason)
+        await writeEmbedFailMarker(canonicalId, targetLang, tc.embeddedTag, 'extract_threw', errorMsg)
+        failures.push({ ok: false, reason: 'extract_threw', error: errorMsg, encodeName: tc.encodeName, embeddedTag: tc.embeddedTag })
         continue
       }
-      if (s.value?.ok) successes.push(s.value)
-      else failures.push(s.value)
+      if (s.value?.ok) {
+        successes.push(s.value)
+      } else {
+        await writeEmbedFailMarker(canonicalId, targetLang, tc.embeddedTag, s.value?.reason, s.value?.detail)
+        failures.push(s.value)
+      }
     }
 
-    log('EMBED_MULTI_DONE', `${successes.length}/${candidates.length} succeeded — ${
+    log('EMBED_MULTI_DONE', `${successes.length}/${extractableCandidates.length} succeeded — ${
       successes.map(s => s.encodeName).join(', ') || '(none)'
-    }${failures.length ? ` | failures: ${failures.map(f => f.reason).join(', ')}` : ''}`)
+    }${failures.length ? ` | failures: ${failures.map(f => `${f.encodeName || '?'}:${f.reason}`).join(', ')}` : ''}`)
 
     if (successes.length === 0) {
       // Pick the most informative failure reason for the placeholder.
@@ -809,7 +967,8 @@ async function discoverEmbedVariants(canonicalId, targetLang, cacheTag, primaryT
       // tagPart looks like "judas-tgx_1" — convert to original embeddedTag
       const variantTag = `${cacheTag}${EMBED_CACHE_SUFFIX}_${tagPart}`
       const meta = await cache.readMetadata(canonicalId, targetLang, variantTag).catch(() => null)
-      if (meta?.skipped) continue // skip placeholders
+      if (meta?.skipped) continue // skip generic placeholders
+      if (meta?.embedFailed) continue // skip fail-markers — they have empty .srt
       extras.push({
         embeddedTag: variantTag,
         encodeName: meta?.encodeName || tagPart.split('_').slice(0, -1).join('-') || 'alt',
@@ -817,6 +976,90 @@ async function discoverEmbedVariants(canonicalId, targetLang, cacheTag, primaryT
     }
     return extras
   } catch (_) { return [] }
+}
+
+// Coverage-aware background retry. Called from the fast-path cache hit
+// branch. Re-runs the matcher, identifies candidates without success
+// cache AND without an active fail-marker, and extracts them in the
+// background. Fire-and-forget — does NOT block the user's response.
+//
+// This is the self-healing mechanism: every cache hit triggers a check
+// for missing encodes. If a sibling was missed (RD transient failure,
+// fail-marker expired, new candidate appeared in the library), it gets
+// extracted automatically without user action.
+//
+// Reentrancy guard: skip if EMBED_INFLIGHT already has this canonicalId
+// (avoids piling up parallel BG retries for the same episode).
+async function bgRetryMissingCandidates(
+  { parsed, userConfig, targetLang, sourceLang, cacheTag, log, errLog, getTranslation },
+  canonicalId
+) {
+  if (EMBED_INFLIGHT.has(canonicalId)) {
+    return // already extracting (foreground or another BG)
+  }
+  const matcher = require('./debrid/torrent-matcher')
+  const found = await matcher.findTorrentForImdb(userConfig.realDebrid.token, {
+    imdbId: parsed.imdbId, season: parsed.season, episode: parsed.episode,
+    kind: parsed.kind,
+  }).catch(() => null)
+  if (!found?.torrent) return
+
+  const allCandidates = (Array.isArray(found.alternatives) && found.alternatives.length > 0)
+    ? found.alternatives
+    : [{ torrent: found.torrent, score: found.score, matchedFileIdx: found.matchedFileIdx }]
+  const candidates = allCandidates.slice(0, MAX_PARALLEL_EMBED_EXTRACTIONS)
+
+  const slug = (name) => String(name || 'enc').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 20)
+  const primaryTag = cacheTag + EMBED_CACHE_SUFFIX
+
+  // Find missing-or-expired candidates
+  const missing = []
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i]
+    const encodeName = matcher.getReleaseGroupName(c.torrent.filename)
+    const embeddedTag = i === 0
+      ? primaryTag
+      : `${cacheTag}${EMBED_CACHE_SUFFIX}_${slug(encodeName)}_${i}`
+
+    const successHit = await cache.existsInCache(canonicalId, targetLang, embeddedTag)
+    if (successHit) {
+      const meta = await cache.readMetadata(canonicalId, targetLang, embeddedTag) || {}
+      if (!meta.embedFailed) continue // already good
+      const failInfo = await readEmbedFailMarker(canonicalId, targetLang, embeddedTag)
+      if (failInfo && !failInfo.expired) continue // still in cooldown
+    }
+    missing.push({ candidate: c, encodeName, embeddedTag, index: i })
+  }
+
+  if (missing.length === 0) {
+    log('BG_COVERAGE_COMPLETE', `${canonicalId}: all ${candidates.length} candidates covered`)
+    return
+  }
+
+  log('BG_RETRY_START', `${canonicalId}: ${missing.length} missing/expired candidate(s): ${missing.map(m => m.encodeName).join(', ')}`)
+
+  // Mark this canonicalId as in-flight so concurrent requests don't
+  // re-trigger. Cleared after all extractions settle.
+  const inflightToken = Promise.allSettled(
+    missing.map(({ candidate, embeddedTag, encodeName, index }) =>
+      tryExtractFromCandidate(
+        { parsed, userConfig, targetLang, sourceLang, cacheTag, log, errLog, getTranslation },
+        candidate, canonicalId, embeddedTag
+      ).then(async result => {
+        if (result?.ok) {
+          log('BG_RETRY_OK', `${canonicalId}: ${encodeName} extracted successfully`)
+        } else {
+          await writeEmbedFailMarker(canonicalId, targetLang, embeddedTag, result?.reason, result?.detail)
+          log('BG_RETRY_FAIL', `${canonicalId}: ${encodeName} failed (${result?.reason}), fail-marker written`)
+        }
+      }).catch(async err => {
+        await writeEmbedFailMarker(canonicalId, targetLang, embeddedTag, 'extract_threw', err.message)
+        log('BG_RETRY_ERR', `${canonicalId}: ${encodeName} threw — ${err.message}`)
+      })
+    )
+  )
+  EMBED_INFLIGHT.set(canonicalId, inflightToken)
+  try { await inflightToken } finally { EMBED_INFLIGHT.delete(canonicalId) }
 }
 
 // Inner helper — does the actual per-torrent work. Extracted from
