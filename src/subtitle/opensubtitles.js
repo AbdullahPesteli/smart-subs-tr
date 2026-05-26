@@ -58,7 +58,7 @@ function extractReleaseTag(filename) {
   return null
 }
 
-async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode, hideSDH, sourceLang, timeoutMs, releaseName, filenameHint, moviehash, moviebytesize }) {
+async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode, hideSDH, sourceLang, timeoutMs, releaseName, filenameHint, moviehash, moviebytesize, tmdbId }) {
   const numericId = stripTtPrefix(imdbId)
   const lang = (sourceLang || 'en').toLowerCase()
   const params = new URLSearchParams({
@@ -67,6 +67,18 @@ async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode
     order_by: 'download_count',
     order_direction: 'desc',
   })
+  // TMDB id as alternate — Cinemeta exposes moviedb_id which OpenSubtitles
+  // V1 accepts as `tmdb_id` (or `parent_tmdb_id` for series episode-level
+  // searches). When Stremio's imdb_id is wrong (Saltburn→Re Zero class)
+  // but TMDB id correct, this combo resolves correctly. Cost: 0 — extra
+  // param on the same request.
+  if (tmdbId) {
+    if (type === 'series') {
+      params.set('parent_tmdb_id', String(tmdbId))
+    } else {
+      params.set('tmdb_id', String(tmdbId))
+    }
+  }
   if (type === 'series') {
     if (season != null) params.set('season_number', String(season))
     if (episode != null) params.set('episode_number', String(episode))
@@ -201,7 +213,7 @@ async function fetchViaV3({ type, imdbId, season, episode, sourceLang, timeoutMs
 }
 
 async function fetchSubtitle(opts) {
-  const { state, type, imdbId, season, episode, hideSDH, sourceLang, filenameHint, releaseName, moviehash, moviebytesize } = opts
+  const { state, type, imdbId, season, episode, hideSDH, sourceLang, filenameHint, releaseName, moviehash, moviebytesize, tmdbId } = opts
   if (!state) return null
   const impl = state.impl || (state.apiKey ? 'apikey' : 'v3')
   const timeoutMs = state.providerTimeoutMs
@@ -219,6 +231,10 @@ async function fetchSubtitle(opts) {
         // Only the API-key path supports them; V3 proxy doesn't expose
         // hash params. Falsy values are no-ops in fetchViaApiKey.
         moviehash, moviebytesize,
+        // Day 6 TMDB alternate id — caller (addon.js) extracted moviedb_id
+        // from Cinemeta. Resolves the Saltburn→Re Zero wrong-mapping class
+        // because TMDB is the more authoritative metadata source.
+        tmdbId,
       })
     }
     return await fetchViaV3({ type, imdbId, season, episode, sourceLang, timeoutMs })

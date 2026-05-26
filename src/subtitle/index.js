@@ -69,13 +69,14 @@ function buildDispatcher(cfg) {
   ))
 
   async function fetchAny(opts) {
-    const { type, imdbId, season, episode, hideSDH, sourceLang, filenameHint, releaseName, moviehash, moviebytesize } = opts
+    const { type, imdbId, season, episode, hideSDH, sourceLang, filenameHint, releaseName, moviehash, moviebytesize, tmdbId } = opts
     let lastErr
     for (const slot of enabled) {
       try {
         const hintInfo = releaseName ? ` (releaseHint="${releaseName.slice(0, 60)}")` : ''
         const hashInfo = moviehash ? ` (moviehash=${moviehash})` : ''
-        console.log(`[SUB] Trying ${slot.id} for ${type} ${imdbId} (sourceLang=${sourceLang || 'en'}, timeout=${providerTimeoutMs}ms)${hintInfo}${hashInfo}`)
+        const tmdbInfo = tmdbId ? ` (tmdb=${tmdbId})` : ''
+        console.log(`[SUB] Trying ${slot.id} for ${type} ${imdbId} (sourceLang=${sourceLang || 'en'}, timeout=${providerTimeoutMs}ms)${hintInfo}${hashInfo}${tmdbInfo}`)
         const result = await slot.module.fetchSubtitle({
           // Augment state with the user-configurable timeout so individual
           // provider modules can pass it through to safeFetch without
@@ -92,12 +93,16 @@ function buildDispatcher(cfg) {
           // subtitle release.
           filenameHint: filenameHint || null,
           releaseName: releaseName || null,
-          // Day 5 hash-based lookup — only OpenSubtitles V1 uses these;
+          // Day 5 hash-based lookup — OpenSubtitles V1 and SubDL use these;
           // other providers ignore. addon.js computes from RD direct URL
           // and threads through when RD is enabled + sourceLang is one
-          // where OpenSubtitles has good coverage.
+          // where OpenSubtitles/SubDL have good coverage.
           moviehash: moviehash || null,
           moviebytesize: moviebytesize || null,
+          // Day 6 TMDB id alternate — Cinemeta moviedb_id, used by both
+          // OpenSubtitles (as tmdb_id / parent_tmdb_id) and SubDL.
+          // Saltburn→Re Zero class fix.
+          tmdbId: tmdbId || null,
         })
         if (result?.srtText) {
           console.log(`[SUB] ${slot.id} returned ${result.srtText.length} chars (lang=${result.language || '?'}${result.releaseMatched ? ', releaseMatched=true' : ''})`)
@@ -131,7 +136,7 @@ function buildDispatcher(cfg) {
   async function fetchMultiple(opts) {
     const totalLimit = Math.max(1, Math.min(10, opts.totalLimit || 5))
     const perProvider = Math.max(1, Math.min(5, opts.perProvider || 3))
-    const { type, imdbId, season, episode, hideSDH, sourceLang, filenameHint, releaseName, moviehash, moviebytesize } = opts
+    const { type, imdbId, season, episode, hideSDH, sourceLang, filenameHint, releaseName, moviehash, moviebytesize, tmdbId } = opts
     const collected = []
     for (const slot of enabled) {
       if (collected.length >= totalLimit) break
@@ -142,9 +147,11 @@ function buildDispatcher(cfg) {
           sourceLang: sourceLang || 'en',
           filenameHint: filenameHint || null,
           releaseName: releaseName || null,
-          // Hash hint — OpenSubtitles V1 uses these for perfect-sync lookup
+          // Hash hint — OpenSubtitles V1 + SubDL use for perfect-sync
           moviehash: moviehash || null,
           moviebytesize: moviebytesize || null,
+          // TMDB alternate — Cinemeta moviedb_id, OpenSubtitles + SubDL
+          tmdbId: tmdbId || null,
         }
         if (typeof slot.module.fetchMultipleSubtitles === 'function') {
           const subs = await slot.module.fetchMultipleSubtitles({ ...sharedArgs, limit: perProvider })

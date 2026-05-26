@@ -363,11 +363,26 @@ function diagProbeHandler(req, res) {
       }
     } catch (err) { handlerErr = { error: err.message } }
 
+    // Surface the Cinemeta-derived alt ids the addon uses internally (tmdb,
+    // tvdb, canonical-imdb cross-check). Calling detectContentOrigin
+    // directly hits the same 7-day cache the addon's fallback chain uses
+    // — basically free.
+    let originInfo = null
+    try {
+      const addonExports = require('./addon')
+      // detectContentOrigin is internal; we expose it via a tiny helper
+      // exported below. Skip silently if not exposed yet.
+      if (typeof addonExports._diag?.detectContentOrigin === 'function') {
+        originInfo = await addonExports._diag.detectContentOrigin(parsed)
+      }
+    } catch (_) {}
+
     res.json({
       ok: true,
       probeMs: Date.now() - t0,
       input: { type: rawType, rawId, parsed, canonicalId, targetLang, sourceLang, cacheTag },
       cinemeta: cinemetaMeta,
+      origin: originInfo,
       streamProbe,
       cacheState: {
         catalog: catalogExists ? { exists: true, meta: catalogMeta } : { exists: false },

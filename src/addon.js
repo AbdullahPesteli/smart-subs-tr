@@ -100,7 +100,17 @@ async function detectContentOrigin(parsed) {
   const cached = CONTENT_META_CACHE.get(cacheKey)
   if (cached && Date.now() - cached.ts < CONTENT_META_TTL_MS) return cached
 
-  let result = { isAnime: false, origLang: 'en', ts: Date.now() }
+  // Defaults — used when cinemeta unreachable so callers can still proceed
+  let result = {
+    isAnime: false,
+    origLang: 'en',
+    tmdbId: null,        // moviedb_id from cinemeta (TMDB), used by OpenSubtitles + SubDL
+    tvdbId: null,        // tvdb_id from cinemeta, fallback metadata source
+    canonicalImdbId: null, // cinemeta's view of the imdb id — may differ from Stremio's
+    name: null,
+    year: null,
+    ts: Date.now(),
+  }
   try {
     const { safeFetch } = require('./safe-fetch')
     const type = parsed.kind === 'movie' ? 'movie' : 'series'
@@ -134,7 +144,21 @@ async function detectContentOrigin(parsed) {
       else if (country.includes('japan')) origLang = 'ja'
       else if (country.includes('korea')) origLang = 'ko'
       else if (country.includes('china') || country.includes('taiwan')) origLang = 'zh'
-      result = { isAnime, origLang, ts: Date.now() }
+
+      // External IDs — Cinemeta exposes moviedb_id (TMDB) and tvdb_id which
+      // OpenSubtitles V1 and SubDL both accept as alternates to imdb_id.
+      // When IMDB id is wrong (Stremio metadata bug), querying with TMDB
+      // often resolves the correct content. Cost: 0 — these are already
+      // in the cinemeta response we're fetching anyway.
+      const tmdbId = m.moviedb_id ? String(m.moviedb_id) : null
+      const tvdbId = m.tvdb_id ? String(m.tvdb_id) : null
+      const canonicalImdbId = m.imdb_id || m.id || null
+
+      result = {
+        isAnime, origLang, tmdbId, tvdbId, canonicalImdbId,
+        name: m.name || null, year: m.year || m.releaseInfo || null,
+        ts: Date.now(),
+      }
     }
   } catch (_) { /* keep default */ }
 
@@ -1247,6 +1271,37 @@ function buildAddonForConfig(userConfig) {
         }).catch(err => { log('HASH_PROMISE_ERR', err.message); return null })
       : Promise.resolve(null)
 
+    // ✨ Parallel-fire Cinemeta origin lookup. Already runs lazily inside
+    // the fallback chain, but pre-firing here means smart-skip + Stage 1
+    // both get the tmdb_id / canonical-imdb hints, not just the niche
+    // fallback path. Result is cached (7-day TTL) so this is a cheap
+    // single network round-trip when uncached.
+    let originRes = null
+    const originPromise = detectContentOrigin(parsed)
+      .then(r => {
+        originRes = r
+        if (r?.tmdbId || r?.canonicalImdbId) {
+          log('ORIGIN_READY', `${parsed.imdbId} tmdb=${r.tmdbId || '-'} canonImdb=${r.canonicalImdbId || '-'} anime=${r.isAnime}`)
+        }
+        // IMDB cross-check: when Stremio's id differs from cinemeta's
+        // canonical view, log a warning. We don't auto-fix (cinemeta
+        // resolves Stremio's id to whatever it thinks lives there, so
+        // the "mismatch" itself is informational) but tmdb_id is passed
+        // through to providers, which usually resolves the right content
+        // via the alternate id. Surfaces the Saltburn→Re Zero class so
+        // we can see when it happens.
+        if (r?.canonicalImdbId && r.canonicalImdbId !== parsed.imdbId) {
+          log('IMDB_MISMATCH', `Stremio sent ${parsed.imdbId} but cinemeta canonical is ${r.canonicalImdbId} (${r.name})`)
+          try {
+            require('./error-log').recordWarning('imdb-mismatch',
+              `IMDB mismatch for ${parsed.imdbId}: Stremio sent it but cinemeta's canonical id is ${r.canonicalImdbId} (resolves to "${r.name}"). TMDB fallback (${r.tmdbId || '-'}) used to compensate.`,
+              { stremioImdbId: parsed.imdbId, cinemetaImdbId: r.canonicalImdbId, name: r.name, tmdbId: r.tmdbId })
+          } catch (_) {}
+        }
+        return r
+      })
+      .catch(err => { log('ORIGIN_ERR', err.message); return null })
+
     const promise = (async () => {
       // Day 2 fast-path: probe Torrentio for the top release of this
       // imdb id. Its filename is passed to subtitle providers as a hint
@@ -1289,6 +1344,10 @@ function buildAddonForConfig(userConfig) {
           // parallel resolveRdHash promise above). When hash hits an
           // OpenSubtitles result, smart-skip gets the perfect-sync
           // TR sub in addition to whatever imdb-based search returned.
+          //
+          // Also pass tmdbId from cinemeta origin lookup (also parallel)
+          // — accelerates Saltburn→Re Zero class matching. Both falsy
+          // values are tolerated by the dispatcher.
           const sharedFetchArgs = {
             type: parsed.kind, imdbId: parsed.imdbId,
             season: parsed.season, episode: parsed.episode,
@@ -1296,6 +1355,7 @@ function buildAddonForConfig(userConfig) {
             sourceLang: targetLang, filenameHint, releaseName,
             moviehash: hashRes?.hash || null,
             moviebytesize: hashRes?.size || null,
+            tmdbId: originRes?.tmdbId || null,
           }
           const tgtSubs = fetchMulti
             ? await subSvc.fetchMultiple({
@@ -1404,6 +1464,7 @@ function buildAddonForConfig(userConfig) {
             filenameHint, releaseName,
             moviehash: hashRes?.hash || null,
             moviebytesize: hashRes?.size || null,
+            tmdbId: originRes?.tmdbId || null,
           })
           if (!r?.srtText) return null
           const lineCount = (r.srtText.match(/\n\d+\n\d{2}:\d{2}/g) || []).length
@@ -1905,4 +1966,11 @@ module.exports = {
   parseStremioId,
   mapKitsuToImdb,
   _internal: { KITSU_CACHE, prewarmNextEpisode },
+  // Diagnostic helpers exposed so /:cfg/diag/probe can surface the
+  // same Cinemeta/TMDB/hash decisions the addon uses internally. None
+  // of these have side effects beyond their own caches.
+  _diag: {
+    detectContentOrigin,
+    getSourceLangHint,
+  },
 }

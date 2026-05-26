@@ -49,7 +49,7 @@ async function unzipFirstSrt(buf) {
 
 const { decodeSubtitleBuffer: decodeBufferToUtf8 } = require('./decode')
 
-async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang }) {
+async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang, moviehash, moviebytesize, tmdbId, releaseName, filenameHint }) {
   const apiKey = state?.apiKey
   if (!apiKey) return null
   const timeoutMs = state?.providerTimeoutMs
@@ -62,12 +62,44 @@ async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang 
     languages: langCode,
     subs_per_page: '5',
   })
+
+  // Hash-based perfect-sync lookup — SubDL also indexes by OpenSubtitles
+  // 64-bit hash (`file_hash` param per their v1 docs). When the user has
+  // RD enabled, addon.js computes the hash from the RD direct URL and
+  // threads it here. Hash hit → perfect-sync match, even when imdb id
+  // is wrong. Different uploader pool than OpenSubtitles → catches subs
+  // that OpenSubtitles doesn't have.
+  if (moviehash && /^[a-f0-9]{16}$/i.test(moviehash)) {
+    params.set('file_hash', moviehash.toLowerCase())
+  }
+
+  // TMDB id alternate — Cinemeta exposes moviedb_id, SubDL accepts it as
+  // `tmdb_id` (or `parent_tmdb_id` for series). Resolves Saltburn→Re Zero
+  // class where IMDB is wrong but TMDB correct.
+  if (tmdbId) {
+    if (type === 'series') {
+      params.set('parent_tmdb_id', String(tmdbId))
+    } else {
+      params.set('tmdb_id', String(tmdbId))
+    }
+  }
+
   if (type === 'series') {
     if (season != null) params.set('season_number', String(season))
     if (episode != null) params.set('episode_number', String(episode))
     params.set('type', 'tv')
   } else {
     params.set('type', 'movie')
+  }
+
+  // Free-text release name boost — SubDL's `film_name` param does fuzzy
+  // search on the release name. Helps when the release group is in the
+  // catalog but our imdb/tmdb-based search misses it because of weird
+  // episode mapping. Only attached when not using hash (hash is more
+  // precise so we don't dilute it with broader name match).
+  if (!moviehash && (releaseName || filenameHint)) {
+    const hint = String(releaseName || filenameHint).slice(0, 200)
+    params.set('film_name', hint)
   }
   const searchRes = await safeFetch(`${BASE}/subtitles?${params}`, {}, { provider: 'subdl', timeoutMs })
   if (!searchRes.ok) {
