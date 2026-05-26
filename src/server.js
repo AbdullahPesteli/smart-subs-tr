@@ -236,7 +236,20 @@ function diagProbeHandler(req, res) {
     try {
       cfg = await resolveConfigFromPath(req.params.cfg)
     } catch (err) {
-      return res.status(400).json({ ok: false, error: `config_resolve: ${err.message}` })
+      // Master.key rotation is the #1 cause of "Invalid config" / "Unexpected
+      // token" errors here — Render free-tier filesystem is ephemeral, so
+      // every deploy/restart regenerates data/master.key unless MASTER_KEY
+      // env var is set. Translate the raw crypto error into a user-actionable
+      // diagnostic instead of dumping garbled bytes.
+      const msg = String(err.message || '')
+      const isLikelyKeyRotation = /Unexpected token|Invalid config|bad decrypt|wrong final block|JSON/.test(msg)
+      return res.status(400).json({
+        ok: false,
+        error: `config_resolve: ${msg}`,
+        hint: isLikelyKeyRotation
+          ? 'Master encryption key changed (likely Render restart with ephemeral filesystem). Your stored token is unreadable. FIX: (1) set MASTER_KEY env var on Render so the key persists across deploys, (2) uninstall + reinstall the addon at /configure to issue a new token.'
+          : 'Config decode failed. Check that the config slug in your addon URL is intact (no truncation, no leading/trailing whitespace).',
+      })
     }
 
     // Parse id from URL — accept both with and without .json suffix
