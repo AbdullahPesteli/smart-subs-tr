@@ -138,6 +138,21 @@ function buildDispatcher(cfg) {
     const perProvider = Math.max(1, Math.min(5, opts.perProvider || 3))
     const { type, imdbId, season, episode, hideSDH, sourceLang, filenameHint, releaseName, moviehash, moviebytesize, tmdbId } = opts
     const collected = []
+    // Content-hash dedup so multi-entry returns ACTUALLY DIFFERENT subs.
+    // Production audit revealed Wyzie aggregator wraps OpenSubtitles
+    // internally — our own opensubtitles provider + wyzie-charlie (Wyzie's
+    // OS backend) frequently return BYTE-IDENTICAL SRT files. Without
+    // dedup, multi-entry response shows 3 "alternatives" that are really
+    // 2 unique + 1 duplicate, breaking the sync-rescue promise.
+    //
+    // Hash strategy: sha1 of normalized SRT (newlines unified) → 16 char
+    // hex. Compare exact bytes only — if uploaders made any edit (even
+    // a single comma fix) they're treated as distinct alternatives.
+    const crypto = require('crypto')
+    const seenContentHashes = new Set()
+    const sha1 = (str) => crypto.createHash('sha1')
+      .update(String(str).replace(/\r\n/g, '\n').trim()).digest('hex').slice(0, 16)
+
     for (const slot of enabled) {
       if (collected.length >= totalLimit) break
       try {
@@ -156,18 +171,34 @@ function buildDispatcher(cfg) {
         if (typeof slot.module.fetchMultipleSubtitles === 'function') {
           const subs = await slot.module.fetchMultipleSubtitles({ ...sharedArgs, limit: perProvider })
           if (Array.isArray(subs) && subs.length > 0) {
+            let added = 0, dropped = 0
             for (const sub of subs) {
-              if (sub?.srtText) collected.push(sub)
+              if (!sub?.srtText) continue
+              const hash = sha1(sub.srtText)
+              if (seenContentHashes.has(hash)) {
+                console.log(`[SUB-DEDUP] ${slot.id}/${sub.source || '?'} skipped — byte-identical to a previous variant (sha1=${hash})`)
+                dropped++
+                continue
+              }
+              seenContentHashes.add(hash)
+              collected.push(sub)
+              added++
               if (collected.length >= totalLimit) break
             }
-            console.log(`[SUB] ${slot.id} returned ${subs.length} variants (multi mode)`)
+            console.log(`[SUB] ${slot.id} returned ${subs.length} variants, +${added} unique${dropped ? `, -${dropped} dup` : ''} (multi mode)`)
           }
         } else {
           // Fallback: single-fetch providers contribute one entry each
           const single = await slot.module.fetchSubtitle(sharedArgs)
           if (single?.srtText) {
-            collected.push(single)
-            console.log(`[SUB] ${slot.id} returned 1 entry (single mode — multi not implemented)`)
+            const hash = sha1(single.srtText)
+            if (seenContentHashes.has(hash)) {
+              console.log(`[SUB-DEDUP] ${slot.id} skipped — byte-identical (sha1=${hash})`)
+            } else {
+              seenContentHashes.add(hash)
+              collected.push(single)
+              console.log(`[SUB] ${slot.id} returned 1 entry (single mode — multi not implemented)`)
+            }
           }
         }
       } catch (err) {

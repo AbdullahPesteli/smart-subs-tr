@@ -1217,19 +1217,42 @@ function buildAddonForConfig(userConfig) {
         // Primary cache meta stores the variants list so we can re-emit
         // every entry without re-fetching subtitle providers.
         //
-        // Respect user's CURRENT smartSkipVariants setting — if they
-        // dropped from 3 to 1 (default after Omni picker UX research),
-        // we shouldn't keep returning the historical 3-variant cache
-        // because Omni can't visually disambiguate same-addon same-lang
-        // entries. Clamp the variants list to (configured - 1) since
-        // the primary entry is already pushed above.
+        // Respect user's CURRENT smartSkipVariants setting — historical
+        // cache from a prior config gets clamped to the configured limit.
+        //
+        // Content-hash dedup at cache-hit time: production audit revealed
+        // that Wyzie aggregator wraps OpenSubtitles, so old caches often
+        // have multiple variants pointing at byte-identical SRT files.
+        // Re-hash each cached variant's bytes and drop dups so multi-
+        // entry response actually contains DIFFERENT srt content (which
+        // is the only value-add of multi-entry — sync-rescue alternates).
         if (Array.isArray(meta?.variants)) {
           const wantedTotal = Math.max(1, Math.min(10,
-            Number(userConfig.smartSkipVariants) || 1))
+            Number(userConfig.smartSkipVariants) || 3))
           const variantSlots = Math.max(0, wantedTotal - 1)
-          const surfaced = meta.variants.slice(0, variantSlots)
-          for (const v of surfaced) {
+          const cryptoMod = require('crypto')
+          // Hash the primary (already-emitted) SRT to seed the seen-set
+          const primarySrt = await cache.readFromCache(canonicalId, targetLang, cacheTag)
+          const seenHashes = new Set()
+          if (primarySrt) {
+            seenHashes.add(cryptoMod.createHash('sha1')
+              .update(primarySrt.replace(/\r\n/g, '\n').trim()).digest('hex').slice(0, 16))
+          }
+          const surfaced = []
+          for (const v of meta.variants) {
             if (!v?.tag) continue
+            if (surfaced.length >= variantSlots) break
+            // Read the cached variant SRT and compute hash
+            const variantSrt = await cache.readFromCache(canonicalId, targetLang, v.tag)
+            if (!variantSrt) continue  // cache file missing — skip silently
+            const h = cryptoMod.createHash('sha1')
+              .update(variantSrt.replace(/\r\n/g, '\n').trim()).digest('hex').slice(0, 16)
+            if (seenHashes.has(h)) {
+              log('CACHE_HIT_DEDUP', `variant tag=${v.tag} byte-identical to primary or previous variant (sha1=${h}), skipping`)
+              continue
+            }
+            seenHashes.add(h)
+            surfaced.push(v)
             entries.push(buildSubtitleEntry({
               canonicalId, targetLang,
               url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, v.tag),
@@ -1238,9 +1261,9 @@ function buildAddonForConfig(userConfig) {
             }))
           }
           if (surfaced.length > 0) {
-            log('CACHE_HIT_VARIANTS', `+${surfaced.length}/${meta.variants.length} extra variants surfaced (clamped to current config ${wantedTotal})`)
+            log('CACHE_HIT_VARIANTS', `+${surfaced.length}/${meta.variants.length} unique variants surfaced (clamped to ${wantedTotal}, dedup'd)`)
           } else if (meta.variants.length > 0) {
-            log('CACHE_HIT_VARIANTS_SUPPRESSED', `${meta.variants.length} variants in cache but config=${wantedTotal} → single-entry mode`)
+            log('CACHE_HIT_VARIANTS_SUPPRESSED', `${meta.variants.length} cached but 0 unique (all bytes-identical to primary)`)
           }
         }
       }
