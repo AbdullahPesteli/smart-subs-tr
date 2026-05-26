@@ -1833,7 +1833,10 @@ function buildAddonForConfig(userConfig) {
       // is still pending so Stremio re-asks soon enough to pick up the
       // embed entry once it lands (otherwise the placeholder response
       // gets cached for a day and the user never sees the real embed).
-      return { subtitles: entries, cacheMaxAge: pendingEmbedHit ? 300 : 86400 }
+      // Pending → 60s (Stremio iOS empirically only respects short cache
+      // windows reliably; 300s sometimes leaks into a full 24h hold on iOS
+      // because Omni's local cache layer is more aggressive than the spec).
+      return { subtitles: entries, cacheMaxAge: pendingEmbedHit ? 60 : 86400 }
     }
 
     // 2. De-dupe concurrent requests within THIS user's config closure.
@@ -2498,7 +2501,9 @@ function buildAddonForConfig(userConfig) {
         subtitles: entries,
         // Incomplete (embed in flight) → 5 min so Stremio re-asks soon.
         // Complete (embed delivered or visibly skipped) → 24 h normal cache.
-        cacheMaxAge: pendingEmbed ? 300 : 86400,
+        // Same 60s rule as cache-hit branch — Stremio iOS cache layer holds
+        // 300s responses longer than spec; 60s reliably re-fetches after embed lands.
+        cacheMaxAge: pendingEmbed ? 60 : 86400,
       }
     } catch (err) {
       if (err.message === 'no_source') log('NO_SOURCE', id)

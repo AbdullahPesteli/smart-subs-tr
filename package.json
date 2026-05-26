@@ -6,7 +6,9 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
-    "test": "node src/test/test-srt-parser.js && node src/test/test-cache.js && node src/test/test-config.js && node src/test/test-providers.js && node src/test/test-batch-parser.js && node src/test/test-addon.js",
+    "test": "node src/test/test-srt-parser.js && node src/test/test-cache.js && node src/test/test-config.js && node src/test/test-providers.js && node src/test/test-batch-parser.js && node src/test/test-addon.js && node src/test/test-torrent-matcher.js",
+    "smoke:live": "node src/test/smoke-live-http.js",
+    "test:matcher": "node src/test/test-torrent-matcher.js",
     "test:srt": "node src/test/test-srt-parser.js",
     "test:cache": "node src/test/test-cache.js",
     "test:config": "node src/test/test-config.js",

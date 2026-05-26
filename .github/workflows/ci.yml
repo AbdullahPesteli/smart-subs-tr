@@ -1,0 +1,73 @@
+name: ci
+
+# Runs on every push to main + every PR.
+#
+# Two gates before a change reaches the user:
+#   1. Unit tests (npm test) — fast, no network. Catches parser, cache,
+#      config, provider-shape, batch, addon-handler, matcher regressions.
+#   2. Live HTTP smoke (after deploy) — hits the deployed Render URL with
+#      a dummy cfg and validates Stremio subtitles response shape. Catches
+#      "label disappeared", "subtitles[] empty", "config decode broken"
+#      class of bugs we used to discover only when the user opened a
+#      picker. Pings /api/health and surfaces masterKey.source + commit.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  unit-tests:
+    name: Unit tests (no network)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci || npm install
+      - name: Run all unit tests
+        run: npm test
+
+  smoke-live:
+    name: Live HTTP smoke (against Render)
+    needs: unit-tests
+    # Only on push to main (post-merge) so PRs don't spam against
+    # production. Skipped automatically on PRs/forks.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Wait for Render auto-deploy to land
+        # Render takes ~2-3 min to build+deploy after push. Poll
+        # /api/health until commit hash matches GITHUB_SHA short.
+        run: |
+          short=$(git rev-parse --short HEAD)
+          echo "Waiting for commit $short to be live on Render..."
+          for i in $(seq 1 30); do
+            live=$(curl -sS https://smart-subs-tr.onrender.com/api/health | grep -oE '"commit":"[a-f0-9]+"' | cut -d'"' -f4 | head -c 7)
+            echo "  [$i/30] live commit=$live, want=$short"
+            if [ "$live" = "$short" ]; then
+              echo "✓ Deploy landed"
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "❌ Deploy did not land within 10min — bailing"
+          exit 1
+      - name: Verify master.key source is env-backed (NEVER ephemeral in prod)
+        run: |
+          source=$(curl -sS https://smart-subs-tr.onrender.com/api/health | grep -oE '"source":"[a-z]+"' | head -1 | cut -d'"' -f4)
+          fingerprint=$(curl -sS https://smart-subs-tr.onrender.com/api/health | grep -oE '"fingerprint":"[a-f0-9]+"' | head -1 | cut -d'"' -f4)
+          echo "master.key source=$source fingerprint=$fingerprint"
+          if [ "$source" != "env" ]; then
+            echo "❌ FATAL: master.key NOT loaded from env — tokens will rotate on every deploy"
+            echo "   Set MASTER_KEY env var on Render Dashboard. Auto-generated on this restart, ALL user tokens just died."
+            exit 1
+          fi
+      - name: Run live HTTP smoke (public-only, no real cfg)
+        run: node src/test/smoke-live-http.js

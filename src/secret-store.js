@@ -69,10 +69,7 @@ let MASTER_KEY_FINGERPRINT = null
 
 function loadMasterKey() {
   ensureDataDir()
-  // Env override path (Cenk #1 fix): strict 64-hex required; no silent
-  // sha256 fallback. Deployer must explicitly choose: either provide a real
-  // 32-byte hex key (we recommend `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`)
-  // or omit and let us auto-generate one in data/master.key.
+  // Env override path: strict 64-hex required; no silent sha256 fallback.
   if (process.env.MASTER_KEY) {
     const env = process.env.MASTER_KEY.trim()
     if (!/^[0-9a-fA-F]{64}$/.test(env)) {
@@ -84,9 +81,60 @@ function loadMasterKey() {
     console.log(`[SECRET-STORE] master.key source=ENV (fingerprint=${MASTER_KEY_FINGERPRINT}) — STABLE across deploys ✓`)
     return buf
   }
-  // File-backed path (Cenk #3 fix): verify exactly 32 bytes on read so a
-  // truncated/corrupt master.key surfaces as a hard error instead of
-  // breaking AES with silent zero-padding.
+
+  // === FAIL-FAST mode (production hosts) ===
+  //
+  // History: on Render free tier the filesystem is EPHEMERAL — data/master.key
+  // gets wiped on every deploy/restart. Without MASTER_KEY env var the
+  // previous code would silently regenerate the file, producing a fresh
+  // random key, which invalidated ALL stored tokens. Users hit
+  // "token_expired" loops on every push without any indication that the
+  // root cause was operator misconfiguration. This wasted an entire debug
+  // session for the user (incident on 2026-05-26).
+  //
+  // Fix: when REQUIRE_MASTER_KEY_ENV=true (default in production
+  // identified by RENDER, FLY_APP_NAME, or NODE_ENV=production) we
+  // refuse to boot rather than silently rotating. The operator sees a
+  // hard crash with the exact fix in the error message. Users keep
+  // their working tokens because the new (broken) deploy never goes live.
+  //
+  // Local dev (no production env markers) still uses the file fallback
+  // for convenience — losing tokens between `npm run dev` restarts is
+  // not a problem worth blocking on.
+  const isProductionHost = !!(
+    process.env.REQUIRE_MASTER_KEY_ENV === 'true' ||
+    process.env.RENDER ||
+    process.env.FLY_APP_NAME ||
+    process.env.NODE_ENV === 'production'
+  )
+  if (isProductionHost) {
+    const detected = ['RENDER', 'FLY_APP_NAME', 'NODE_ENV=production', 'REQUIRE_MASTER_KEY_ENV=true']
+      .filter(k => k.includes('=') ? process.env[k.split('=')[0]] === k.split('=')[1] : process.env[k])
+      .join(', ')
+    throw new Error([
+      '',
+      '┌─────────────────────────────────────────────────────────────────────────┐',
+      '│  FATAL: MASTER_KEY env var REQUIRED in production                       │',
+      '├─────────────────────────────────────────────────────────────────────────┤',
+      `│  Detected production host: ${detected.padEnd(45)}│`,
+      '│  Filesystem is ephemeral here — auto-generating master.key would       │',
+      '│  invalidate every user token on every restart. Refusing to boot.        │',
+      '│                                                                         │',
+      '│  FIX (one-time):                                                        │',
+      '│    1. Generate a key:                                                   │',
+      '│         node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'hex\'))"',
+      '│    2. Set as env var MASTER_KEY on your deploy (Render Dashboard →     │',
+      '│       Environment → Add Variable)                                       │',
+      '│    3. Redeploy. All NEW tokens will survive future restarts.           │',
+      '│                                                                         │',
+      '│  Local dev: unset RENDER/FLY_APP_NAME/NODE_ENV or set                   │',
+      '│  REQUIRE_MASTER_KEY_ENV=false to allow filesystem fallback.            │',
+      '└─────────────────────────────────────────────────────────────────────────┘',
+      '',
+    ].join('\n'))
+  }
+
+  // === Local-dev fallback (filesystem-backed) ===
   if (fs.existsSync(MASTER_KEY_PATH)) {
     const raw = fs.readFileSync(MASTER_KEY_PATH, 'utf8').trim()
     if (!/^[0-9a-fA-F]{64}$/.test(raw)) {
@@ -96,15 +144,15 @@ function loadMasterKey() {
     if (buf.length !== 32) throw new Error('master.key hex decoded to ' + buf.length + ' bytes, expected 32')
     MASTER_KEY_SOURCE = 'file'
     MASTER_KEY_FINGERPRINT = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 12)
-    console.log(`[SECRET-STORE] master.key source=FILE (${MASTER_KEY_PATH}, fingerprint=${MASTER_KEY_FINGERPRINT}) — ⚠️  ephemeral on Render free tier, rotates on restart`)
+    console.log(`[SECRET-STORE] master.key source=FILE (${MASTER_KEY_PATH}, fingerprint=${MASTER_KEY_FINGERPRINT}) — local dev only, do NOT use in production`)
     return buf
   }
-  // First-run: generate, persist with restrictive mode, return
+  // First-run local dev: generate, persist with restrictive mode, return
   const fresh = crypto.randomBytes(32)
   fs.writeFileSync(MASTER_KEY_PATH, fresh.toString('hex'), { mode: 0o600 })
   MASTER_KEY_SOURCE = 'generated'
   MASTER_KEY_FINGERPRINT = crypto.createHash('sha256').update(fresh).digest('hex').slice(0, 12)
-  console.log(`[SECRET-STORE] master.key source=GENERATED (new random, fingerprint=${MASTER_KEY_FINGERPRINT}) — ⚠️  ALL prior tokens are now invalid. Set MASTER_KEY env var to prevent regeneration on every restart.`)
+  console.log(`[SECRET-STORE] master.key source=GENERATED for local dev (fingerprint=${MASTER_KEY_FINGERPRINT}) — production deploys MUST use MASTER_KEY env var`)
   return fresh
 }
 

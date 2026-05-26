@@ -84,8 +84,10 @@ function normalizeTitle(s) {
 // Returns: { season, episode } or null
 function parseSeasonEpisode(filename) {
   const f = String(filename || '')
-  // SXXEYY most common
-  let m = f.match(/\b[Ss](\d{1,2})[Ee](\d{1,3})\b/)
+  // SXXEYY most common — accept optional separator between S## and E##
+  // (e.g. "S01.E03", "S01 E03", "S01_E03"). Without the separator class
+  // we miss the very common dotted naming convention ("Show.S01.E04.mkv").
+  let m = f.match(/\b[Ss](\d{1,2})[\s._-]*[Ee](\d{1,3})\b/)
   if (m) return { season: Number(m[1]), episode: Number(m[2]) }
   // 1x02 / 01x02
   m = f.match(/\b(\d{1,2})x(\d{1,3})\b/)
@@ -93,14 +95,21 @@ function parseSeasonEpisode(filename) {
   // .NNN. (e.g. .102. → S1E02) — only when season < 10
   m = f.match(/[.\-_\s](\d)(\d{2})[.\-_\s]/)
   if (m) return { season: Number(m[1]), episode: Number(m[2]) }
-  // Anime fansub: "Show - 10 [...]" or "Show - 10.mkv" — assume season 1
-  // Strict context (followed by bracket/paren/dot/v-tag) to avoid false
-  // positives on dates ("- 2024") or titles ("Title - 10 Things I Hate").
-  m = f.match(/\s-\s(\d{1,4})\s*(?:[\[\(\.]|v\d|p\d{3,4})/i)
+  // Anime fansub: "Show - 10 [...]" or "Show - 10.mkv" — assume season 1.
+  // STRICT trailing context: bracket / paren-with-digit / video extension /
+  // version tag / end-of-string. The OLD loose `[\[\(\.]` matched naked
+  // open-parens which caused false positives on movie titles like
+  // "Whatever - 7 (movie title alone).mkv" → parsed as ep 7.
+  //   \[                    — start of [1080p]/[multi-sub] bracket
+  //   \(\s*\d               — start of "(1080p)" / "(720)" quality paren
+  //   \.(?:mkv|mp4|avi|m4v) — video file extension boundary
+  //   v\d                   — version tag like "28v2"
+  //   $                     — end-of-name
+  m = f.match(/\s-\s(\d{1,4})\s*(?:\[|\(\s*\d|\.(?:mkv|mp4|avi|m4v)\b|v\d|$)/i)
   if (m) {
     const ep = Number(m[1])
     // Reasonable bounds: anime episodes 1-2000. Anything outside is
-    // probably a year/quality/random number (e.g. "1080p", "2024").
+    // probably a year/quality/random number.
     if (ep >= 1 && ep <= 2000) return { season: 1, episode: ep }
   }
   return null
