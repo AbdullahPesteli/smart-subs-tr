@@ -1781,6 +1781,7 @@ function buildAddonForConfig(userConfig) {
       // (that would be misleading — extraction won't run again until
       // the marker expires).
       const embedNowExists = await cache.existsInCache(canonicalId, targetLang, embedTag)
+      let pendingEmbedHit = false
       if (rdConfigured && !embedNowExists && !embedSkipKind) {
         startOrJoinEmbed({ parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation })
         if (EMBED_INFLIGHT.has(canonicalId)) {
@@ -1789,10 +1790,15 @@ function buildAddonForConfig(userConfig) {
             url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, embedTag),
             suffix: 'embedded · hazırlanıyor',
           }))
+          pendingEmbedHit = true
         }
       }
 
-      return { subtitles: entries, cacheMaxAge: 86400 }
+      // 24h cache when the response is complete; 5 min when an extraction
+      // is still pending so Stremio re-asks soon enough to pick up the
+      // embed entry once it lands (otherwise the placeholder response
+      // gets cached for a day and the user never sees the real embed).
+      return { subtitles: entries, cacheMaxAge: pendingEmbedHit ? 300 : 86400 }
     }
 
     // 2. De-dupe concurrent requests within THIS user's config closure.
@@ -2424,6 +2430,13 @@ function buildAddonForConfig(userConfig) {
           source: variant.source,
         }))
       }
+      // Track whether the response is "incomplete" — i.e. contains an
+      // 'extracting' placeholder pending background work. When incomplete,
+      // we MUST cap cacheMaxAge low so Stremio re-asks soon (and picks up
+      // the embed entry once it lands). With the old 24h cap, Stremio
+      // would cache the placeholder response for a day and the user
+      // would NEVER see the embed entry that completed 2 min later.
+      let pendingEmbed = false
       if (embed?.ok) {
         entries.push(buildSubtitleEntry({
           canonicalId, targetLang,
@@ -2444,10 +2457,13 @@ function buildAddonForConfig(userConfig) {
         // come back in a bit instead of thinking the addon is stuck.
         entries.push(buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind: 'extracting' }))
         log('EMBED_DEFERRED', `embed not ready in ${EMBED_GRACE_MS}ms, continues BG + placeholder shown`)
+        pendingEmbed = true
       }
       return {
         subtitles: entries,
-        cacheMaxAge: 86400,
+        // Incomplete (embed in flight) → 5 min so Stremio re-asks soon.
+        // Complete (embed delivered or visibly skipped) → 24 h normal cache.
+        cacheMaxAge: pendingEmbed ? 300 : 86400,
       }
     } catch (err) {
       if (err.message === 'no_source') log('NO_SOURCE', id)
