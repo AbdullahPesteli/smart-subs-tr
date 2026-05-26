@@ -73,7 +73,14 @@ function normalizeTitle(s) {
 }
 
 // Parse season + episode from a release filename.
-// Supports: S01E02, s1e2, 1x02, 01x02, .102. (3-digit shorthand)
+// Supports:
+//   - S01E02, s1e2                — standard western TV convention
+//   - 1x02, 01x02                  — secondary western convention
+//   - .102.                        — 3-digit shorthand (S=1, E=02)
+//   - "[Group] Show - 10 [1080p]"  — ANIME FANSUB convention (assumes S1)
+//     Common for Erai-raws, SubsPlease, HorribleSubs, Judas, ASW, etc.
+//     Most anime ship as single-season torrents; the "season" concept
+//     doesn't apply (One Piece ep 1000 is still treated as S1E1000).
 // Returns: { season, episode } or null
 function parseSeasonEpisode(filename) {
   const f = String(filename || '')
@@ -86,6 +93,16 @@ function parseSeasonEpisode(filename) {
   // .NNN. (e.g. .102. → S1E02) — only when season < 10
   m = f.match(/[.\-_\s](\d)(\d{2})[.\-_\s]/)
   if (m) return { season: Number(m[1]), episode: Number(m[2]) }
+  // Anime fansub: "Show - 10 [...]" or "Show - 10.mkv" — assume season 1
+  // Strict context (followed by bracket/paren/dot/v-tag) to avoid false
+  // positives on dates ("- 2024") or titles ("Title - 10 Things I Hate").
+  m = f.match(/\s-\s(\d{1,4})\s*(?:[\[\(\.]|v\d|p\d{3,4})/i)
+  if (m) {
+    const ep = Number(m[1])
+    // Reasonable bounds: anime episodes 1-2000. Anything outside is
+    // probably a year/quality/random number (e.g. "1080p", "2024").
+    if (ep >= 1 && ep <= 2000) return { season: 1, episode: ep }
+  }
   return null
 }
 

@@ -480,7 +480,12 @@ const EMBED_SKIP_TTL_MS = {
   // of the embed flow even after they fixed the RD library state.
   no_torrent: 5 * 60 * 1000,
   too_large: 30 * 24 * 60 * 60 * 1000,    // 30 days — file is what it is
-  no_text_subs: 30 * 24 * 60 * 60 * 1000, // 30 days — codec is what it is
+  // no_text_subs LOWERED 30d → 1h: user's library can grow with new
+  // alternative encodes (Erai-raws downloaded later than OZR BD). With
+  // 30-day TTL we'd lock them out of re-trying with the new candidate.
+  // 1h lets the marker absorb burst probing but expire fast enough that
+  // a new encode added today is tried tomorrow.
+  no_text_subs: 60 * 60 * 1000,
 }
 function buildSkipSrt(reason) {
   const lines = {
