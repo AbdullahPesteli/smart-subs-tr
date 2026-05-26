@@ -358,7 +358,15 @@ async function resolveRdHash(parsed, userConfig, log) {
 //        | mkv_no_text_subs | mkv_no_torrent
 function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind, detail }) {
   const cleanId = String(canonicalId || 'unknown').replace(/:/g, '_')
-  const langCode3 = LANG_ISO3[targetLang] || targetLang || 'tur'
+  // Use ISO 639-2/B "und" (undetermined language) for placeholder entries
+  // instead of the user's targetLang. Reason: Omni player's mid-video
+  // subtitle picker overrides our custom `name` field with the addon-name +
+  // lang template ("Subtitle (Submarine • TR)"), making real entries
+  // VISUALLY IDENTICAL to placeholder entries (both labeled "TR"). With
+  // "und", placeholders render as "Subtitle (Submarine • UND)" — distinct
+  // from real subs at a glance so the user knows which entries deliver
+  // real subtitles vs informational placeholder messages.
+  const langCode3 = 'und'
   const labels = {
     translating: '⏳ Çevriliyor — 1-2 dk içinde tekrar aç',
     extracting: '⏳ MKV çıkarılıyor — bekle + tekrar aç',

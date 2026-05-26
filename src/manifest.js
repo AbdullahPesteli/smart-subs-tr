@@ -12,7 +12,7 @@
 // to detect "addon updated"; bumping forces a manifest refresh on clients.
 // Bumping rules: PATCH for bug fixes, MINOR for new features/UI changes,
 // MAJOR for breaking config-schema changes.
-const VERSION = '1.2.0'
+const VERSION = '1.3.0'
 
 // Manifest ID is permanent — `com.smartsubs.tr` matches what existing
 // Stremio installs already have stored. Changing it would orphan every
@@ -61,7 +61,22 @@ function buildConfiguredManifest(cfg, baseUrl) {
   return {
     ...BASE_MANIFEST,
     logo: logoUrl(baseUrl),
-    name: `Submarine · ${target}`,
+    // Display name kept short: just "Submarine". Why no "· TR"?
+    //
+    // Omni iOS player overrides our per-entry `name` field with its own
+    // template: "Subtitle (<manifest.name> • <ISO 639-2/B lang>)". So
+    // when manifest.name was "Submarine · TR" and lang was "tur", Omni
+    // rendered "Subtitle (Submarine · TR • TR)" — TR shown TWICE, and
+    // the long " · TR" segment force-wraps to a new line in Omni's
+    // tight picker UI. Users see 3 subtle different-source TR entries
+    // all rendered as visually-identical "Subtitle (Submarine • TR)"
+    // blocks, can't tell them apart.
+    //
+    // Shortening to just "Submarine" lets Omni render "Subtitle
+    // (Submarine • TR)" cleanly on one line, no redundancy. The target
+    // language is now signaled solely by the lang code (tur), as the
+    // Stremio addon spec intends.
+    name: 'Submarine',
     description:
       `AI-translated ${target} subtitles via ${model}. Mobile-first, single-request, fully translated response.`,
     resources: ['subtitles'],
