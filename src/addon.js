@@ -613,14 +613,56 @@ async function checkEmbedSkipMarker(canonicalId, targetLang, embeddedTag) {
 //               'no_video' | 'unrestrict_failed' | 'extract_failed' |
 //               'parse_empty' | 'tx_partial'
 //   null on infra error (caller falls back to generic placeholder)
+// Max parallel embed extractions per request. Each one downloads 250-
+// 500MB and uses ~50MB RAM (matroska-subtitles streaming parser is
+// constant memory), so 3 in flight ≈ 150MB peak RAM — fits Render free
+// tier 512MB ceiling with room for the rest of the server. Bandwidth
+// stays manageable because extractions only Range-fetch the first
+// ~30MB of each MKV (subtitle track lives at the start of the file).
+const MAX_PARALLEL_EMBED_EXTRACTIONS = 3
+
+// Multi-encode parallel extraction. User feedback: "RD library'mde 3-5
+// farklı encode olabiliyor, sen tek tane seçip extract ediyorsun ama
+// ben başka encode oynatıyorum, sync uymuyor". Fix: extract from up to
+// MAX_PARALLEL_EMBED_EXTRACTIONS top-scored candidates in parallel,
+// surface each as a separate subtitle entry labeled with its release
+// group name. User picks the one matching the encode they're playing.
+//
+// Cost model:
+//   - First-time extraction of a new (infohash, fileIdx) pair: full
+//     download + translate cost (~$0.01 + ~200MB per encode).
+//   - Subsequent users: cross-user cache hit, zero extra cost.
+//   - Per-episode total: ~3x the old cost ONLY for the first user who
+//     opens an episode whose encodes aren't cached yet. After that,
+//     cache hits are free for all users (network effect).
+//
+// Returns:
+//   { ok: true, embeddedTag, encodeName, _extraVariants: [{embeddedTag, encodeName}, ...], successCount, attemptedCount }
+//     on at least 1 success — `embeddedTag` is the primary (highest-scored
+//     successful), `_extraVariants` are the rest. Single-success degenerates
+//     to a vanilla object with no extras (backward compat).
+//   { ok: false, reason } on visible-skip cases (all candidates failed
+//     for the SAME reason — too_large, no_text_subs everywhere, etc).
+//   null on infra error.
 async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation }, canonicalId) {
   if (!userConfig.realDebrid?.enabled || !userConfig.realDebrid?.token) return null
 
-  const embeddedTag = cacheTag + EMBED_CACHE_SUFFIX
-  if (await cache.existsInCache(canonicalId, targetLang, embeddedTag)) {
-    // Already cached from an earlier extraction — just signal success
-    // so the caller can include it in the response.
-    return { ok: true, embeddedTag, fromCache: true }
+  const primaryTag = cacheTag + EMBED_CACHE_SUFFIX
+
+  // Fast-path: if the legacy single-encode cache exists, we still serve
+  // it as the primary — but we ALSO check for sibling _embedded_<group>
+  // entries written by prior multi-extractions and surface them as
+  // _extraVariants. This lets cache-hit branches discover all available
+  // encodes without re-running the matcher.
+  if (await cache.existsInCache(canonicalId, targetLang, primaryTag)) {
+    const extras = await discoverEmbedVariants(canonicalId, targetLang, cacheTag, primaryTag)
+    return {
+      ok: true,
+      embeddedTag: primaryTag,
+      encodeName: (await cache.readMetadata(canonicalId, targetLang, primaryTag))?.encodeName || null,
+      _extraVariants: extras,
+      fromCache: true,
+    }
   }
 
   const errLog = (() => { try { return require('./error-log') } catch { return null } })()
@@ -629,12 +671,6 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
   try {
     const matcher = require('./debrid/torrent-matcher')
 
-    // 1. Find user's RD torrent for this episode. New behavior (May 2026):
-    // findTorrentForImdb returns `alternatives` (top-5 sorted matches).
-    // We try them sequentially when the first one has no extractable
-    // text subs (PGS-only BluRays etc) — a real-world Dororo case had
-    // 4 different encodes in user's library, matcher topped the OZR BD
-    // (PGS bitmap → useless), but Erai-raws (ASS text) was alternate 2.
     const found = await matcher.findTorrentForImdb(userConfig.realDebrid.token, {
       imdbId: parsed.imdbId, season: parsed.season, episode: parsed.episode,
       kind: parsed.kind,
@@ -647,48 +683,105 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
       return { ok: false, reason: 'no_torrent' }
     }
 
-    // Build candidates list: alternatives from matcher (sorted) or just
-    // the top single match if matcher pre-dates the alternatives API.
-    const candidates = (Array.isArray(found.alternatives) && found.alternatives.length > 0)
+    // Build candidates list: alternatives from matcher (sorted), fallback
+    // to single match. Cap to MAX_PARALLEL_EMBED_EXTRACTIONS — lower-scored
+    // beyond that are usually noise (different shows, wrong season, etc).
+    const allCandidates = (Array.isArray(found.alternatives) && found.alternatives.length > 0)
       ? found.alternatives
       : [{ torrent: found.torrent, score: found.score, matchedFileIdx: found.matchedFileIdx }]
+    const candidates = allCandidates.slice(0, MAX_PARALLEL_EMBED_EXTRACTIONS)
 
-    log('EMBED_CANDIDATES', `${candidates.length} candidate(s): ${candidates.map(c => `${c.torrent.filename?.slice(0, 50)} (score=${c.score})`).join(' | ')}`)
+    log('EMBED_MULTI_START', `${candidates.length} candidate(s) extracting in parallel: ${
+      candidates.map((c, i) => `[${i}] ${matcher.getReleaseGroupName(c.torrent.filename)} (${c.score})`).join(' | ')
+    }`)
 
-    // Try each candidate. Stop on first success. Skip-to-next on
-    // no_text_subs (PGS-only — try another encode). Bail on other
-    // failures (those typically don't differ between alternatives:
-    // too_large stays too_large, no_links stays no_links).
-    let lastFailure = null
-    for (let i = 0; i < candidates.length; i++) {
-      const candidate = candidates[i]
-      log('EMBED_TRY', `attempt ${i + 1}/${candidates.length}: ${candidate.torrent.filename}`)
-      const result = await tryExtractFromCandidate(
-        { parsed, userConfig, targetLang, sourceLang, cacheTag, log, errLog, getTranslation },
-        candidate,
-        canonicalId,
-        embeddedTag
-      )
-      if (result?.ok) {
-        if (i > 0) {
-          log('EMBED_ALT_SUCCESS', `alternative #${i + 1} succeeded after primary failed`)
-        }
-        return result
+    // Assign each candidate a unique cache tag based on its release group
+    // name. Primary candidate (highest-scored) uses the legacy `_embedded`
+    // tag for backward compatibility with the cache-hit branch and prior
+    // single-encode cache entries. Others get `_embedded_<group-slug>`.
+    const slug = (name) => String(name || 'enc').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 20)
+    const taggedCandidates = candidates.map((c, i) => {
+      const encodeName = matcher.getReleaseGroupName(c.torrent.filename)
+      return {
+        candidate: c,
+        encodeName,
+        embeddedTag: i === 0
+          ? primaryTag
+          : `${cacheTag}${EMBED_CACHE_SUFFIX}_${slug(encodeName)}_${i}`,
+        index: i,
       }
-      lastFailure = result
-      // no_text_subs is the SPECIFIC reason to try alternatives — different
-      // encode (Erai-raws vs BluRay) may have different sub formats.
-      if (result?.reason === 'no_text_subs' && i + 1 < candidates.length) {
-        log('EMBED_NO_TEXT_NEXT', `candidate #${i + 1} was PGS-only, trying alternative`)
+    })
+
+    // Parallel kick off — Promise.allSettled so one failure doesn't kill
+    // the others. Per-candidate failures are normal (PGS-only encode,
+    // file>4GB, etc) — we collect successes and skip failures.
+    const settled = await Promise.allSettled(
+      taggedCandidates.map(({ candidate, embeddedTag, encodeName, index }) =>
+        tryExtractFromCandidate(
+          { parsed, userConfig, targetLang, sourceLang, cacheTag, log, errLog, getTranslation },
+          candidate,
+          canonicalId,
+          embeddedTag
+        ).then(result => ({
+          ...result,
+          embeddedTag,
+          encodeName,
+          index,
+          torrentFilename: candidate.torrent.filename?.slice(0, 80),
+        }))
+      )
+    )
+
+    // Partition into successes vs failures, preserving original scoring order.
+    const successes = []
+    const failures = []
+    for (const s of settled) {
+      if (s.status === 'rejected') {
+        failures.push({ ok: false, reason: 'extract_threw', error: s.reason?.message })
         continue
       }
-      // Other failures shouldn't be retried with different torrents —
-      // they're shared characteristics or are stage-specific.
-      if (result?.reason && !['no_text_subs'].includes(result.reason)) {
-        break
-      }
+      if (s.value?.ok) successes.push(s.value)
+      else failures.push(s.value)
     }
-    return lastFailure || { ok: false, reason: 'all_candidates_failed' }
+
+    log('EMBED_MULTI_DONE', `${successes.length}/${candidates.length} succeeded — ${
+      successes.map(s => s.encodeName).join(', ') || '(none)'
+    }${failures.length ? ` | failures: ${failures.map(f => f.reason).join(', ')}` : ''}`)
+
+    if (successes.length === 0) {
+      // Pick the most informative failure reason for the placeholder.
+      // Prefer visible-skip reasons (no_text_subs > too_large > no_torrent)
+      // so the user sees WHY rather than a generic "extract_failed".
+      const visibleReasons = ['no_text_subs', 'too_large', 'no_torrent']
+      const visible = failures.find(f => visibleReasons.includes(f.reason))
+      return visible || failures[0] || { ok: false, reason: 'all_candidates_failed' }
+    }
+
+    // Persist encodeName in primary's metadata so cache-hit fast-path can
+    // surface the correct label without re-running matcher.
+    const primary = successes[0]
+    try {
+      const existingMeta = await cache.readMetadata(canonicalId, targetLang, primary.embeddedTag) || {}
+      const srt = await cache.readFromCache(canonicalId, targetLang, primary.embeddedTag)
+      if (srt) {
+        await cache.writeToCache(canonicalId, targetLang, srt, primary.embeddedTag, {
+          ...existingMeta,
+          encodeName: primary.encodeName,
+        })
+      }
+    } catch (_) { /* best-effort metadata update */ }
+
+    return {
+      ok: true,
+      embeddedTag: primary.embeddedTag,
+      encodeName: primary.encodeName,
+      _extraVariants: successes.slice(1).map(s => ({
+        embeddedTag: s.embeddedTag,
+        encodeName: s.encodeName,
+      })),
+      successCount: successes.length,
+      attemptedCount: candidates.length,
+    }
   } catch (err) {
     log('EMBED_FAIL', `${canonicalId}: ${err.message}`)
     errLog?.recordWarning('embed-extract',
@@ -696,6 +789,34 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
       { canonicalId })
     return null
   }
+}
+
+// On a fast-path cache hit (primary _embedded already exists), enumerate
+// sibling _embedded_<group>_<n> entries written by prior multi-extractions
+// so the response can surface them too. Best-effort — directory listing
+// failure just yields an empty extras array.
+async function discoverEmbedVariants(canonicalId, targetLang, cacheTag, primaryTag) {
+  try {
+    const allFiles = await cache.listCacheFiles()
+    const primaryFilename = cache.buildCacheKey(canonicalId, targetLang, primaryTag)
+    const prefix = primaryFilename.replace(/\.srt$/, '_') // e.g. "tt9458304_1_10_tr__gemini_embedded_"
+    const extras = []
+    for (const f of allFiles) {
+      if (!f.file.startsWith(prefix) || !f.file.endsWith('.srt')) continue
+      if (f.file === primaryFilename) continue
+      // Reverse the tag from the filename suffix: between prefix and .srt
+      const tagPart = f.file.slice(prefix.length, -4) // strip prefix + .srt
+      // tagPart looks like "judas-tgx_1" — convert to original embeddedTag
+      const variantTag = `${cacheTag}${EMBED_CACHE_SUFFIX}_${tagPart}`
+      const meta = await cache.readMetadata(canonicalId, targetLang, variantTag).catch(() => null)
+      if (meta?.skipped) continue // skip placeholders
+      extras.push({
+        embeddedTag: variantTag,
+        encodeName: meta?.encodeName || tagPart.split('_').slice(0, -1).join('-') || 'alt',
+      })
+    }
+    return extras
+  } catch (_) { return [] }
 }
 
 // Inner helper — does the actual per-torrent work. Extracted from
@@ -1791,11 +1912,32 @@ function buildAddonForConfig(userConfig) {
       // Real embedded extraction — perfect sync from the user's MKV file.
       if (embedReal) {
         log('EMBED_CACHE_HIT', canonicalId)
+        // Primary embed entry. encodeName comes from meta if a prior
+        // multi-extraction wrote it; falls back to "embedded" for older
+        // single-encode caches.
+        const primaryMeta = await cache.readMetadata(canonicalId, targetLang, embedTag).catch(() => null)
         entries.push(buildSubtitleEntry({
           canonicalId, targetLang,
           url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, embedTag),
-          suffix: 'embedded',  // "Türkçe (AI · embedded)"
+          kind: 'embed',
+          source: primaryMeta?.encodeName || 'embedded',
         }))
+        // Sibling _embedded_<group>_<n> entries from prior multi-extractions.
+        // These are cross-user cache hits surfaced for free.
+        try {
+          const extraVariants = await discoverEmbedVariants(canonicalId, targetLang, cacheTag, embedTag)
+          for (const v of extraVariants) {
+            entries.push(buildSubtitleEntry({
+              canonicalId, targetLang,
+              url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, v.embeddedTag),
+              kind: 'embed',
+              source: v.encodeName || 'alt',
+            }))
+          }
+          if (extraVariants.length > 0) {
+            log('EMBED_CACHE_HIT_MULTI', `+${extraVariants.length} sibling encodes surfaced: ${extraVariants.map(v => v.encodeName).join(', ')}`)
+          }
+        } catch (_) { /* best-effort */ }
       }
 
       // Skip-marker placeholder (visible explanation of why no embed)
@@ -2476,12 +2618,31 @@ function buildAddonForConfig(userConfig) {
       // would NEVER see the embed entry that completed 2 min later.
       let pendingEmbed = false
       if (embed?.ok) {
+        // Primary embed entry — labeled with its release group when known.
+        // Falls back to legacy "embedded" suffix for compat with older
+        // cache entries that don't have encodeName meta.
         entries.push(buildSubtitleEntry({
           canonicalId, targetLang,
           url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, embed.embeddedTag),
-          suffix: 'embedded',  // "Türkçe (AI · embedded)"
+          kind: 'embed',
+          source: embed.encodeName || 'embedded',
         }))
-        log('EMBED_INCLUDED', `returning catalog (${source || 'unknown'}) + embedded`)
+        // Multi-encode variants from parallel extraction — each labeled
+        // by its release group so user can pick the encode matching the
+        // stream they're playing. Cross-user cache hits are surfaced
+        // here for free (zero extra bandwidth/cost).
+        for (const v of (embed._extraVariants || [])) {
+          entries.push(buildSubtitleEntry({
+            canonicalId, targetLang,
+            url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, v.embeddedTag),
+            kind: 'embed',
+            source: v.encodeName || 'alt',
+          }))
+        }
+        const totalEmbeds = 1 + (embed._extraVariants?.length || 0)
+        log('EMBED_INCLUDED', `returning catalog (${source || 'unknown'}) + ${totalEmbeds} embed encode(s): ${
+          [embed.encodeName, ...(embed._extraVariants?.map(v => v.encodeName) || [])].join(', ')
+        }`)
       } else if (embed && embed.ok === false && EMBED_REASON_TO_PLACEHOLDER_KIND[embed.reason]) {
         // Visible skip — file too large, image-only subs, no torrent.
         // Surface as a labeled placeholder so the user knows WHY embed
@@ -2517,15 +2678,23 @@ function buildAddonForConfig(userConfig) {
         log('EMBED_LAST_HOPE', `catalog failed (${err.message}), waiting up to ${EMBED_FALLBACK_MS}ms for embed`)
         const embed = await raceWithTimeout(embedPromise, EMBED_FALLBACK_MS)
         if (embed?.ok) {
-          log('EMBED_SAVED', `catalog failed but embed delivered — returning embedded only`)
-          return {
-            subtitles: [buildSubtitleEntry({
+          log('EMBED_SAVED', `catalog failed but embed delivered — returning ${1 + (embed._extraVariants?.length || 0)} embed encode(s)`)
+          const entries = [buildSubtitleEntry({
+            canonicalId, targetLang,
+            url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, embed.embeddedTag),
+            kind: 'embed',
+            source: embed.encodeName || 'embedded',
+          })]
+          // Multi-encode variants in the last-hope path too — same logic.
+          for (const v of (embed._extraVariants || [])) {
+            entries.push(buildSubtitleEntry({
               canonicalId, targetLang,
-              url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, embed.embeddedTag),
-              suffix: 'embedded',
-            })],
-            cacheMaxAge: 86400,
+              url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, v.embeddedTag),
+              kind: 'embed',
+              source: v.encodeName || 'alt',
+            }))
           }
+          return { subtitles: entries, cacheMaxAge: 86400 }
         }
         // Visible-skip from embed (too_large / no_text_subs / no_torrent) —
         // catalog failed too, so this is the user's ONLY signal. Surface

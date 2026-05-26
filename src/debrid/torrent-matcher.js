@@ -356,6 +356,61 @@ async function findTorrentForImdb(token, { imdbId, season, episode, kind = 'seri
   }
 }
 
+// Extract a short, user-friendly release/group name from a torrent
+// filename for picker labels. Examples:
+//   "[Erai-raws] Dororo - 10 [...]" → "Erai-raws"
+//   "Dororo (Season 1) (BD 1080p)(HEVC x265 10bit)(Eng-Subs)-Judas[TGx]" → "Judas"
+//   "Dororo (2019) [BD 1080p HEVC FLAC] [Dual-Audio] [OZR]" → "OZR"
+//   "Dororo 01-24 (1920x1080 HEVC2 EAC3) (Batch)" → "HEVC2"
+//
+// Priority order:
+//   1. Bracketed group prefix `[Group]` (anime fansub convention)
+//   2. Hyphenated suffix group `-Group[TGx]` or `-Group` (scene/BD convention)
+//   3. Bracketed suffix `[GROUP]` (BD/REMUX convention)
+//   4. Known TEXT_SUB_FRIENDLY name appearing anywhere in filename
+//   5. Resolution+codec marker as a last resort (e.g. "HEVC2", "1080p")
+//   6. "unknown"
+//
+// Always returned trimmed, max 24 chars, no surrounding brackets/dashes.
+function getReleaseGroupName(filename) {
+  const f = String(filename || '').trim()
+  if (!f) return 'unknown'
+
+  // 1. Leading bracket: [Erai-raws], [SubsPlease], [Judas], etc.
+  let m = f.match(/^\[([^\]]{2,30})\]/)
+  if (m) return m[1].trim().slice(0, 24)
+
+  // 2. Hyphenated suffix before the file extension or [TGx]-style tag:
+  //    "...-Judas[TGx].mkv" / "...-NTb.mkv" / "...-FLUX[TGx]"
+  m = f.match(/-([A-Za-z][A-Za-z0-9_]{2,20})(?:\[[^\]]+\])?(?:\.(?:mkv|mp4|avi|m4v))?$/)
+  if (m) return m[1].trim().slice(0, 24)
+
+  // 3. Trailing bracket tag: "... [OZR]" / "... [Vyndros]"
+  m = f.match(/\[([A-Za-z][A-Za-z0-9_-]{1,20})\]\s*(?:\.(?:mkv|mp4|avi|m4v))?\s*$/)
+  if (m) return m[1].trim().slice(0, 24)
+
+  // 4. Known TEXT_SUB_FRIENDLY group anywhere in name (case-insensitive)
+  const known = ['Erai-raws', 'SubsPlease', 'HorribleSubs', 'Judas', 'ASW',
+    'Yameii', 'Commie', 'GJM', 'Asakura', 'Crunchyroll', 'Ember',
+    'LostYears', 'Beatrice-raws', 'Kawaiika', 'GST', 'Cleo', 'FFF',
+    'Underwater', 'Doki', 'Mezashite', 'OZR', 'Tigole', 'Joy', 'CtrlHD',
+    'NTb', 'FLUX', 'AMZN', 'WEB-DL']
+  const lower = f.toLowerCase()
+  for (const g of known) {
+    if (lower.includes(g.toLowerCase())) return g
+  }
+
+  // 5. HEVC + codec marker (HEVC2 / HEVC x265 / x264-style identifiers)
+  m = f.match(/\b(HEVC2|HEVC|x265|x264|AV1)\b/i)
+  if (m) return m[1].toUpperCase()
+
+  // 6. Resolution as final fallback (rare — most names have either group or codec)
+  m = f.match(/\b(2160p|1080p|720p|480p)\b/i)
+  if (m) return m[1].toLowerCase()
+
+  return 'unknown'
+}
+
 module.exports = {
   findTorrentForImdb,
   getSeriesTitle,
@@ -363,4 +418,5 @@ module.exports = {
   scoreTorrent,
   parseSeasonEpisode,
   normalizeTitle,
+  getReleaseGroupName,
 }

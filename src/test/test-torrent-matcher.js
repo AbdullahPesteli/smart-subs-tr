@@ -8,7 +8,7 @@
 // "MKV extract çalışmadı" with no signal. Easier to catch every naming
 // convention here than to debug a specific failure mode in production.
 
-const { parseSeasonEpisode, normalizeTitle, scoreTorrent } = require('../debrid/torrent-matcher')
+const { parseSeasonEpisode, normalizeTitle, scoreTorrent, getReleaseGroupName } = require('../debrid/torrent-matcher')
 
 let pass = 0
 let fail = 0
@@ -104,6 +104,24 @@ console.log('\nscoreTorrent — TEXT_SUB_FRIENDLY beats PGS_LIKELY')
     console.log(`  ✗ Erai-raws should beat OZR BD but doesn't!`)
   }
 }
+
+console.log('\ngetReleaseGroupName — picker label derivation from torrent filenames')
+;[
+  // Anime fansub bracket convention
+  ['[Erai-raws] Dororo - 10 [1080p][Multiple Subtitle][D8BCEB13].mkv', 'Erai-raws'],
+  ['[SubsPlease] One Piece - 1086 (1080p) [B7C2A4E3].mkv', 'SubsPlease'],
+  ['[Judas] Frieren - 28v2 [1080p].mkv', 'Judas'],
+  // BD scene-style hyphen suffix
+  ['Dororo (Season 1) (BD 1080p)(HEVC x265 10bit)(Eng-Subs)-Judas[TGx]', 'Judas'],
+  ['Severance.S01E09.WEB.h264-GLHF.mkv', 'GLHF'],
+  // BD trailing bracket
+  ['Dororo (2019) [BD 1080p HEVC FLAC] [Dual-Audio] [OZR]', 'OZR'],
+  // Codec fallback (no release group)
+  ['Dororo 01-24 (1920x1080 HEVC2 EAC3) (Batch)', 'HEVC2'],
+  // Empty / garbage
+  ['', 'unknown'],
+  [null, 'unknown'],
+].forEach(([input, expected]) => eq(getReleaseGroupName(input), expected, `"${String(input).slice(0, 60)}" → "${expected}"`))
 
 console.log(`\n${pass} pass, ${fail} fail`)
 if (fail > 0) {
