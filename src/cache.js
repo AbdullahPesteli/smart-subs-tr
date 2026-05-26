@@ -4,6 +4,23 @@ const fs = require('fs')
 const fsp = require('fs/promises')
 const path = require('path')
 
+// UTF-8 byte-order mark (BOM). MANDATORY prefix for all SRT files we
+// serve to Stremio iOS / Omni — without it, Turkish characters (ç ş ğ
+// etc.) and emojis render as garbage glitches or the subtitle player
+// silently shows BLANK frames. Per Stremio iOS dev notes + verified
+// real-user observation. The BOM also serves as a UTF-8 sniff hint for
+// older Android Stremio builds. Cost: 3 bytes per file. Zero risk —
+// every modern subtitle player ignores leading BOM by spec.
+const UTF8_BOM = '﻿'
+
+// Helper that prepends BOM iff the input doesn't already have one.
+// Idempotent — if a caller already attached BOM (placeholder route,
+// AI dispatcher etc.) we don't double it.
+function ensureBom(text) {
+  if (typeof text !== 'string' || text.length === 0) return text
+  return text.charCodeAt(0) === 0xFEFF ? text : UTF8_BOM + text
+}
+
 // Anchor cache directory to the project root (where this module lives)
 // when no explicit override is set. Previously `./cache` resolved relative
 // to process.cwd(), which broke when the server was spawned from a
@@ -102,7 +119,10 @@ async function writeToHashCache(infoHash, fileIdx, targetLang, srtContent, extra
   if (!p) return null
   await ensureCacheDirAsync()
   const tmp = `${p}.tmp.${process.pid}.${Date.now()}`
-  await fsp.writeFile(tmp, srtContent, { encoding: 'utf8' })
+  // UTF-8 BOM prepended unconditionally for SRT files. iOS Stremio /
+  // Omni silently render Turkish characters / emojis as BLANK without
+  // the BOM marker. Idempotent — won't double if caller already added.
+  await fsp.writeFile(tmp, ensureBom(srtContent), { encoding: 'utf8' })
   await fsp.rename(tmp, p)
   if (meta && typeof meta === 'object') {
     try {

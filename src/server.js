@@ -1192,16 +1192,32 @@ app.use('/cache', (req, res, next) => {
       if (/_embedded\.srt$/.test(filename)) kind = 'extracting'
       return res.send('﻿' + buildPlaceholderSrt(kind))
     }
-    next()
+    // File exists — read + ensure BOM + send. Custom handler instead of
+    // express.static because some cache files were written before our
+    // BOM-on-write fix (cache.js); without runtime BOM injection iOS
+    // Stremio/Omni renders Turkish characters as BLANK (user reported
+    // "Subtitle (Submarine) bom boş" — sub was there but Omni couldn't
+    // decode without BOM). Reading the whole file into memory is fine —
+    // SRT files are tiny (5-50 KB typical).
+    fs.readFile(cachePath, (readErr, buf) => {
+      if (readErr) {
+        return res.status(500).json({ error: 'cache_read_failed' })
+      }
+      res.setHeader('Access-Control-Allow-Origin', '*')
+      res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8')
+      res.setHeader('Cache-Control', 'public, max-age=86400')
+      // Prepend UTF-8 BOM if missing (EF BB BF in bytes). Idempotent —
+      // files written by our updated writeToCache already have BOM.
+      const HAS_BOM = buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF
+      if (HAS_BOM) {
+        res.send(buf)
+      } else {
+        const out = Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), buf])
+        res.send(out)
+      }
+    })
   })
-}, express.static(path.join(__dirname, '..', 'cache'), {
-  setHeaders: (res, p) => {
-    res.setHeader('Access-Control-Allow-Origin', '*')
-    res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8')
-    res.setHeader('Cache-Control', 'public, max-age=86400')
-  },
-  fallthrough: false,
-}))
+})
 
 // Error inbox — last 50 server-side errors as JSON. Used by the /errors
 // page (mobile-friendly UI) so the operator can see what's failing
