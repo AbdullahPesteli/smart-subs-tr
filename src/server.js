@@ -502,6 +502,119 @@ function diagProbeHandler(req, res) {
 app.get('/:cfg/diag/probe/:type/:id', diagProbeHandler)
 app.get('/:cfg/diag/probe/:type/:id.json', diagProbeHandler)
 
+// Raw RD API debug — when our addon reports totalCount=0 but user
+// clearly has torrents in their RD web UI, this endpoint surfaces the
+// RAW response from Real-Debrid's /torrents endpoint so we can see:
+//   - HTTP status returned (200, 204, 401, etc.)
+//   - Response headers (X-Total-Count if RD sends one)
+//   - Response body preview (first 1KB)
+//   - Parsed JSON shape
+//
+// HMAC-gated like /diag/probe — only the URL's own user can see their
+// own RD response. Token never logged or echoed back.
+async function diagRdRawHandler(req, res) {
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+  let cfg
+  try {
+    cfg = await resolveConfigFromPath(req.params.cfg)
+  } catch (err) {
+    return res.status(400).json({ ok: false, error: err.message })
+  }
+  if (!cfg.realDebrid?.enabled || !cfg.realDebrid?.token) {
+    return res.json({ ok: false, error: 'No RD token configured' })
+  }
+  const token = cfg.realDebrid.token
+  const realdebrid = require('./debrid/realdebrid')
+  const fetch = require('node-fetch')
+
+  const result = {}
+
+  // 1) Account check via our existing testToken
+  try {
+    result.accountCheck = await realdebrid.testToken(token)
+  } catch (e) {
+    result.accountCheck = { error: e.message }
+  }
+
+  // 2) Raw /torrents fetch with full debug
+  const url = 'https://api.real-debrid.com/rest/1.0/torrents?offset=0&limit=10'
+  try {
+    const t0 = Date.now()
+    const rawRes = await fetch(url, {
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Accept': 'application/json',
+        'User-Agent': 'SmartSubsTR/1.x (rd-debug)',
+      },
+      timeout: 15000,
+    })
+    const dt = Date.now() - t0
+    const text = await rawRes.text()
+    result.torrentsRaw = {
+      url,
+      latencyMs: dt,
+      status: rawRes.status,
+      statusText: rawRes.statusText,
+      headers: Object.fromEntries(rawRes.headers.entries()),
+      bodyLength: text.length,
+      bodyPreview: text.slice(0, 1000),
+    }
+    try {
+      const parsed = JSON.parse(text)
+      result.torrentsRaw.parsedType = Array.isArray(parsed) ? 'array' : typeof parsed
+      result.torrentsRaw.parsedLength = Array.isArray(parsed) ? parsed.length : null
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        result.torrentsRaw.firstItem = {
+          id: parsed[0].id,
+          filename: (parsed[0].filename || '').slice(0, 80),
+          status: parsed[0].status,
+          bytes: parsed[0].bytes,
+        }
+      }
+    } catch (parseErr) {
+      result.torrentsRaw.parseError = parseErr.message
+    }
+  } catch (e) {
+    result.torrentsRaw = { fetchError: e.message }
+  }
+
+  // 3) Also try /downloads endpoint — RD splits between "torrents"
+  // (active+recent) and "downloads" (all completed file links). If
+  // user's torrents are expired-but-files-still-valid, /downloads
+  // would show them while /torrents wouldn't.
+  try {
+    const dlUrl = 'https://api.real-debrid.com/rest/1.0/downloads?offset=0&limit=5'
+    const dlRes = await fetch(dlUrl, {
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Accept': 'application/json',
+        'User-Agent': 'SmartSubsTR/1.x (rd-debug)',
+      },
+      timeout: 15000,
+    })
+    const dlText = await dlRes.text()
+    result.downloadsRaw = {
+      status: dlRes.status,
+      bodyLength: dlText.length,
+      bodyPreview: dlText.slice(0, 500),
+    }
+    try {
+      const parsed = JSON.parse(dlText)
+      result.downloadsRaw.parsedType = Array.isArray(parsed) ? 'array' : typeof parsed
+      result.downloadsRaw.parsedLength = Array.isArray(parsed) ? parsed.length : null
+    } catch (e) {
+      result.downloadsRaw.parseError = e.message
+    }
+  } catch (e) {
+    result.downloadsRaw = { fetchError: e.message }
+  }
+
+  res.json({ ok: true, result })
+}
+app.get('/:cfg/diag/rd-raw', diagRdRawHandler)
+app.get('/:cfg/diag/rd-raw.json', diagRdRawHandler)
+
 function serveConfigure(req, res) {
   res.setHeader('Cache-Control', 'no-store')
   res.sendFile(path.join(__dirname, '..', 'public', 'configure.html'))
