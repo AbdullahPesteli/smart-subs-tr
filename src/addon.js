@@ -373,15 +373,23 @@ async function resolveRdHash(parsed, userConfig, log) {
 //        | mkv_no_text_subs | mkv_no_torrent
 function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind, detail }) {
   const cleanId = String(canonicalId || 'unknown').replace(/:/g, '_')
-  // Use ISO 639-2/B "und" (undetermined language) for placeholder entries
-  // instead of the user's targetLang. Reason: Omni player's mid-video
-  // subtitle picker overrides our custom `name` field with the addon-name +
-  // lang template ("Subtitle (Submarine • TR)"), making real entries
-  // VISUALLY IDENTICAL to placeholder entries (both labeled "TR"). With
-  // "und", placeholders render as "Subtitle (Submarine • UND)" — distinct
-  // from real subs at a glance so the user knows which entries deliver
-  // real subtitles vs informational placeholder messages.
-  const langCode3 = 'und'
+  // Use the USER'S targetLang so placeholders show up in the Turkish tab
+  // alongside real entries — without this, Omni iOS filters them out and
+  // the user sees no progress/status feedback at all when extraction is
+  // in-flight or visibly skipped.
+  //
+  // PRIOR CHOICE: we used 'und' to make placeholders visually distinct
+  // from real subs (since Omni overrides our `name` field with its own
+  // template). But the side effect was that placeholders disappeared
+  // from the language-filtered tab entirely. User reports: "MKV no text
+  // subs" placeholder existed in cache (234B file) but was never visible
+  // because lang='und' got hidden in Omni's Turkish tab. Visibility wins
+  // over distinctness — at least the user sees something is happening.
+  //
+  // Distinctness is recovered by the leading "ℹ️ Submarine:" prefix in
+  // the name, and by the placeholder SRT's actual cue text rendering on
+  // screen when selected (the user immediately learns what happened).
+  const langCode3 = LANG_ISO3[targetLang] || targetLang || 'tur'
   const labels = {
     translating: '⏳ Çevriliyor — 1-2 dk içinde tekrar aç',
     extracting: '⏳ MKV çıkarılıyor — bekle + tekrar aç',
