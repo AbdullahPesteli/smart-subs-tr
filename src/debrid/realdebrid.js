@@ -95,40 +95,43 @@ async function testToken(token) {
 //
 // Each entry: { id, filename, hash, bytes, host, split, progress,
 //               status, added, links, ended }
-async function listTorrents(token, { offset = 0, limit = 50, filter } = {}) {
+async function listTorrents(token, { offset = 0, limit = 50, filter, page } = {}) {
   const params = new URLSearchParams()
-  params.set('offset', String(offset))
+  // CRITICAL: RD's /torrents API returns 204 No Content when called
+  // with `?offset=0` (verified May 2026 via diag/rd-raw endpoint
+  // matrix). Same call with `?page=1` returns full data. RD seems to
+  // have deprecated offset-based pagination silently. We always use
+  // page-based now. Converts offset → page if caller passed offset.
+  const effectivePage = page != null ? page : (offset > 0 ? Math.floor(offset / limit) + 1 : 1)
+  params.set('page', String(effectivePage))
   params.set('limit', String(limit))
   if (filter) params.set('filter', filter)
   const result = await rdRequest(token, `/torrents?${params}`)
-  // RD's /torrents returns 204 No Content for EMPTY library (non-
-  // standard but well-known). rdRequest maps 204 → null. Coerce to
-  // [] so callers (matcher, diag) can always treat the result as an
-  // array. Without this, `result.length` crashes downstream.
+  // RD also returns 204 for genuinely empty library (after our page
+  // switch this path is rarely hit). rdRequest maps 204 → null;
+  // coerce to [] so callers can always treat result as array.
   if (result === null || result === undefined) return []
   return Array.isArray(result) ? result : []
 }
 
 // Paginated variant — fetches ALL torrents across pages.
 //
-// Real-world bug fix (May 2026): user's RD library has 4 pages (200+
-// torrents) in their RD web UI. Our matcher was using listTorrents with
-// the default limit=50, so it only saw the first 50 → if Dororo BD
-// batch was on page 2/3/4, matcher reported "no_torrent" even though
-// the user clearly had it (visible at real-debrid.com directly).
+// Bug history (May 2026):
+//   Round 1: default limit=50, missed torrents past page 1 → fixed
+//   Round 2: introduced listAllTorrents w/ offset-based loop → still
+//            returned 0 for everyone because of offset=0 → 204 bug
+//   Round 3 (this fix): switched to page-based (page=1, 2, 3, ...).
+//            page-based pagination works correctly on RD's API.
 //
-// This loop pages through with limit=500 (RD's max is 5000 but 500 is
-// fast + safe), stops on empty batch or partial batch (last page).
-// Capped at MAX_PAGES = 20 = 10,000 torrents max for any user (sane
-// upper bound; nobody has more than a few thousand active torrents).
+// Cap at 20 pages × 500 items = 10k torrent ceiling (sane upper
+// bound for any reasonable RD library).
 async function listAllTorrents(token, { filter } = {}) {
   const PAGE_SIZE = 500
   const MAX_PAGES = 20
   const all = []
-  for (let page = 0; page < MAX_PAGES; page++) {
-    const offset = page * PAGE_SIZE
+  for (let page = 1; page <= MAX_PAGES; page++) {
     const params = new URLSearchParams()
-    params.set('offset', String(offset))
+    params.set('page', String(page))
     params.set('limit', String(PAGE_SIZE))
     if (filter) params.set('filter', filter)
     const result = await rdRequest(token, `/torrents?${params}`)
