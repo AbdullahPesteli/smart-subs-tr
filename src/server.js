@@ -359,10 +359,25 @@ function diagProbeHandler(req, res) {
       try {
         const realdebrid = require('./debrid/realdebrid')
         const matcher = require('./debrid/torrent-matcher')
+
+        // Verify RD account first — distinguishes "library empty" from
+        // "token wrong/expired" which look identical otherwise. testToken
+        // hits /user endpoint and returns username + premium status.
+        const accountCheck = await realdebrid.testToken(cfg.realDebrid.token)
+          .catch(err => ({ ok: false, message: err.message }))
+
         const torrents = await realdebrid.listTorrents(cfg.realDebrid.token, { limit: 50 })
         rdLibrarySample = {
-          totalCount: torrents.length,
-          sample: torrents.slice(0, 20).map(t => ({
+          account: accountCheck.ok
+            ? {
+                username: accountCheck.username,
+                email: accountCheck.email,
+                premiumDaysLeft: accountCheck.premium_days_left,
+                message: accountCheck.message,
+              }
+            : { error: accountCheck.message, hint: 'Token may be wrong/expired. Configure → Test RD' },
+          totalCount: Array.isArray(torrents) ? torrents.length : 0,
+          sample: (Array.isArray(torrents) ? torrents : []).slice(0, 20).map(t => ({
             filename: (t.filename || '').slice(0, 100),
             size: t.bytes,
             status: t.status,

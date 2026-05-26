@@ -100,7 +100,13 @@ async function listTorrents(token, { offset = 0, limit = 50, filter } = {}) {
   params.set('offset', String(offset))
   params.set('limit', String(limit))
   if (filter) params.set('filter', filter)
-  return rdRequest(token, `/torrents?${params}`)
+  const result = await rdRequest(token, `/torrents?${params}`)
+  // RD's /torrents returns 204 No Content for EMPTY library (non-
+  // standard but well-known). rdRequest maps 204 → null. Coerce to
+  // [] so callers (matcher, diag) can always treat the result as an
+  // array. Without this, `result.length` crashes downstream.
+  if (result === null || result === undefined) return []
+  return Array.isArray(result) ? result : []
 }
 
 // POST /torrents/addMagnet — upload a magnet, returns { id, uri }.
