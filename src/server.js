@@ -366,7 +366,10 @@ function diagProbeHandler(req, res) {
         const accountCheck = await realdebrid.testToken(cfg.realDebrid.token)
           .catch(err => ({ ok: false, message: err.message }))
 
-        const torrents = await realdebrid.listTorrents(cfg.realDebrid.token, { limit: 50 })
+        // Paginated full listing — matches what the matcher actually
+        // uses. Without this, diag would show only first 50 even when
+        // user has more, leading to incorrect "no torrent found" diagnosis.
+        const torrents = await realdebrid.listAllTorrents(cfg.realDebrid.token)
         rdLibrarySample = {
           account: accountCheck.ok
             ? {
@@ -377,14 +380,31 @@ function diagProbeHandler(req, res) {
               }
             : { error: accountCheck.message, hint: 'Token may be wrong/expired. Configure → Test RD' },
           totalCount: Array.isArray(torrents) ? torrents.length : 0,
-          sample: (Array.isArray(torrents) ? torrents : []).slice(0, 20).map(t => ({
-            filename: (t.filename || '').slice(0, 100),
-            size: t.bytes,
-            status: t.status,
-            hash: (t.hash || '').slice(0, 12) + '…',
-            added: t.added,
-          })),
+          // Filter sample to torrents whose filename mentions the show
+          // (so user can see whether the show appears anywhere in their
+          // library, not just the first 20 random recent torrents).
+          sample: (Array.isArray(torrents) ? torrents : [])
+            .filter(t => {
+              const fn = (t.filename || '').toLowerCase()
+              const name = (cinemetaMeta?.name || '').toLowerCase().slice(0, 8)
+              return name && fn.includes(name)
+            })
+            .slice(0, 10)
+            .map(t => ({
+              filename: (t.filename || '').slice(0, 100),
+              size: t.bytes,
+              status: t.status,
+              hash: (t.hash || '').slice(0, 12) + '…',
+              added: t.added,
+            })),
         }
+        // Also include 5 most recent torrents (any title) for context
+        rdLibrarySample.recentSample = (Array.isArray(torrents) ? torrents : [])
+          .slice(0, 5)
+          .map(t => ({
+            filename: (t.filename || '').slice(0, 100),
+            size: t.bytes, status: t.status,
+          }))
         // Replay the matcher logic against this user's request to expose
         // whether Phase 1 / Phase 2 fires + why it fails
         try {

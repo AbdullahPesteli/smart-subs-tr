@@ -187,9 +187,16 @@ function bonusScore(torrent) {
 async function findTorrentForImdb(token, { imdbId, season, episode, kind = 'series' }) {
   if (!token) return null
 
-  // Fetch title from Cinemeta in parallel with torrent list
+  // Fetch title from Cinemeta in parallel with torrent list.
+  //
+  // listAllTorrents (paginated) instead of listTorrents (single page,
+  // limit=50). User's RD library can easily have 100-1000+ torrents
+  // (anime watchers especially — full series batches eat many slots).
+  // With the old single-page query we missed any torrent past index 50
+  // → "no_torrent" placeholder even when the user clearly had it
+  // (verified real case: Dororo BD batch on page 2 of user's library).
   const titlePromise = kind === 'series' ? getSeriesTitle(imdbId) : getMovieTitle(imdbId)
-  const torrentsPromise = realdebrid.listTorrents(token, { limit: 50 })
+  const torrentsPromise = realdebrid.listAllTorrents(token)
 
   let title, torrents
   try {

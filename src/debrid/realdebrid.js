@@ -109,6 +109,37 @@ async function listTorrents(token, { offset = 0, limit = 50, filter } = {}) {
   return Array.isArray(result) ? result : []
 }
 
+// Paginated variant — fetches ALL torrents across pages.
+//
+// Real-world bug fix (May 2026): user's RD library has 4 pages (200+
+// torrents) in their RD web UI. Our matcher was using listTorrents with
+// the default limit=50, so it only saw the first 50 → if Dororo BD
+// batch was on page 2/3/4, matcher reported "no_torrent" even though
+// the user clearly had it (visible at real-debrid.com directly).
+//
+// This loop pages through with limit=500 (RD's max is 5000 but 500 is
+// fast + safe), stops on empty batch or partial batch (last page).
+// Capped at MAX_PAGES = 20 = 10,000 torrents max for any user (sane
+// upper bound; nobody has more than a few thousand active torrents).
+async function listAllTorrents(token, { filter } = {}) {
+  const PAGE_SIZE = 500
+  const MAX_PAGES = 20
+  const all = []
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const offset = page * PAGE_SIZE
+    const params = new URLSearchParams()
+    params.set('offset', String(offset))
+    params.set('limit', String(PAGE_SIZE))
+    if (filter) params.set('filter', filter)
+    const result = await rdRequest(token, `/torrents?${params}`)
+    const batch = Array.isArray(result) ? result : []
+    if (batch.length === 0) break
+    all.push(...batch)
+    if (batch.length < PAGE_SIZE) break  // last page
+  }
+  return all
+}
+
 // POST /torrents/addMagnet — upload a magnet, returns { id, uri }.
 // We rarely need this if the user has Torrentio installed (it adds
 // magnets for us). Kept available for direct-add scenarios.
@@ -169,6 +200,7 @@ async function deleteTorrent(token, torrentId) {
 module.exports = {
   testToken,
   listTorrents,
+  listAllTorrents,
   addMagnet,
   getTorrentInfo,
   selectFiles,
