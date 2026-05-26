@@ -300,11 +300,26 @@ async function resolveRdHash(parsed, userConfig, log) {
     const selected = (info.files || []).filter(f => f.selected)
     const videos = selected
       .filter(f => /\.(mkv|mp4|avi|m4v|webm)$/i.test(f.path))
-      .sort((a, b) => (b.bytes || 0) - (a.bytes || 0))
     if (videos.length === 0) return null
-    const chosen = videos[0]
     const pathSorted = selected.slice().sort((a, b) => String(a.path).localeCompare(String(b.path)))
-    const fileIdx = Math.max(0, pathSorted.findIndex(f => f.id === chosen.id))
+    // Honor matcher's batch-detected fileIdx (Phase 2 result) so hash
+    // computation targets the correct episode in a batch. Falls back to
+    // "largest video" heuristic for single-file torrents.
+    let chosen, fileIdx
+    if (found.matchedFileIdx != null && found.matchedFileIdx >= 0) {
+      const targetFile = (found.torrent.files || [])[found.matchedFileIdx]
+      if (targetFile) {
+        const idxInSelected = pathSorted.findIndex(f => f.id === targetFile.id)
+        if (idxInSelected >= 0) {
+          chosen = pathSorted[idxInSelected]
+          fileIdx = idxInSelected
+        }
+      }
+    }
+    if (!chosen) {
+      chosen = videos.slice().sort((a, b) => (b.bytes || 0) - (a.bytes || 0))[0]
+      fileIdx = Math.max(0, pathSorted.findIndex(f => f.id === chosen.id))
+    }
 
     // Sticky cache check — same bytes, same hash, forever (30d TTL)
     const cacheKey = `${infoHash}:${fileIdx}`
@@ -602,7 +617,7 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
         { canonicalId, error: found?.error })
       return { ok: false, reason: 'no_torrent' }
     }
-    log('EMBED_TORRENT', `${found.torrent.filename} (score=${found.score}, runnerUp=${found.runnerUp})`)
+    log('EMBED_TORRENT', `${found.torrent.filename} (score=${found.score}, runnerUp=${found.runnerUp}${found.matchedFileIdx != null ? `, batch-fileIdx=${found.matchedFileIdx}` : ''})`)
 
     // 1b. Cross-user content-hash cache check. The infohash is the
     // universal identifier for this torrent's bytes — same hash means
@@ -639,20 +654,51 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
       return { ok: false, reason: 'no_links' }
     }
 
-    // 3. Pick the largest selected video file. links[] ordering matches
-    // path-sorted selected files; map the chosen file's index → link.
+    // 3. Pick the right video file:
+    //    - If matcher already identified a specific episode within a batch
+    //      (matchedFileIdx, from Phase 2 batch scan), USE that exact file.
+    //      Critical for 24-episode anime batches where "largest video"
+    //      heuristic would always pick the same file (e.g. episode 1)
+    //      regardless of which episode user actually opened.
+    //    - Otherwise (single-file torrent or no batch detected), fall back
+    //      to "largest video file" heuristic which works for movies +
+    //      single-episode TV.
+    //
+    // links[] ordering matches path-sorted SELECTED files; we map the
+    // chosen file's index → link.
     const selected = (info.files || []).filter(f => f.selected)
     const videos = selected
       .filter(f => /\.(mkv|mp4|avi|m4v|webm)$/i.test(f.path))
-      .sort((a, b) => (b.bytes || 0) - (a.bytes || 0))
     if (videos.length === 0) {
       log('EMBED_NO_VIDEO', `no .mkv/.mp4 in ${selected.length} selected files`)
       return { ok: false, reason: 'no_video' }
     }
-    const chosen = videos[0]
-    // Find chosen file's index within the path-sorted selected list
+
     const pathSorted = selected.slice().sort((a, b) => String(a.path).localeCompare(String(b.path)))
-    const linkIdx = Math.max(0, pathSorted.findIndex(f => f.id === chosen.id))
+    let chosen, linkIdx
+    if (found.matchedFileIdx != null && found.matchedFileIdx >= 0) {
+      // Batch: matcher already pinpointed the exact episode file.
+      // The matchedFileIdx is into torrent.files[] (full file list from
+      // getTorrentInfo). We need to find the SAME file in our path-sorted
+      // SELECTED list to map to links[].
+      const targetFile = (found.torrent.files || [])[found.matchedFileIdx]
+      if (targetFile) {
+        const idxInSelected = pathSorted.findIndex(f => f.id === targetFile.id)
+        if (idxInSelected >= 0) {
+          chosen = pathSorted[idxInSelected]
+          linkIdx = idxInSelected
+          log('EMBED_BATCH_FILE', `using batch-matched file: ${chosen.path}`)
+        }
+      }
+      if (!chosen) {
+        log('EMBED_BATCH_LOOKUP_FAIL', `matchedFileIdx=${found.matchedFileIdx} but file not in selected list, falling back to largest`)
+      }
+    }
+    if (!chosen) {
+      // Fallback: pick largest video (existing single-file behavior)
+      chosen = videos.slice().sort((a, b) => (b.bytes || 0) - (a.bytes || 0))[0]
+      linkIdx = Math.max(0, pathSorted.findIndex(f => f.id === chosen.id))
+    }
     const debridLink = info.links[linkIdx] || info.links[0]
 
     // 3b. Cross-user hash-cache check (series variant — keyed by fileIdx now

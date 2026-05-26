@@ -91,10 +91,17 @@ function parseSeasonEpisode(filename) {
 
 // Score how well a torrent matches our wanted target.
 // Higher = better. 0 = no match.
+//
+// Returns: { score, matchedFileIdx } — matchedFileIdx is the position
+// of the specific episode within a batch's files[] when applicable
+// (e.g. anime BD batches like "Dororo [OZR] BD 24-episode batch"
+// whose TOP-level filename has no S01E10 but files[] do). For single-
+// file torrents matchedFileIdx is null and the caller falls back to
+// "largest video" selection.
 function scoreTorrent(torrent, { titleNorm, season, episode, kind }) {
   const filename = torrent.filename || ''
   const fileNorm = normalizeTitle(filename)
-  if (!fileNorm) return 0
+  if (!fileNorm) return { score: 0, matchedFileIdx: null }
 
   let score = 0
 
@@ -105,41 +112,78 @@ function scoreTorrent(torrent, { titleNorm, season, episode, kind }) {
     // Partial: try first 3 words / 12 chars
     const head = titleNorm.slice(0, 12)
     if (fileNorm.includes(head)) score += 40
-    else return 0  // title doesn't match at all — skip
+    else return { score: 0, matchedFileIdx: null }  // title doesn't match — skip
   }
 
   // For series: season + episode must match
   if (kind === 'series' && season != null && episode != null) {
     const se = parseSeasonEpisode(filename)
-    if (!se) return 0  // can't determine SXEY → not a series file we want
-    if (se.season === season && se.episode === episode) {
-      score += 200  // perfect SE match
+    if (se && se.season === season && se.episode === episode) {
+      score += 200  // perfect SE match on TOP-LEVEL filename (single-file torrent)
+      // matchedFileIdx stays null → caller picks largest video
+    } else if (Array.isArray(torrent.files) && torrent.files.length > 0) {
+      // BATCH detection: top-level filename has no S01E10 (or wrong one)
+      // but files[] array exists and might contain the episode we want.
+      // Find the file whose name matches S01E10.
+      let matched = -1
+      for (let i = 0; i < torrent.files.length; i++) {
+        const f = torrent.files[i]
+        // Skip non-video files (samples, subs, NFOs)
+        if (!/\.(mkv|mp4|avi|m4v|webm)$/i.test(f.path || '')) continue
+        const fileSe = parseSeasonEpisode(f.path || '')
+        if (fileSe && fileSe.season === season && fileSe.episode === episode) {
+          matched = i
+          break
+        }
+      }
+      if (matched >= 0) {
+        score += 180  // batch-file match slightly weaker than top-level (less specific signal)
+        return { score: score + bonusScore(torrent), matchedFileIdx: matched }
+      }
+      return { score: 0, matchedFileIdx: null }  // batch but episode not inside
     } else {
-      return 0  // wrong episode → reject
+      return { score: 0, matchedFileIdx: null }  // can't determine SXEY anywhere
     }
   }
 
-  // Prefer larger files (likely the actual video, not a sample/extras)
-  const bytes = Number(torrent.bytes || 0)
-  if (bytes > 500 * 1024 * 1024) score += 5   // >500MB
-  if (bytes > 2 * 1024 * 1024 * 1024) score += 10  // >2GB (likely 1080p+)
+  return { score: score + bonusScore(torrent), matchedFileIdx: null }
+}
 
-  // Prefer recently-added torrents (user just opened the episode)
+// Bonus signals applied uniformly: file size, freshness, status.
+function bonusScore(torrent) {
+  let bonus = 0
+  const bytes = Number(torrent.bytes || 0)
+  if (bytes > 500 * 1024 * 1024) bonus += 5
+  if (bytes > 2 * 1024 * 1024 * 1024) bonus += 10
   if (torrent.added) {
     const ageMs = Date.now() - new Date(torrent.added).getTime()
-    if (ageMs < 60_000) score += 50         // <1 min — almost certainly the current play
-    else if (ageMs < 600_000) score += 25   // <10 min
-    else if (ageMs < 3600_000) score += 10  // <1h
+    if (ageMs < 60_000) bonus += 50
+    else if (ageMs < 600_000) bonus += 25
+    else if (ageMs < 3600_000) bonus += 10
   }
-
-  // Prefer torrents that successfully downloaded (RD caches show "downloaded")
-  if (torrent.status === 'downloaded') score += 15
-
-  return score
+  if (torrent.status === 'downloaded') bonus += 15
+  return bonus
 }
 
 // Main entry: find the user's RD torrent matching this Stremio request.
-// Returns { torrent, score } | null
+// Returns { torrent, score, matchedFileIdx?, title, candidatesChecked, runnerUp } | { error, ... }
+//
+// Two-phase matching:
+//   1. CHEAP PASS: score every torrent using just listTorrents() data
+//      (top-level filename only). Single-file torrents win here without
+//      needing extra API calls.
+//   2. EXPENSIVE PASS (batch fallback): if cheap pass found no perfect-
+//      SE match but DID find title-matched torrents, fetch getTorrentInfo
+//      for each (parallel, capped at top 5) to access files[] and re-
+//      score with batch episode detection. Solves the "Dororo BD batch
+//      24 episodes" class — top-level filename = batch name, no S01E10,
+//      but files[].path each contain the right pattern.
+//
+// matchedFileIdx (when present) is the 0-based index into the
+// path-sorted SELECTED files of the chosen torrent, telling the caller
+// (runEmbedExtraction) exactly which episode file to download instead
+// of falling back to "largest video" which would pick episode 1 from a
+// 24-episode batch.
 async function findTorrentForImdb(token, { imdbId, season, episode, kind = 'series' }) {
   if (!token) return null
 
@@ -160,18 +204,76 @@ async function findTorrentForImdb(token, { imdbId, season, episode, kind = 'seri
 
   const titleNorm = normalizeTitle(title || imdbId)
 
-  // Score every torrent, pick the best
-  const scored = torrents
-    .map(t => ({ torrent: t, score: scoreTorrent(t, { titleNorm, season, episode, kind }) }))
+  // PHASE 1 — cheap pass on top-level filenames only
+  const phase1 = torrents
+    .map(t => {
+      const r = scoreTorrent(t, { titleNorm, season, episode, kind })
+      return { torrent: t, score: r.score, matchedFileIdx: r.matchedFileIdx }
+    })
     .filter(s => s.score > 0)
     .sort((a, b) => b.score - a.score)
 
-  if (scored.length === 0) {
+  if (phase1.length > 0) {
+    const best = phase1[0]
+    return {
+      torrent: best.torrent,
+      score: best.score,
+      matchedFileIdx: best.matchedFileIdx,
+      title,
+      candidatesChecked: torrents.length,
+      runnerUp: phase1[1]?.score || 0,
+    }
+  }
+
+  // PHASE 2 — batch detection: get info for title-matched torrents,
+  // re-score with files[] visibility. Only fires if Phase 1 found nothing.
+  if (kind !== 'series' || season == null || episode == null) {
+    return { error: 'no_match', title, candidatesChecked: torrents.length }
+  }
+  const titleMatched = torrents.filter(t => {
+    const fnNorm = normalizeTitle(t.filename || '')
+    return fnNorm && titleNorm && (fnNorm.includes(titleNorm) || fnNorm.includes(titleNorm.slice(0, 12)))
+  }).slice(0, 5)  // cap at 5 to avoid hammering RD API
+
+  if (titleMatched.length === 0) {
     return { error: 'no_match', title, candidatesChecked: torrents.length }
   }
 
-  const best = scored[0]
-  return { torrent: best.torrent, score: best.score, title, candidatesChecked: torrents.length, runnerUp: scored[1]?.score || 0 }
+  // Fetch info for each title-matched torrent in parallel
+  const infos = await Promise.all(titleMatched.map(async (t) => {
+    try {
+      const info = await realdebrid.getTorrentInfo(token, t.id)
+      // Merge files[] into the torrent shape so scoreTorrent's batch
+      // branch sees them
+      return { ...t, files: info.files || [] }
+    } catch (_) {
+      return null
+    }
+  }))
+
+  const phase2 = infos
+    .filter(Boolean)
+    .map(t => {
+      const r = scoreTorrent(t, { titleNorm, season, episode, kind })
+      return { torrent: t, score: r.score, matchedFileIdx: r.matchedFileIdx }
+    })
+    .filter(s => s.score > 0)
+    .sort((a, b) => b.score - a.score)
+
+  if (phase2.length === 0) {
+    return { error: 'no_match_in_batch', title, candidatesChecked: torrents.length, batchesScanned: titleMatched.length }
+  }
+
+  const best = phase2[0]
+  return {
+    torrent: best.torrent,
+    score: best.score,
+    matchedFileIdx: best.matchedFileIdx,
+    title,
+    candidatesChecked: torrents.length,
+    batchesScanned: titleMatched.length,
+    runnerUp: phase2[1]?.score || 0,
+  }
 }
 
 module.exports = {
