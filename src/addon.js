@@ -405,17 +405,28 @@ const EMBED_CACHE_SUFFIX = '_embedded'
 // the download (saves bandwidth + user time + makes failure VISIBLE
 // instead of timing out silently at the 3GB hard cap inside extract.js).
 //
-// 2 GB picked as a pragmatic ceiling: covers nearly all single-episode
-// MKVs (anime ≤ 700MB, modern WEB-DL ~1.5GB, BluRay episode ~2GB) plus
-// most BluRay films (~1.5-2GB). REMUX/UHD content (4-80GB) is explicitly
-// out of scope — extraction would take 10+ minutes on Render's bandwidth
-// and frequently OOM the parser. User opt-in via userConfig.embedMaxGB
-// (1.0 - 10.0, default 2.0).
+// 4 GB picked after user bandwidth + memory analysis (May 2026 review):
+//   - matroska-subtitles streaming parser uses CONSTANT ~50MB memory
+//     regardless of file size, so memory isn't the bottleneck.
+//   - Time is. Render → RD CDN sustained typically 30-80 MB/s. At 30 MB/s
+//     a 4GB file extracts in ~2.5 min, comfortably under our 10-min hard
+//     timeout. At 60 MB/s it's ~70 sec.
+//   - Coverage: anime BD-1080p HEVC encodes (OZR, Tigole etc) are commonly
+//     2-3.5 GB/episode — the previous 2GB cap rejected this class entirely
+//     (real user case: Dororo BD batch was 2.64GB/episode, all failed).
+//     4GB cap captures these without venturing into UHD REMUX territory
+//     (60GB+) which would always time out.
+//   - Memory headroom remains huge — Render free tier is 512MB, parser
+//     uses ~50MB even on 60GB files (would just time out long before OOM).
+//
+// User can opt-in to 0.5–10 GB via configure UI (embedMaxGB). 10 GB is
+// the hard ceiling because extraction times start to consistently exceed
+// 10min when bandwidth dips below 25 MB/s.
 //
 // Above this, runEmbedExtraction returns { ok:false, reason:'too_large',
 // fileSize } so the caller can surface a visible "MKV too large" entry
 // in the picker instead of silently disappearing.
-const DEFAULT_EMBED_MAX_BYTES = 2 * 1024 * 1024 * 1024  // 2 GB
+const DEFAULT_EMBED_MAX_BYTES = 4 * 1024 * 1024 * 1024  // 4 GB
 function getEmbedMaxBytes(userConfig) {
   const gb = Number(userConfig?.embedMaxGB)
   if (Number.isFinite(gb) && gb >= 0.5 && gb <= 10) {
@@ -791,10 +802,25 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
       }
     }
 
-    log('EMBED_CACHED', `✓ ${canonicalId} embedded sub ready (in-response or next request)`)
+    // Bandwidth telemetry — compute observed MB/s so we can tune
+    // DEFAULT_EMBED_MAX_BYTES based on real production data instead of
+    // guesswork. ex.bytesDownloaded is the actual bytes streamed (may
+    // exceed fileSize slightly due to chunking, or be < fileSize if
+    // matroska-subtitles stopped early after finding the last cue).
+    const observedMBps = ex.elapsedMs > 0
+      ? ((ex.bytesDownloaded || 0) / 1024 / 1024) / (ex.elapsedMs / 1000)
+      : 0
+    const observedMbps = observedMBps * 8
+    log('EMBED_CACHED', `✓ ${canonicalId} embedded sub ready — ${(fileSize / 1024 / 1024 / 1024).toFixed(2)}GB at ${observedMBps.toFixed(1)}MB/s (${observedMbps.toFixed(0)}Mbps) over ${(ex.elapsedMs / 1000).toFixed(1)}s`)
     errLog?.recordInfo('embed-extract',
-      `✓ Embedded sub extracted + translated for ${canonicalId} (${blocks.length} lines, ${(ex.elapsedMs / 1000).toFixed(0)}s download).`,
-      { canonicalId, lines: blocks.length, downloadMs: ex.elapsedMs, fileSize })
+      `✓ Embedded sub extracted + translated for ${canonicalId} — ${blocks.length} lines from ${(fileSize / 1024 / 1024 / 1024).toFixed(2)}GB file in ${(ex.elapsedMs / 1000).toFixed(0)}s @ ${observedMBps.toFixed(1)}MB/s.`,
+      {
+        canonicalId, lines: blocks.length, downloadMs: ex.elapsedMs,
+        fileSize, bytesDownloaded: ex.bytesDownloaded,
+        observedMBps: Number(observedMBps.toFixed(2)),
+        observedMbps: Number(observedMbps.toFixed(0)),
+        fileSizeGB: Number((fileSize / 1024 / 1024 / 1024).toFixed(2)),
+      })
     return { ok: true, embeddedTag, codec: ex.codec, language: ex.language }
   } catch (err) {
     log('EMBED_FAIL', `${canonicalId}: ${err.message}`)

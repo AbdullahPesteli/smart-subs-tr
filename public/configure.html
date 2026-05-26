@@ -1361,8 +1361,8 @@
           <div class="row grid-2">
             <div>
               <label class="label" style="font-size: 12px;">Embed Max GB</label>
-              <input class="input" type="number" id="embedMaxGB" min="0.5" max="10" step="0.5" value="2">
-              <div class="hint">Bu boyutun üstündeki MKV'leri atla (0.5–10 GB). Default 2GB nearly tüm single-episode'ları kapsar. UHD/REMUX (4–80GB) için yükselt — ama Render bandwidth'ı yorulur.</div>
+              <input class="input" type="number" id="embedMaxGB" min="0.5" max="10" step="0.5" value="4">
+              <div class="hint">Bu boyutun üstündeki MKV'leri atla (0.5–10 GB). Default <strong>4GB</strong> — anime BD-1080p HEVC encode'ları (OZR/Tigole-class, 2-3.5GB/episode), modern WEB-DL ve film batch'lerinin tamamını yakalar. UHD REMUX (10-80GB) için yükselt — ama 10dk extraction timeout'una takılabilir. Memory yok sorun, time bottleneck.</div>
             </div>
             <div>
               <label class="label" style="font-size: 12px;">Smart-Skip Variants</label>
@@ -1904,7 +1904,7 @@ function defaultState() {
     mismatchRetries: 2,
     smartSkipTranslation: true,   // SubMaker/Subtito-style: skip AI if TR sub already exists
     smartSkipVariants: 5,         // multi-entry: 5 alternates by default (bumped from 3 — anime sync-drift edge cases need more options, dedup filters dups so no waste)
-    embedMaxGB: 2,                // skip MKV extraction above this size (visible placeholder in picker)
+    embedMaxGB: 4,                // skip MKV extraction above this size (covers anime BD encodes; placeholder shown if exceeded)
     releaseMatchStrict: false,    // SubHero v2-style: drop non-release-matched subs (perfect sync only)
     singleBatchMode: false,       // experimental: translate whole subtitle in 1 call
     autoPrewarmNext: true,        // series: pre-translate next episode in background
@@ -3103,12 +3103,12 @@ const emgInput = document.getElementById('embedMaxGB')
 if (emgInput) {
   emgInput.addEventListener('input', e => {
     const v = parseFloat(e.target.value)
-    state.embedMaxGB = (Number.isFinite(v) && v >= 0.5 && v <= 10) ? v : 2
+    state.embedMaxGB = (Number.isFinite(v) && v >= 0.5 && v <= 10) ? v : 4
     saveState()
   })
   emgInput.addEventListener('blur', e => {
     const v = parseFloat(e.target.value)
-    state.embedMaxGB = (Number.isFinite(v) && v >= 0.5 && v <= 10) ? v : 2
+    state.embedMaxGB = (Number.isFinite(v) && v >= 0.5 && v <= 10) ? v : 4
     e.target.value = state.embedMaxGB
     saveState()
   })
@@ -3258,7 +3258,7 @@ function projectStateToBackend() {
     mismatchRetries: state.mismatchRetries,
     smartSkipTranslation: state.smartSkipTranslation !== false,
     smartSkipVariants: Math.max(1, Math.min(10, Number(state.smartSkipVariants) || 5)),
-    embedMaxGB: Math.max(0.5, Math.min(10, Number(state.embedMaxGB) || 2)),
+    embedMaxGB: Math.max(0.5, Math.min(10, Number(state.embedMaxGB) || 4)),
     releaseMatchStrict: !!state.releaseMatchStrict,
     singleBatchMode: !!state.singleBatchMode,
     autoPrewarmNext: state.autoPrewarmNext !== false,
