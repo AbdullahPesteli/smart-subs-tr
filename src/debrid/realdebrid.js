@@ -50,12 +50,19 @@ let _rdLastRequestTime = 0
 let _rdRateLimitedUntil = 0
 
 async function enforceRateLimit() {
-  // Honor a recent 429: don't queue more requests until cool-down expires
-  const now = Date.now()
-  if (_rdRateLimitedUntil > now) {
-    await new Promise(r => setTimeout(r, _rdRateLimitedUntil - now))
-  }
+  // BOTH the cooldown check and the min-interval gap must execute inside
+  // the serialized queue. Previously the cooldown check was outside the
+  // queue, so 3 concurrent callers could all read `_rdRateLimitedUntil`
+  // simultaneously, decide it had elapsed, and all queue up — bypassing
+  // the cooldown intended to absorb a 429 burst. Moving the check inside
+  // the queued thunk serializes it with every other queued request.
   _rdRequestQueue = _rdRequestQueue.then(async () => {
+    // Cooldown check FIRST, inside the queue
+    const now = Date.now()
+    if (_rdRateLimitedUntil > now) {
+      await new Promise(r => setTimeout(r, _rdRateLimitedUntil - now))
+    }
+    // Then min-interval gap between consecutive requests
     const since = Date.now() - _rdLastRequestTime
     if (since < RD_MIN_REQUEST_INTERVAL_MS) {
       await new Promise(r => setTimeout(r, RD_MIN_REQUEST_INTERVAL_MS - since))

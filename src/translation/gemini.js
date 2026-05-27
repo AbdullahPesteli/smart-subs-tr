@@ -65,7 +65,13 @@ function build(cfg) {
       } catch (err) {
         if (/429|RESOURCE_EXHAUSTED|quota/i.test(err.message)) {
           blacklist.set(apiKey, Date.now() + 60_000)
-          console.warn(`[GEMINI] key ${apiKey.slice(0, 8)}… 429 → blacklisted for 60s`)
+          // Don't log even partial key bytes. Every Gemini key starts with
+          // "AIzaSy" (invariant) so the first 8 chars leak the keyspace
+          // family without redacting meaningfully. Use the position index
+          // in the user's key pool instead — stable identifier with zero
+          // attacker value.
+          const idx = keys.indexOf(apiKey)
+          console.warn(`[GEMINI] key #${idx + 1}/${keys.length} hit 429 → blacklisted for 60s`)
         }
         throw err
       }

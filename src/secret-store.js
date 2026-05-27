@@ -352,15 +352,35 @@ async function deleteConfig(token) {
 
 // === Cache URL signing ===
 
+// 128-bit HMAC truncation (was 64-bit / 16 hex chars). NIST SP 800-107
+// recommends ≥128-bit for authentication tags. 64-bit was brute-forceable
+// in ~2^32 queries via a birthday approach against a known-filename slug
+// — feasible over a long campaign without rate limiting. 32 hex = 128
+// bits is the standard floor for HMAC-truncate per industry guidance.
+//
+// Backward-compat note: existing cached URLs signed with the old 16-hex
+// sig will fail verification after this deploy. Stremio re-requests
+// subtitles per playback and gets fresh signed URLs from the subtitle
+// endpoint, so the broken-URL window is bounded by a single playback
+// session — auto-recovers.
 function signCacheKey(filename) {
-  return crypto.createHmac('sha256', MASTER_KEY).update(filename).digest('hex').slice(0, 16)
+  return crypto.createHmac('sha256', MASTER_KEY).update(filename).digest('hex').slice(0, 32)
 }
 
 function verifyCacheSignature(filename, sig) {
-  if (!sig || !/^[a-f0-9]{16}$/.test(sig)) return false
-  const expected = signCacheKey(filename)
-  // Constant-time compare to dodge timing oracles
+  if (!sig) return false
+  // Accept either the new 32-hex (128-bit) or the legacy 16-hex (64-bit)
+  // signature during a transition window — old URLs Stremio cached from
+  // before this commit will still validate until they're re-requested.
+  // The legacy path can be removed in a future deploy once cache TTLs
+  // have rolled over.
+  const isLegacy = /^[a-f0-9]{16}$/.test(sig)
+  const isCurrent = /^[a-f0-9]{32}$/.test(sig)
+  if (!isLegacy && !isCurrent) return false
+  const fullExpected = signCacheKey(filename)
+  const expected = isLegacy ? fullExpected.slice(0, 16) : fullExpected
   if (expected.length !== sig.length) return false
+  // Constant-time compare to dodge timing oracles
   let mismatch = 0
   for (let i = 0; i < expected.length; i++) mismatch |= expected.charCodeAt(i) ^ sig.charCodeAt(i)
   return mismatch === 0

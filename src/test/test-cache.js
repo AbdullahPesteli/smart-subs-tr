@@ -66,7 +66,11 @@ function test_url_construction() {
   // URL now carries an HMAC signature (Hakan #3 fix). Path + base should
   // still match; sig is opaque.
   assert.ok(url.startsWith('http://localhost:7000/cache/tt1234567_2_5_tr.srt'))
-  assert.ok(/\?sig=[a-f0-9]{16}$/.test(url), `expected ?sig= suffix, got ${url}`)
+  // HMAC bumped to 128-bit (32 hex chars) — was 64-bit (16 hex). NIST
+  // SP 800-107 recommended floor for authentication tags. Legacy 16-hex
+  // signatures still validate via the verifyCacheSignature transition
+  // window, but newly-issued URLs are 32 hex.
+  assert.ok(/\?sig=[a-f0-9]{32}$/.test(url), `expected 32-hex ?sig= suffix, got ${url}`)
   console.log('  ✓ URL construction (now HMAC-signed)')
 }
 

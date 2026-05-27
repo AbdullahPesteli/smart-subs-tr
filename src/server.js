@@ -387,7 +387,8 @@ function diagProbeHandler(req, res) {
           account: accountCheck.ok
             ? {
                 username: accountCheck.username,
-                email: accountCheck.email,
+                // email omitted — diag URLs end up in screenshots/support
+                // forums; username alone is enough to confirm token works.
                 premiumDaysLeft: accountCheck.premium_days_left,
                 message: accountCheck.message,
               }
@@ -1207,12 +1208,33 @@ app.get('/api/cache/list', async (req, res) => {
   res.json({ ok: true, ...stats })
 })
 
-app.post('/api/cache/clear', async (req, res) => {
+// Admin authentication middleware — gates destructive cache + error-log
+// endpoints behind ADMIN_SECRET env. Without this check, anyone reaching
+// the deployed URL could wipe the translation cache (forcing every
+// subsequent viewer to pay a 2-3 min re-translation + Gemini quota burn)
+// or read the in-memory error log. Soft mode for local dev: if no
+// ADMIN_SECRET env is configured we allow with a one-time boot warning.
+function requireAdmin(req, res, next) {
+  const expected = process.env.ADMIN_SECRET
+  if (!expected) {
+    console.warn('[ADMIN] ADMIN_SECRET env not set — destructive endpoint reachable without auth (local-dev mode). Set ADMIN_SECRET on production.')
+    return next()
+  }
+  const provided = req.headers['x-admin-key'] || req.query.adminKey
+  if (provided && provided === expected) return next()
+  return res.status(403).json({
+    ok: false,
+    error: 'admin_auth_required',
+    hint: 'Set X-Admin-Key header or ?adminKey= query param matching ADMIN_SECRET env',
+  })
+}
+
+app.post('/api/cache/clear', requireAdmin, async (req, res) => {
   const deleted = await cache.clearAllCache()
   res.json({ ok: true, deleted, message: `${deleted} altyazı silindi` })
 })
 
-app.post('/api/cache/delete', async (req, res) => {
+app.post('/api/cache/delete', requireAdmin, async (req, res) => {
   const { file } = req.body || {}
   if (!file) return res.status(400).json({ ok: false, message: 'file param required' })
   const ok = await cache.deleteByFilename(file)
@@ -1224,7 +1246,7 @@ app.post('/api/cache/delete', async (req, res) => {
 // Stremio" (which the client maps to a request with a special URL param).
 // Deletes the cache file for that id+lang and returns success; the next
 // subtitle request will run a fresh translation against current providers.
-app.post('/api/cache/invalidate', async (req, res) => {
+app.post('/api/cache/invalidate', requireAdmin, async (req, res) => {
   const { stremioId, targetLang, extra } = req.body || {}
   if (!stremioId || !targetLang) {
     return res.status(400).json({ ok: false, message: 'stremioId + targetLang required' })
@@ -1476,7 +1498,7 @@ app.use('/cache', (req, res, next) => {
 // Error inbox — last 50 server-side errors as JSON. Used by the /errors
 // page (mobile-friendly UI) so the operator can see what's failing
 // without trawling Render Dashboard logs.
-app.get('/api/errors', (req, res) => {
+app.get('/api/errors', requireAdmin, (req, res) => {
   res.setHeader('Cache-Control', 'no-store')
   res.json({
     ok: true,
@@ -1485,7 +1507,7 @@ app.get('/api/errors', (req, res) => {
     entries: errorLog.list(),
   })
 })
-app.post('/api/errors/clear', (req, res) => {
+app.post('/api/errors/clear', requireAdmin, (req, res) => {
   const cleared = errorLog.clear()
   res.json({ ok: true, cleared })
 })
