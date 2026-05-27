@@ -373,23 +373,19 @@ async function resolveRdHash(parsed, userConfig, log) {
 //        | mkv_no_text_subs | mkv_no_torrent
 function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind, detail }) {
   const cleanId = String(canonicalId || 'unknown').replace(/:/g, '_')
-  // Use the USER'S targetLang so placeholders show up in the Turkish tab
-  // alongside real entries — without this, Omni iOS filters them out and
-  // the user sees no progress/status feedback at all when extraction is
-  // in-flight or visibly skipped.
-  //
-  // PRIOR CHOICE: we used 'und' to make placeholders visually distinct
-  // from real subs (since Omni overrides our `name` field with its own
-  // template). But the side effect was that placeholders disappeared
-  // from the language-filtered tab entirely. User reports: "MKV no text
-  // subs" placeholder existed in cache (234B file) but was never visible
-  // because lang='und' got hidden in Omni's Turkish tab. Visibility wins
-  // over distinctness — at least the user sees something is happening.
-  //
-  // Distinctness is recovered by the leading "ℹ️ Submarine:" prefix in
-  // the name, and by the placeholder SRT's actual cue text rendering on
-  // screen when selected (the user immediately learns what happened).
-  const langCode3 = LANG_ISO3[targetLang] || targetLang || 'tur'
+  // MKV-related placeholder kinds (extracting, no-text-subs, too-large,
+  // no-torrent) share the "Submarine MKV" tab with real embed entries so
+  // users see all MKV-related state (progress + skip reasons + ready
+  // entries) in one place. Generic placeholders (translation errors,
+  // token expired, no-streams) stay under the user's normal Turkish tab
+  // because they're addon-level state, not MKV-specific.
+  const MKV_PLACEHOLDER_KINDS = new Set([
+    'extracting', 'mkv_too_large', 'mkv_no_text_subs', 'mkv_no_torrent',
+  ])
+  const isMkvKind = MKV_PLACEHOLDER_KINDS.has(kind)
+  const langCode3 = isMkvKind
+    ? 'Submarine MKV'
+    : (LANG_ISO3[targetLang] || targetLang || 'tur')
   const labels = {
     translating: '⏳ Çevriliyor — 1-2 dk içinde tekrar aç',
     extracting: '⏳ MKV çıkarılıyor — bekle + tekrar aç',
@@ -1728,16 +1724,30 @@ const LANG_ISO3 = {
 function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source }) {
   const cleanId = String(canonicalId).replace(/:/g, '_')
   const displayName = LANG_DISPLAY[targetLang] || targetLang.toUpperCase()
-  // Embed-extracted entries use a BCP 47 region/extension variant of the
-  // user's targetLang so Omni iOS groups them in a separate category from
-  // the catalog/AI entries. User feedback: "internetten çekilenler ile
-  // MKV'den çıkarılanları ayrı başlık altında göstersek". `tur-x-mkv` is
-  // a BCP 47 private-use subtag — Omni iOS recognizes 'tur' prefix and
-  // keeps it in the Turkish filter, but the picker labels it distinctly.
-  // Falls back gracefully on strict clients that don't parse the suffix.
+  // === Embed entry category tab — SubMaker-pattern ===
+  //
+  // User memory: "Submaker bir zamanlar 'Make Turkish' diye kendi klasör
+  // açıyordu". Verified by reading xtremexq/StremioSubMaker source:
+  // src/handlers/subtitles.js line 3576: `lang: \`xEmbed (${langName})\``.
+  // The trick: write a non-ISO string to the `lang` field. Stremio's
+  // `langs` package fails the lookup (no match in alpha2/3/ietf tables)
+  // and falls back to using the raw string as the picker tab name. Same
+  // mechanism that makes 'und' show up as "Unknown" — but here we get
+  // a self-named tab that users immediately understand.
+  //
+  // BCP 47 variants like `tur-x-mkv` did NOT work on the user's Omni iOS
+  // build: clients with smart-fallback (Omni iOS appears to) collapse the
+  // suffix back to the base 'tur' code, putting embed entries back into
+  // the standard Turkish tab — invisible distinction. SubMaker's
+  // completely non-standard string avoids that fallback path entirely.
+  //
+  // Result: embed entries get their own "Submarine MKV" tab next to
+  // "Turkish". Catalog entries stay in Turkish (so they cohabit with
+  // other addons' Turkish subs as users expect). Sync-rescue / MKV-
+  // specific entries are one tab-tap away.
   const isEmbed = kind === 'embed' || suffix === 'embedded' || (suffix && suffix.startsWith('embedded'))
   const baseLang = LANG_ISO3[targetLang] || targetLang
-  const langCode3 = isEmbed ? `${baseLang}-x-mkv` : baseLang
+  const langCode3 = isEmbed ? 'Submarine MKV' : baseLang
 
   // Sanitize source/suffix/kind for the display name — strict subtitle
   // clients (Omni iOS) truncate display strings at colons. So replace

@@ -65,11 +65,17 @@ function validateSubtitlesResponse(body) {
     if (typeof entry.id !== 'string' || !entry.id) issues.push(`entry[${i}].id missing or not a string`)
     if (typeof entry.url !== 'string' || !entry.url) issues.push(`entry[${i}].url missing or not a string`)
     if (typeof entry.lang !== 'string' || !entry.lang) issues.push(`entry[${i}].lang missing or not a string`)
-    // Accept ISO 639-2/B base ("tur") plus BCP 47 extension/private-use
-    // subtags ("tur-x-mkv", "tur-TR", "tur-Latn-TR"). Used to mark embed
-    // entries distinct from catalog entries in Omni iOS picker grouping.
-    if (entry.lang && !/^[a-z]{2,3}(-[A-Za-z0-9]+)*$/.test(entry.lang)) {
-      issues.push(`entry[${i}].lang "${entry.lang}" not in expected ISO 639 / BCP 47 format`)
+    // Accept three lang field shapes:
+    //   1. Standard ISO 639-2/B ("tur", "eng")
+    //   2. BCP 47 extension/region ("tur-TR", "tur-x-mkv")
+    //   3. SubMaker-style category name ("Submarine MKV", "Make Turkish")
+    //      — Stremio's langs package fails on non-ISO strings and falls
+    //      back to using the raw string as the picker tab name, giving
+    //      addons their own UI category.
+    const STANDARD_LANG_RE = /^[a-z]{2,3}(-[A-Za-z0-9]+)*$/
+    const CATEGORY_LANG_RE = /^[A-Za-zℹ⏳⏭⏰][\w \(\)\.\-_·×ℹ⏳⏭⏰]{1,38}$/
+    if (entry.lang && !STANDARD_LANG_RE.test(entry.lang) && !CATEGORY_LANG_RE.test(entry.lang)) {
+      issues.push(`entry[${i}].lang "${entry.lang}" not in expected format (ISO 639 / BCP 47 / SubMaker category)`)
     }
     if (ids.has(entry.id)) issues.push(`entry[${i}].id "${entry.id}" duplicates earlier entry — Stremio dedups by id, dropping silently`)
     ids.add(entry.id)
@@ -151,6 +157,18 @@ async function checkRealCfg(cfg, stremioId) {
     console.log(`        id=${s.id?.slice(0, 60)}`)
     console.log(`        url=${(s.url || '').slice(0, 80)}...`)
   })
+
+  // Group by lang — preview Stremio's picker tab layout
+  const tabs = new Map()
+  for (const s of r.json.subtitles) {
+    if (!tabs.has(s.lang)) tabs.set(s.lang, [])
+    tabs.get(s.lang).push(s.label || s.name || '(no label)')
+  }
+  console.log(`\n  ${BOLD}${DIM}Stremio picker tab layout (grouped by lang):${RESET}`)
+  for (const [lang, labels] of tabs) {
+    console.log(`    [${BOLD}${lang}${RESET}] (${labels.length} entr${labels.length > 1 ? 'ies' : 'y'})`)
+    labels.forEach(l => console.log(`         · ${l.slice(0, 70)}`))
+  }
 
   return r.json
 }
