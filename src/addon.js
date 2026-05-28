@@ -26,7 +26,15 @@ const EMBED_INFLIGHT = new Map()  // canonicalId → Promise<{ ok, embeddedTag }
 // 15s is enough for tiny MKVs (anime, low-bitrate web rips ~300-700MB
 // at ~10MB/s RD CDN); larger files (1.5GB+ episode, 4K REMUX) consistently
 // exceed it and become "next request" embeds.
-const EMBED_GRACE_MS = 15_000
+// How long to wait for embed extraction to land inline before returning
+// the response with a "hazırlanıyor" placeholder (extraction continues in
+// BG, lands in cache for the next picker open). Lowered 15s → 6s: beta-
+// test found cold requests taking 40s because TRANSLATION_GRACE (25s) and
+// EMBED_GRACE (15s) stacked sequentially. Embed is ALWAYS cached for the
+// next open regardless, so a long inline wait just makes the first
+// response feel broken. 6s catches fast cross-user cache hits without
+// holding the response hostage to a full extraction.
+const EMBED_GRACE_MS = 6_000
 
 // When catalog returns NO source at all (no_source / empty_source), we
 // wait LONGER for embed as a last-resort save. Worth the longer wait
@@ -64,12 +72,15 @@ function settleOrTimeout(promise, timeoutMs) {
 }
 
 // How long the synchronous subtitle response holds before falling back
-// to a 'translating' placeholder. Stremio iOS subtitle requests
-// typically time out around 30-60s; we respond well below that so the
-// connection doesn't get cancelled mid-translation. The translation
-// promise stays alive in the inflight map; cache populates when it
-// settles; user's NEXT picker open serves the real entry.
-const TRANSLATION_GRACE_MS = 25_000
+// to a 'translating' placeholder. Lowered 25s → 12s: beta-test found
+// cold-miss requests left the picker EMPTY for 8-34s with no feedback,
+// looking broken. Most catalog/smart-skip hits return in 1-5s (real
+// sub); only the slower AI-translation path approaches the old 25s. At
+// 12s we surface a visible "⏳ çevriliyor" placeholder entry well before
+// Stremio's ~30s subtitle timeout, the translation finishes in BG, and
+// the user's next picker open serves the real entry. Visible-progress
+// beats a long silent spinner.
+const TRANSLATION_GRACE_MS = 12_000
 
 // Source-language fallback chain — when the user's configured sourceLang
 // (typically 'en') has NO subtitle anywhere in the catalog, we try these
