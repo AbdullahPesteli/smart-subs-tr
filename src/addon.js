@@ -1,7 +1,7 @@
 'use strict'
 
 const crypto = require('crypto')
-const { parseSrt, rebuildSrt, stripDisplayTags, convertAssToSrt } = require('./srt-parser')
+const { parseSrt, rebuildSrt, stripDisplayTags, convertAssToSrt, repairTurkishMojibake } = require('./srt-parser')
 const translationDispatcher = require('./translation')
 const subtitleDispatcher = require('./subtitle')
 const streamSourceDispatcher = require('./stream-source')
@@ -496,6 +496,20 @@ const EMBED_SKIP_TTL_MS = {
   // a new encode added today is tried tomorrow.
   no_text_subs: 60 * 60 * 1000,
 }
+// Detect whether an SRT body is actually one of OUR placeholder/skip-marker
+// stubs rather than real subtitle content. Production content-QA found a
+// stale "⏳ Altyazı çevriliyor" placeholder cached under a real catalog
+// cacheTag (Inception), served to the user as if it were a genuine TR
+// subtitle. Real movie/episode subs are always >2KB and never contain our
+// Turkish status strings. This guards both the cache-hit serve path and
+// any future write that might re-introduce a placeholder under a real tag.
+function looksLikePlaceholderSrt(text) {
+  if (!text || typeof text !== 'string') return false
+  // Real subs are kilobytes; placeholders are a handful of cues (<2KB).
+  if (text.length > 2000) return false
+  return /Altyazı çevriliyor|MKV.{0,40}çıkarılıyor|MKV.{0,40}hazırlanıyor|embed extraction atlandı|Catalog altyazısı yine de|bekle.{0,10}tekrar aç|RD library.{0,40}torrent yok/i.test(text)
+}
+
 function buildSkipSrt(reason) {
   const lines = {
     too_large: [
@@ -2063,10 +2077,25 @@ function buildAddonForConfig(userConfig) {
     // picker opens even when embed had landed alongside catalog.
     const embedTag = cacheTag + EMBED_CACHE_SUFFIX
     const rdConfigured = userConfig.realDebrid?.enabled && userConfig.realDebrid?.token
-    const [embedExists, catalogExists] = await Promise.all([
+    const [embedExists, catalogExistsRaw] = await Promise.all([
       rdConfigured ? cache.existsInCache(canonicalId, targetLang, embedTag) : Promise.resolve(false),
       cache.existsInCache(canonicalId, targetLang, cacheTag),
     ])
+
+    // Guard against a stale placeholder cached under the real catalog tag.
+    // If the cached "catalog" SRT is actually one of our status stubs
+    // (⏳ çevriliyor / MKV çıkarılıyor / skip-marker), treat it as a cache
+    // MISS so the normal translation path runs and overwrites it with real
+    // content — instead of serving the placeholder as if it were a sub.
+    let catalogExists = catalogExistsRaw
+    if (catalogExistsRaw) {
+      const cachedCatalog = await cache.readFromCache(canonicalId, targetLang, cacheTag).catch(() => null)
+      if (looksLikePlaceholderSrt(cachedCatalog)) {
+        log('CATALOG_PLACEHOLDER_EVICT', `${canonicalId}: cached catalog is a stale placeholder — treating as miss + deleting`)
+        try { await cache.deleteFromCache(canonicalId, targetLang, cacheTag) } catch (_) {}
+        catalogExists = false
+      }
+    }
 
     // Distinguish a "real" embed cache entry from a skip marker (placeholder
     // SRT written when extraction declined for a visible reason). Real
@@ -2566,33 +2595,44 @@ function buildAddonForConfig(userConfig) {
 
           if (tgtSubs.length > 0) {
             log('SMART_SKIP_HIT', `found ${tgtSubs.length} ${targetLang} variant(s): ${tgtSubs.map(s => s.source).join(', ')}`)
-            // Write each variant under a unique cache tag so the
-            // multi-entry response can route each picker entry to its
-            // own SRT. First variant goes under the canonical cacheTag
-            // (back-compat with single-entry flows + cache-hit path).
+            // Clean + content-hash-dedup each variant BEFORE caching. The
+            // multi-variant feature's whole value is sync-rescue: showing
+            // genuinely DIFFERENT subtitle content. Production content-QA
+            // found Bleach served opensubtitles + wyzie as byte-identical
+            // duplicates — two "variants" with zero alternative value. We
+            // now hash each cleaned SRT and skip duplicates.
+            const cryptoMod = require('crypto')
+            const seenHashes = new Set()
             const variantUrls = []
             const variantTags = []  // collected so primary's meta can list them
             for (let i = 0; i < tgtSubs.length; i++) {
               const tgtSrt = tgtSubs[i]
-              // Strip <b>/<i>/<font> tags — Stremio iOS renders them as
-              // literal text (user reported "<b>...</b>" appearing in
-              // jenerik). Even when forceSrtOutput is off we still strip
-              // because the tags are a player-rendering bug regardless.
-              // ASS/SSA passthrough — anime smart-skip TR subs occasionally
-              // ship as ASS (especially from Subf2m/Kitsunekko). Convert
-              // to clean SRT before display-tag strip.
+              // Pipeline: ASS→SRT convert (now strips {=N} sign junk +
+              // dedups flickering sign cues) → parse → strip display tags →
+              // repair Turkish mojibake (þ→ş on charset-broken sources) →
+              // rebuild.
               const cleanedBlocks = parseSrt(convertAssToSrt(tgtSrt.srtText)).map(b => ({
-                ...b, text: stripDisplayTags(b.text),
+                ...b, text: repairTurkishMojibake(stripDisplayTags(b.text)),
               }))
               const outSrt = rebuildSrt(cleanedBlocks)
-              const variantTag = i === 0 ? cacheTag : `${cacheTag}_v${i}`
+
+              // Content hash — drop byte-identical duplicates.
+              const h = cryptoMod.createHash('sha1')
+                .update(outSrt.replace(/\r\n/g, '\n').trim()).digest('hex').slice(0, 16)
+              if (seenHashes.has(h)) {
+                log('SMART_SKIP_DEDUP', `variant ${tgtSrt.source} byte-identical to a kept variant (sha1=${h}), skipping`)
+                continue
+              }
+              seenHashes.add(h)
+
+              // First KEPT variant uses canonical cacheTag; rest get _v1,
+              // _v2 indexed by kept-count (skipped dup leaves no tag gap).
+              const keptIdx = variantUrls.length
+              const variantTag = keptIdx === 0 ? cacheTag : `${cacheTag}_v${keptIdx}`
               variantTags.push({ tag: variantTag, source: tgtSrt.source, kind: 'TR' })
-              // Primary (i=0) gets the variants list inline so cache-hit
-              // path can rebuild all entries. Variants (i>0) get a back-
-              // reference so cache invalidation knows what's related.
-              const meta = i === 0
-                ? { kind: 'TR', source: tgtSrt.source, variantIndex: i }
-                : { kind: 'TR', source: tgtSrt.source, variantIndex: i, primaryTag: cacheTag }
+              const meta = keptIdx === 0
+                ? { kind: 'TR', source: tgtSrt.source, variantIndex: keptIdx }
+                : { kind: 'TR', source: tgtSrt.source, variantIndex: keptIdx, primaryTag: cacheTag }
               await cache.writeToCache(canonicalId, targetLang, outSrt, variantTag, meta)
               variantUrls.push({
                 url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, variantTag),
@@ -2600,24 +2640,26 @@ function buildAddonForConfig(userConfig) {
                 kind: 'TR',
               })
             }
-            // Backfill primary's meta with the full variants list so the
-            // cache-hit path on a return visit can rebuild every entry.
-            // Write happens after all variants land so failure of one
-            // doesn't leave the variants list inconsistent.
-            if (variantTags.length > 1) {
-              const primarySrt = await cache.readFromCache(canonicalId, targetLang, cacheTag)
-              if (primarySrt) {
-                await cache.writeToCache(canonicalId, targetLang, primarySrt, cacheTag,
-                  { kind: 'TR', source: tgtSubs[0].source, variantIndex: 0,
-                    variants: variantTags.slice(1).map(v => ({ tag: v.tag, source: v.source, kind: v.kind })) })
+
+            if (variantUrls.length > 0) {
+              // Backfill primary's meta with the deduped variants list.
+              if (variantTags.length > 1) {
+                const primarySrt = await cache.readFromCache(canonicalId, targetLang, cacheTag)
+                if (primarySrt) {
+                  await cache.writeToCache(canonicalId, targetLang, primarySrt, cacheTag,
+                    { kind: 'TR', source: variantTags[0].source, variantIndex: 0,
+                      variants: variantTags.slice(1).map(v => ({ tag: v.tag, source: v.source, kind: v.kind })) })
+                }
+              }
+              log('SMART_SKIP_KEPT', `${variantUrls.length}/${tgtSubs.length} unique variant(s) kept after dedup`)
+              return {
+                url: variantUrls[0].url,
+                kind: 'TR',
+                source: variantUrls[0].source,
+                _extraVariants: variantUrls.slice(1),
               }
             }
-            return {
-              url: variantUrls[0].url,
-              kind: 'TR',
-              source: variantUrls[0].source,
-              _extraVariants: variantUrls.slice(1),
-            }
+            log('SMART_SKIP_ALL_EMPTY', 'all variants empty post-clean — falling through to translation')
           }
           log('SMART_SKIP_MISS', `no existing ${targetLang} — proceeding with translation`)
         } catch (err) {
@@ -3123,7 +3165,7 @@ function buildAddonForConfig(userConfig) {
 // after the response is sent. AIO Subtitle PRO ergonomics.
 async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, userConfig, log, getSubtitle, getTranslation, cacheTag }) {
   const cache = require('./cache')
-  const { parseSrt, rebuildSrt, stripDisplayTags, convertAssToSrt } = require('./srt-parser')
+  const { parseSrt, rebuildSrt, stripDisplayTags, convertAssToSrt, repairTurkishMojibake } = require('./srt-parser')
   const nextEpisode = parsed.episode + 1
   const nextCanonicalId = `${parsed.imdbId}:${parsed.season}:${nextEpisode}`
   // Already cached? skip silently.

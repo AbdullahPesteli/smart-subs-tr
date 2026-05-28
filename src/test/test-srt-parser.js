@@ -111,6 +111,55 @@ function test_rebuild_renumbers_if_missing_index() {
   console.log('  ✓ rebuild assigns indices when missing')
 }
 
+function test_repair_turkish_mojibake() {
+  const { repairTurkishMojibake } = require('../srt-parser')
+  // ISO-8859-9 → Latin-1 mojibake signature reversal
+  assert.strictEqual(repairTurkishMojibake('Söz vermiþtin!'), 'Söz vermiştin!')
+  assert.strictEqual(repairTurkishMojibake('ilk duþa giren kiþi'), 'ilk duşa giren kişi')
+  assert.strictEqual(repairTurkishMojibake('Ýstanbul'), 'İstanbul')
+  assert.strictEqual(repairTurkishMojibake('Ðğ'), 'Ğğ')
+  // Clean Turkish text must pass through untouched (no false positives)
+  assert.strictEqual(repairTurkishMojibake('Normal Türkçe çgöşüı'), 'Normal Türkçe çgöşüı')
+  assert.strictEqual(repairTurkishMojibake(''), '')
+  assert.strictEqual(repairTurkishMojibake(null), null)
+  console.log('  ✓ Turkish mojibake repair (þ→ş, ý→ı, ð→ğ) + clean passthrough')
+}
+
+function test_ass_curly_brace_and_zero_dur() {
+  const { convertAssToSrt } = require('../srt-parser')
+  const ass = [
+    '[Script Info]', 'Title: x', '[Events]',
+    'Format: Layer, Start, End, Style, Text',
+    'Dialogue: 0,0:00:01.00,0:00:03.00,Default,{=1}CEHENNEM SALONU',  // {=N} junk tag
+    'Dialogue: 0,0:00:03.00,0:00:03.00,Default,zero duration drop',    // start==end → drop
+    'Dialogue: 0,0:00:04.00,0:00:06.00,Default,{\\an8}Gerçek diyalog', // normal {\..} tag
+    '',
+  ].join('\n')
+  const srt = convertAssToSrt(ass)
+  assert.ok(!/\{=\d+\}/.test(srt), '{=N} override tags must be stripped')
+  assert.ok(!/\{\\/.test(srt), '{\\..} override tags must be stripped')
+  assert.ok(srt.includes('CEHENNEM SALONU'), 'tag-stripped text content preserved')
+  assert.ok(srt.includes('Gerçek diyalog'), 'normal dialogue preserved')
+  assert.ok(!srt.includes('zero duration drop'), 'zero-duration cue dropped')
+  console.log('  ✓ ASS {=N}/{\\..} strip + zero-duration cue drop')
+}
+
+function test_ass_consecutive_dedup() {
+  const { convertAssToSrt } = require('../srt-parser')
+  // Same sign text re-emitted across contiguous frames → collapse to one
+  const ass = [
+    '[Events]', 'Format: Layer, Start, End, Style, Text',
+    'Dialogue: 0,0:00:01.00,0:00:02.00,Default,SIGN',
+    'Dialogue: 0,0:00:02.00,0:00:03.00,Default,SIGN',
+    'Dialogue: 0,0:00:03.00,0:00:04.00,Default,SIGN',
+    '',
+  ].join('\n')
+  const srt = convertAssToSrt(ass)
+  const signCount = (srt.match(/SIGN/g) || []).length
+  assert.strictEqual(signCount, 1, `expected 1 collapsed SIGN cue, got ${signCount}`)
+  console.log('  ✓ ASS consecutive-duplicate sign cues collapsed')
+}
+
 console.log('Running srt-parser tests...')
 test_parse_basic()
 test_preserves_html_tags()
@@ -122,4 +171,7 @@ test_rebuild_roundtrip()
 test_empty_string()
 test_crlf_newlines()
 test_rebuild_renumbers_if_missing_index()
+test_repair_turkish_mojibake()
+test_ass_curly_brace_and_zero_dur()
+test_ass_consecutive_dedup()
 console.log('All srt-parser tests passed.')

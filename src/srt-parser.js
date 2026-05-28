@@ -102,6 +102,30 @@ function stripDisplayTags(text) {
     .replace(/&lt;\/?(b|i|u|s|em|strong|small|big|br|font)(\s[^&]*)?&gt;/gi, '')  // HTML-entity-escaped variant
 }
 
+// Repair Turkish text that was double-mis-encoded: ISO-8859-9 (Latin-5,
+// the Turkish code page) bytes decoded as Latin-1/CP1252 and re-saved as
+// UTF-8. The result is VALID UTF-8 (so our charset sniffer's
+// replacement-char count stays at 0 and never flags it), but the Turkish
+// letters are wrong:
+//   ş (0xFE in 8859-9) → þ (U+00FE, "thorn")
+//   ı (0xFD)           → ý
+//   ğ (0xF0)           → ð
+//   Ş (0xDE)           → Þ
+//   İ (0xDD)           → Ý
+//   Ğ (0xD0)           → Ð
+// Real Turkish never contains þ/ý/ð/Þ/Ý/Ð (those are Icelandic letters),
+// so their presence in a sub we're serving as Turkish is a reliable
+// mojibake signature — the reverse map is safe. Confirmed in production:
+// wyzie-sourced Breaking Bad + Inception TR subs showed "Söz vermiþtin!"
+// instead of "Söz vermiştin!".
+const TR_MOJIBAKE_MAP = { 'þ': 'ş', 'ý': 'ı', 'ð': 'ğ', 'Þ': 'Ş', 'Ý': 'İ', 'Ð': 'Ğ' }
+function repairTurkishMojibake(text) {
+  if (!text || typeof text !== 'string') return text
+  // Cheap guard — only touch strings that actually carry the signature.
+  if (!/[þýðÞÝÐ]/.test(text)) return text
+  return text.replace(/[þýðÞÝÐ]/g, ch => TR_MOJIBAKE_MAP[ch] || ch)
+}
+
 // Detect ASS/SSA format. ASS files start with [Script Info] header
 // and have a [Events] section with Dialogue: lines. We sniff the
 // first few lines so we can convert before treating as SRT.
@@ -189,14 +213,26 @@ function convertAssToSrt(text, opts = {}) {
     // Skip signs/karaoke/OP/ED unless caller opts in
     if (!keepSigns && /^(sign|op|ed|caption|note|title|credit)/i.test(style)) continue
 
-    // Strip ASS override tags + escape sequences
+    // Strip ASS override tags + escape sequences. The override regex now
+    // matches ANY {...} block, not just {\...}. Production bug: a Dororo
+    // fansub used {=N} style references (e.g. "{=1}CEHENNEM SALONU") which
+    // the old {\...}-only regex left as literal junk text in the output.
+    // In ASS, curly braces ALWAYS delimit override blocks — never literal
+    // dialogue — so blanket {...} stripping is safe.
     const cleanText = rawText
-      .replace(/\{\\[^}]*\}/g, '')   // {\override} blocks
+      .replace(/\{[^}]*\}/g, '')     // any {override} block ({\...}, {=N}, etc)
       .replace(/\\N/g, '\n')         // ASS newline
       .replace(/\\n/g, '\n')         // soft break (rendered as space sometimes, but SRT-style we use newline)
       .replace(/\\h/g, ' ')          // ASS hard space
       .replace(/^\s+|\s+$/g, '')     // trim
     if (!cleanText) continue
+
+    const startMs = srtTimeToMs(assTimeToSrtTime(start))
+    const endMs = srtTimeToMs(assTimeToSrtTime(end))
+    // Skip zero/negative-duration cues — typically animated sign frames
+    // or karaoke timing artifacts that flicker as garbage. Real dialogue
+    // always has positive on-screen time.
+    if (endMs <= startMs) continue
 
     cues.push({
       start: assTimeToSrtTime(start),
@@ -209,9 +245,24 @@ function convertAssToSrt(text, opts = {}) {
   // Sort by start time (ASS files often have layered events out of order)
   cues.sort((a, b) => srtTimeToMs(a.start) - srtTimeToMs(b.start))
 
+  // Collapse consecutive duplicate-text cues (sign-spam: the same overlay
+  // re-emitted every frame produces 100+ identical lines). Keep the first
+  // occurrence's timing, drop the repeats.
+  const deduped = []
+  for (const c of cues) {
+    const prev = deduped[deduped.length - 1]
+    if (prev && prev.text === c.text && srtTimeToMs(c.start) - srtTimeToMs(prev.end) < 500) {
+      // Same text, near-contiguous → extend previous cue's end instead of
+      // adding a duplicate.
+      if (srtTimeToMs(c.end) > srtTimeToMs(prev.end)) prev.end = c.end
+      continue
+    }
+    deduped.push(c)
+  }
+
   // Serialize to SRT
   const out = []
-  cues.forEach((c, i) => {
+  deduped.forEach((c, i) => {
     out.push(String(i + 1))
     out.push(`${c.start} --> ${c.end}`)
     out.push(c.text)
@@ -258,6 +309,7 @@ module.exports = {
   parseSrt,
   rebuildSrt,
   stripDisplayTags,
+  repairTurkishMojibake,
   convertAssToSrt,
   isAssOrSsa,
   // exposed for tests
