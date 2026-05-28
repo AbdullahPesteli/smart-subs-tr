@@ -27,7 +27,7 @@ name: keepalive
 
 on:
   schedule:
-    - cron: '*/10 * * * *'  # every 10 minutes (cron spec is UTC)
+    - cron: '*/6 * * * *'   # every 6 min — GitHub Actions cron can run 5min+ late; 6+5=11min stays under Render's 15min idle-spindown threshold (was */10 = 10+5=15, right at the edge)
   workflow_dispatch:         # manual run button
 
 jobs:

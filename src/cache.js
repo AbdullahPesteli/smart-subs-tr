@@ -333,6 +333,44 @@ async function deleteFromCache(stremioId, targetLang, extra) {
   } catch (_) { return false }
 }
 
+// Targeted listing — only cache files whose key starts with `filePrefix`
+// (a buildCacheKey-style filename prefix, no CACHE_KEY_PREFIX). Much
+// cheaper than listCacheFiles() for the hot discoverEmbedVariants path,
+// which previously SCANned the ENTIRE cache (thousands of keys + a STRLEN
+// each) on every embed cache-hit — the main warm-fetch latency culprit
+// (beta-test measured 2-3s warm). Scoped SCAN MATCH cuts it to a handful
+// of keys. Returns the same { file, size, mtime } shape.
+async function listCacheFilesByPrefix(filePrefix) {
+  if (!filePrefix) return []
+  if (USE_UPSTASH) {
+    try {
+      const keys = await upstash.scanAll({ match: CACHE_KEY_PREFIX + filePrefix + '*.srt', count: 100, maxKeys: 200 })
+      const out = []
+      for (const k of keys) {
+        let size = 0
+        try { size = await upstash.strlen(k) } catch (_) {}
+        out.push({ file: k.slice(CACHE_KEY_PREFIX.length), size, mtime: 0 })
+      }
+      return out
+    } catch (err) {
+      console.error('[CACHE] listCacheFilesByPrefix Upstash failed:', err.message)
+      return []
+    }
+  }
+  // Filesystem: readdir + filter (dir is small in local dev)
+  await ensureCacheDirAsync()
+  const names = await fsp.readdir(CACHE_DIR).catch(() => [])
+  const out = []
+  for (const f of names) {
+    if (!f.startsWith(filePrefix) || !f.endsWith('.srt')) continue
+    try {
+      const st = await fsp.stat(path.join(CACHE_DIR, f))
+      out.push({ file: f, size: st.size, mtime: st.mtimeMs })
+    } catch (_) {}
+  }
+  return out
+}
+
 async function listCacheFiles() {
   if (USE_UPSTASH) {
     try {
@@ -470,6 +508,7 @@ module.exports = {
   getCacheUrl,
   deleteFromCache,
   listCacheFiles,
+  listCacheFilesByPrefix,
   getCacheStats,
   clearAllCache,
   deleteByFilename,

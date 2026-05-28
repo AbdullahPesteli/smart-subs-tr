@@ -126,19 +126,34 @@ async function detectContentOrigin(parsed) {
     // providers like Jimaku/Kitsunekko index by.
     animeMeta: null,
     nameHints: [],       // ordered title candidates for provider searches
+    cinemetaResolved: false,  // true once Cinemeta returns a named meta
     ts: Date.now(),
   }
+  let cinemetaResolved = false
   try {
     const { safeFetch } = require('./safe-fetch')
-    const type = parsed.kind === 'movie' ? 'movie' : 'series'
-    const res = await safeFetch(
-      `https://v3-cinemeta.strem.io/meta/${type}/${encodeURIComponent(parsed.imdbId)}.json`,
-      { headers: { Accept: 'application/json' } },
-      { provider: 'cinemeta', timeoutMs: 4000, allowAnyPublicHost: true }
-    )
-    if (res.ok) {
-      const json = await res.json()
-      const m = json.meta || {}
+    const primaryType = parsed.kind === 'movie' ? 'movie' : 'series'
+    // B-fix: try the primary type first, then the OTHER type as fallback.
+    // tvdb-less OVAs / mini-anime / specials are often catalogued as
+    // movies in Cinemeta even when Stremio requests them as series
+    // episodes (tt…:1:1). Without this, origin.name stays null, anime
+    // enrichment + nameHints never fire, and per-episode coverage drops
+    // to placeholder-only while the base id works. Trying both types
+    // costs one extra cheap GET only when the first is empty.
+    const types = primaryType === 'series' ? ['series', 'movie'] : ['movie', 'series']
+    let m = null
+    for (const type of types) {
+      const res = await safeFetch(
+        `https://v3-cinemeta.strem.io/meta/${type}/${encodeURIComponent(parsed.imdbId)}.json`,
+        { headers: { Accept: 'application/json' } },
+        { provider: 'cinemeta', timeoutMs: 4000, allowAnyPublicHost: true }
+      ).catch(() => null)
+      if (res && res.ok) {
+        const json = await res.json().catch(() => null)
+        if (json?.meta?.name) { m = json.meta; cinemetaResolved = true; break }
+      }
+    }
+    if (m) {
       const genres = (m.genres || []).map(g => String(g).toLowerCase())
       const country = String(m.country || '').toLowerCase()
       const langField = String(m.language || '').toLowerCase()
@@ -175,10 +190,17 @@ async function detectContentOrigin(parsed) {
         isAnime, origLang, tmdbId, tvdbId, canonicalImdbId,
         name: m.name || null, year: m.year || m.releaseInfo || null,
         animeMeta: null, nameHints: [],
+        cinemetaResolved: true,
         ts: Date.now(),
       }
     }
   } catch (_) { /* keep default */ }
+  // Flag whether Cinemeta knew this title at all (either type). Used by
+  // the source-lang fallback chain to decide whether the expensive wide
+  // fan-out is worth it: Cinemeta is broad, so a title it doesn't know is
+  // usually brand-new or nonexistent — both unlikely to have obscure-lang
+  // subs, so we skip STAGE 2 and fail fast instead of burning ~13s.
+  result.cinemetaResolved = result.cinemetaResolved || cinemetaResolved
 
   // Anime metadata enrichment — Jikan + AniList by NAME. Fires when:
   //   - Cinemeta detected anime (genre/country) AND we have a name
@@ -1019,9 +1041,12 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
 // failure just yields an empty extras array.
 async function discoverEmbedVariants(canonicalId, targetLang, cacheTag, primaryTag) {
   try {
-    const allFiles = await cache.listCacheFiles()
     const primaryFilename = cache.buildCacheKey(canonicalId, targetLang, primaryTag)
     const prefix = primaryFilename.replace(/\.srt$/, '_') // e.g. "tt9458304_1_10_tr__gemini_embedded_"
+    // Scoped scan — only this episode's embed-variant siblings, NOT the
+    // whole cache. Previously listCacheFiles() scanned every key in Upstash
+    // on every cache-hit (the warm-fetch latency culprit).
+    const allFiles = await cache.listCacheFilesByPrefix(prefix)
     const extras = []
     for (const f of allFiles) {
       if (!f.file.startsWith(prefix) || !f.file.endsWith('.srt')) continue
@@ -2880,8 +2905,18 @@ function buildAddonForConfig(userConfig) {
         if (hit) { enSrt = hit; actualSourceLang = hit.tryLang }
       }
 
-      // STAGE 2: wider parallel fan-out in batches (rare niche content path)
-      if (!enSrt) {
+      // STAGE 2: wider parallel fan-out in batches (rare niche content path).
+      // E-fix: SKIP this expensive ~11-lang sweep when Cinemeta didn't know
+      // the title at all (cinemetaResolved=false). Cinemeta's catalog is
+      // broad — a title it lacks is almost always brand-new or a nonexistent
+      // id, and the wide fan-out then just burns ~13s confirming there's no
+      // sub in any of 11 languages. STAGE 0+1 (user sourceLang + detected
+      // origin) already covered the realistic cases; fail fast instead.
+      const skipWideFanout = originRes && originRes.cinemetaResolved === false
+      if (!enSrt && skipWideFanout) {
+        log('FETCH_WIDE_SKIP', `${parsed.imdbId}: Cinemeta unknown title — skipping STAGE 2 wide fan-out (fail-fast)`)
+      }
+      if (!enSrt && !skipWideFanout) {
         const remaining = SOURCE_LANG_FALLBACK_CHAIN.filter(l => !triedLangs.has(l))
         for (let i = 0; i < remaining.length && !enSrt; i += FALLBACK_BATCH_SIZE) {
           const batch = remaining.slice(i, i + FALLBACK_BATCH_SIZE)
