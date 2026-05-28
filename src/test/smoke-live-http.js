@@ -110,29 +110,34 @@ async function checkManifestPublic() {
 }
 
 async function checkDummyCfgRejection() {
-  console.log(`\n${BOLD}3. Subtitle endpoint with dummy cfg (should reject cleanly)${RESET}`)
-  // Encode a dummy cfg
-  const enc = await http(`${HOST}/api/encode`).catch(() => null)
-  // Use POST
-  const t0 = Date.now()
+  console.log(`\n${BOLD}3. Invalid config rejection (encode + subtitle endpoint)${RESET}`)
   const encRes = await fetch(`${HOST}/api/encode`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ geminiKey: 'DUMMY_SMOKETEST', sourceLang: 'en', targetLang: 'tr' }),
   })
   const encJson = await encRes.json().catch(() => null)
-  if (!encJson?.encoded) return bad('encode failed', JSON.stringify(encJson).slice(0, 200))
-  const cfg = encJson.encoded
-  ok(`encoded dummy cfg: ${cfg.slice(0, 20)}...`)
+  if (!encJson) return bad('encode returned non-JSON')
 
-  // Hit subtitle endpoint
-  const r = await http(`${HOST}/${cfg}/subtitles/series/tt9458304:1:10.json`)
-  if (r.status !== 200) return bad(`HTTP ${r.status} — expected 200 with empty subtitles[]`, r.text.slice(0, 200))
-  if (!Array.isArray(r.json?.subtitles)) return bad('.subtitles not array', JSON.stringify(r.json).slice(0, 200))
-  if (r.json.err !== 'config_invalid' && r.json.subtitles.length !== 0) {
-    warning(`expected config_invalid + empty subtitles[] for dummy cfg; got ${r.json.subtitles.length} entries`)
+  // D-fix: an invalid config (no real translation provider) must NOT mint
+  // an installable URL — installable:false, manifestUrl/encoded null.
+  if (encJson.installable === false && !encJson.manifestUrl && !encJson.encoded) {
+    ok(`invalid cfg correctly NOT installable (ok=${encJson.ok}, token still persisted=${!!encJson.token})`)
+  } else {
+    warning(`expected installable:false + null URL for invalid cfg; got installable=${encJson.installable} encoded=${!!encJson.encoded}`)
   }
-  ok(`endpoint responds 200 with err="${r.json.err}" subtitles=[] (${r.ms}ms)`)
+
+  // Subtitle endpoint via the persisted token still resolves cleanly to
+  // config_invalid (the token exists, the config just isn't usable).
+  if (encJson.token) {
+    const cfg = `t-${encJson.token}`
+    const r = await http(`${HOST}/${cfg}/subtitles/series/tt9458304:1:10.json`)
+    if (r.status === 200 && Array.isArray(r.json?.subtitles) && r.json.subtitles.length === 0) {
+      ok(`subtitle endpoint 200 + err="${r.json.err}" + empty subtitles[] (${r.ms}ms)`)
+    } else {
+      bad(`expected 200 + empty subtitles[], got HTTP ${r.status} / ${JSON.stringify(r.json).slice(0, 120)}`)
+    }
+  }
 }
 
 async function checkRealCfg(cfg, stremioId) {

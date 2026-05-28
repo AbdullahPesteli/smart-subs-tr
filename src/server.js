@@ -967,15 +967,21 @@ app.post('/api/encode', async (req, res) => {
       ok: validation.ok,
       errors: validation.errors,
       mode: useToken ? 'token' : 'base64',
-      encoded,
-      manifestUrl,
-      stremioUrl,
-      // Tell the client which path we took so the UI can show
-      // "Updated in place" vs "New install URL" feedback.
+      // D: when the config is INVALID (no translation provider, etc), the
+      // generated install URL would produce a dead addon (every subtitle
+      // request returns config_invalid). Don't hand the user a working-
+      // looking URL for a broken config. Surface manifestUrl/stremioUrl
+      // only when validation passed; otherwise null them and flag clearly
+      // so the configure UI can block "Install" and show the errors.
+      installable: validation.ok,
+      encoded: validation.ok ? encoded : null,
+      manifestUrl: validation.ok ? manifestUrl : null,
+      stremioUrl: validation.ok ? stremioUrl : null,
+      // The token is still persisted (so a later "Save" with fixed config
+      // updates in place), but we don't advertise it as installable.
       updated: updatePathTaken,
-      // Echo back the token so the client can persist it for the
-      // next round of updates. Only set in token mode.
       token: useToken ? encoded.slice(2) : null,
+      ...(validation.ok ? {} : { warning: 'Config eksik — Install için en az bir translation provider (Gemini vb.) ekle. URL üretilmedi.' }),
     })
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message })
@@ -1500,10 +1506,15 @@ app.use('/cache', (req, res, next) => {
 // without trawling Render Dashboard logs.
 app.get('/api/errors', requireAdmin, (req, res) => {
   res.setHeader('Cache-Control', 'no-store')
+  const warnings = errorLog.listWarnings()
   res.json({
     ok: true,
     count: errorLog.size(),
     max: errorLog.MAX_ENTRIES,
+    // warnings = warn+error only, survives info-noise eviction. Check this
+    // FIRST for incident triage; `entries` is the full info-included ring.
+    warningCount: warnings.length,
+    warnings,
     entries: errorLog.list(),
   })
 })

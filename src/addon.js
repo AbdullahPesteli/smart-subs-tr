@@ -410,6 +410,7 @@ function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind, detail 
     mkv_too_large: '⏭️ MKV çok büyük (≥2GB) — embed atlandı',
     mkv_no_text_subs: '⏭️ MKV\'de text altyazı yok (sadece image/PGS) — atlandı',
     mkv_no_torrent: '⏭️ RD\'de bu bölüm için torrent yok — önce Play\'e bas',
+    kitsu_unmapped: '❌ Bu anime IMDB\'ye eşlenemedi — başka kaynaktan (imdb id) aç',
   }
   // URL shape: cache-busting timestamp lives in the PATH (not query) so
   // the URL ends in a literal ".srt". Some strict subtitle clients (e.g.
@@ -2132,7 +2133,14 @@ function buildAddonForConfig(userConfig) {
       const mapped = await mapKitsuToImdb(parsed)
       if (!mapped) {
         log('SKIP', `kitsu mapping failed for ${id}`)
-        return { subtitles: [] }
+        // C: don't return a silent empty array — surface a visible
+        // placeholder so the user sees WHY (kitsu couldn't resolve to an
+        // imdb id) instead of "nothing showed up". Short cache so a later
+        // retry (kitsu.io/Cinemeta transient) gets a fresh attempt.
+        return {
+          subtitles: [buildPlaceholderEntry({ canonicalId: id, targetLang, baseUrl, kind: 'kitsu_unmapped' })],
+          cacheMaxAge: 300,
+        }
       }
       parsed = mapped
       log('KITSU_MAPPED', `${id} → ${parsed.imdbId} S${parsed.season || '-'}E${parsed.episode || '-'}`)

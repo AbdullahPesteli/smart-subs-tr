@@ -11,6 +11,14 @@
 const MAX_ENTRIES = 50
 const ring = []
 
+// Separate ring for warn+error ONLY. The main `ring` fills with info-level
+// telemetry during normal traffic and evicts real failures within minutes
+// (beta-test finding: a genuine "RD 503 throttled" warn got buried under
+// info noise). This dedicated buffer keeps the last MAX_WARN warn/error
+// entries regardless of info volume, so incident triage actually works.
+const MAX_WARN = 50
+const warnRing = []
+
 // Push a new error. Auto-trims to MAX_ENTRIES. If GITHUB_TOKEN is set
 // and severity=error, also fires off a GitHub Issue (async, fire-and-
 // forget — never blocks the caller).
@@ -28,6 +36,12 @@ function record({ source, severity = 'error', message, context }) {
   }
   ring.push(entry)
   if (ring.length > MAX_ENTRIES) ring.splice(0, ring.length - MAX_ENTRIES)
+  // Mirror warn/error into the dedicated non-info ring so they survive
+  // info-noise eviction.
+  if (severity === 'warn' || severity === 'error') {
+    warnRing.push(entry)
+    if (warnRing.length > MAX_WARN) warnRing.splice(0, warnRing.length - MAX_WARN)
+  }
   // Fire GitHub Issue for critical errors. Lazy-require so error-log
   // stays usable in test environments that don't want network calls.
   if (severity === 'error') {
@@ -65,9 +79,16 @@ function list() {
   return ring.slice().reverse()
 }
 
+// Warn+error only, newest-first. Survives info-noise eviction — use this
+// for incident triage. Empty when nothing's gone wrong.
+function listWarnings() {
+  return warnRing.slice().reverse()
+}
+
 function clear() {
   const n = ring.length
   ring.length = 0
+  warnRing.length = 0
   return n
 }
 
@@ -81,6 +102,7 @@ module.exports = {
   recordWarning,
   recordInfo,
   list,
+  listWarnings,
   clear,
   size,
   setBuildInfoProvider,
