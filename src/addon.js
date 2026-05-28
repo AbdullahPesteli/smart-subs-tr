@@ -1359,7 +1359,7 @@ async function tryExtractFromCandidate(
     const translatedClean = translatedRaw.map(b => ({
       ...b, text: stripDisplayTags(b.text),
     }))
-    const outSrt = rebuildSrt(translatedClean)
+    const outSrt = repairTurkishMojibake(rebuildSrt(translatedClean))
     // Embedded extraction is its own "source" — store it as such so the
     // EMBED_CACHE_HIT label says "Türkçe (AI · embedded)" without needing
     // the suffix= shim. Track codec too (subrip/ass/etc) for diagnostics.
@@ -1556,7 +1556,7 @@ async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, source
     const translatedClean = translatedRaw.map(b => ({
       ...b, text: stripDisplayTags(b.text),
     }))
-    const outSrt = rebuildSrt(translatedClean)
+    const outSrt = repairTurkishMojibake(rebuildSrt(translatedClean))
 
     // Step 5: Cache per-imdb + cross-user (so future requests for the
     // same content from ANY user are instant)
@@ -2614,7 +2614,7 @@ function buildAddonForConfig(userConfig) {
               const cleanedBlocks = parseSrt(convertAssToSrt(tgtSrt.srtText)).map(b => ({
                 ...b, text: repairTurkishMojibake(stripDisplayTags(b.text)),
               }))
-              const outSrt = rebuildSrt(cleanedBlocks)
+              const outSrt = repairTurkishMojibake(rebuildSrt(cleanedBlocks))
 
               // Content hash — drop byte-identical duplicates.
               const h = cryptoMod.createHash('sha1')
@@ -2863,7 +2863,7 @@ function buildAddonForConfig(userConfig) {
       const dt = ((Date.now() - t0) / 1000).toFixed(1)
       log('TRANSLATED', `${translated.length} blocks in ${dt}s`)
 
-      const outSrt = rebuildSrt(translated)
+      const outSrt = repairTurkishMojibake(rebuildSrt(translated))
 
       // CRITICAL: do NOT cache partial failures. Caching a broken
       // EN+TR mix means every subsequent request serves the SAME
@@ -3226,7 +3226,7 @@ async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, use
         const cleanedBlocks = parseSrt(convertAssToSrt(tgtSrt.srtText)).map(b => ({
           ...b, text: stripDisplayTags(b.text),
         }))
-        const outSrt = rebuildSrt(cleanedBlocks)
+        const outSrt = repairTurkishMojibake(rebuildSrt(cleanedBlocks))
         // Native TR sub, no translation → label will be "Türkçe (TR · <source>)"
         // when the user opens the prewarmed episode.
         await cache.writeToCache(nextCanonicalId, targetLang, outSrt, cacheTag,
@@ -3274,7 +3274,7 @@ async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, use
         `S${parsed.season}E${nextEpisode}: ${translated._partialFailure.failedLines} lines failed, NOT pre-caching`)
       return
     }
-    const outSrt = rebuildSrt(translated)
+    const outSrt = repairTurkishMojibake(rebuildSrt(translated))
     // AI translation of EN sub → "Türkçe (AI · <source>)" on next-ep open.
     await cache.writeToCache(nextCanonicalId, targetLang, outSrt, cacheTag,
       { kind: 'AI', source: enSrt.source })
