@@ -52,11 +52,16 @@ function test_build_addon_with_unknown_id_returns_empty() {
   })
 }
 
-function test_build_addon_with_kitsu_returns_empty() {
+function test_build_addon_with_kitsu_handled() {
   const addon = buildAddonForConfig({ geminiKeys: ['fake-key'], targetLang: 'tr' })
   return addon.handler({ type: 'series', id: 'kitsu:anime:1:1', extra: {} }).then(res => {
-    assert.deepStrictEqual(res, { subtitles: [] })
-    console.log('  ✓ kitsu id returns empty (not yet supported)')
+    // Kitsu ids now map to imdb via kitsu.io /mappings → Cinemeta title
+    // search (network). Offline/CI: graceful empty. Online: may resolve to
+    // a real imdb (e.g. kitsu:anime:1 → Cowboy Bebop → tt0213338) and even
+    // hit cache. Either outcome is correct — assert only that the handler
+    // returns a well-formed subtitles array without throwing.
+    assert.ok(res && Array.isArray(res.subtitles), 'kitsu handler returns a subtitles array')
+    console.log('  ✓ kitsu id handled (maps via Cinemeta online, graceful empty offline)')
   })
 }
 
@@ -68,7 +73,7 @@ async function run() {
   test_parse_rejects_garbage()
   await test_build_addon_without_keys_returns_empty()
   await test_build_addon_with_unknown_id_returns_empty()
-  await test_build_addon_with_kitsu_returns_empty()
+  await test_build_addon_with_kitsu_handled()
   console.log('All addon tests passed.')
 }
 

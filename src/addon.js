@@ -1856,9 +1856,19 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   suffix = safe(suffix)
   kind = safe(kind)
 
-  // Compose the parenthetical tag
+  // Compose the parenthetical tag. Embed entries get a "✓ sync" marker
+  // so the user knows AT PICK TIME (not just on the config page) that
+  // this entry is extracted from their own RD file = zero sync drift.
+  // Beta-test finding: the perfect-sync value was invisible in the picker
+  // — "Türkçe (embed · Judas)" gave no hint it won't drift. Now it reads
+  // "Türkçe (✓ sync · Judas)".
+  const isEmbedTag = kind === 'embed' || suffix === 'embedded' || (suffix && suffix.startsWith('embedded'))
   let tag
-  if (suffix) {
+  if (isEmbedTag) {
+    // Embed: prefer encode name (source); fall back to generic.
+    const enc = source && source !== 'embedded' ? source : (suffix && suffix !== 'embedded' ? suffix : null)
+    tag = enc ? `✓ sync · ${enc}` : '✓ sync · embedded'
+  } else if (suffix) {
     // Legacy callers: suffix always paired with "AI ·" prefix
     tag = source ? `AI · ${suffix} · ${source}` : `AI · ${suffix}`
   } else if (kind && source) {
@@ -1917,42 +1927,100 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
 const KITSU_CACHE = new Map() // kitsuId → { imdbId, type, negativeUntil? }
 const KITSU_NEGATIVE_TTL_MS = 5 * 60 * 1000
 
+// Resolve an anime TITLE to an IMDB id via Cinemeta's search catalog.
+// Used as the kitsu-mapping fallback when kitsu's /mappings has no direct
+// imdb entry (the common case — kitsu mostly carries anidb/mal/tvdb, imdb
+// is rare). Tries series catalog first (most anime), then movie catalog.
+async function cinemetaSearchToImdb(title) {
+  if (!title) return null
+  const { safeFetch } = require('./safe-fetch')
+  const q = encodeURIComponent(title.slice(0, 80))
+  for (const type of ['series', 'movie']) {
+    try {
+      const res = await safeFetch(
+        `https://v3-cinemeta.strem.io/catalog/${type}/top/search=${q}.json`,
+        {}, { provider: 'cinemeta', timeoutMs: 5000, allowAnyPublicHost: true })
+      if (!res.ok) continue
+      const json = await res.json()
+      const metas = Array.isArray(json?.metas) ? json.metas : []
+      // Prefer an exact-ish title match; fall back to the top result.
+      const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '')
+      const want = norm(title)
+      const hit = metas.find(m => norm(m.name) === want) || metas[0]
+      const imdbId = hit?.imdb_id || (String(hit?.id || '').startsWith('tt') ? hit.id : null)
+      if (imdbId) return { imdbId, type }
+    } catch (_) { /* try next type */ }
+  }
+  return null
+}
+
 async function mapKitsuToImdb(parsed) {
   const cacheKey = `${parsed.kitsuId}::${parsed.episode ?? ''}`
   const cached = KITSU_CACHE.get(cacheKey)
   if (cached) {
     if (cached.imdbId) {
-      return { kind: 'series', imdbId: cached.imdbId, season: 1, episode: parsed.episode || 1, raw: parsed.raw }
+      return { kind: cached.type === 'movie' ? 'movie' : 'series', imdbId: cached.imdbId, season: 1, episode: parsed.episode || 1, raw: parsed.raw }
     }
-    // Negative cache — but only honored within the TTL window
     if (cached.negativeUntil && Date.now() < cached.negativeUntil) return null
     KITSU_CACHE.delete(cacheKey)  // stale negative; re-fetch
   }
   try {
     const { safeFetch } = require('./safe-fetch')
+
+    // Strategy 1: kitsu /mappings → direct imdb externalSite (rare but exact)
     const res = await safeFetch(`https://kitsu.io/api/edge/anime/${parsed.kitsuId}/mappings`, {
       headers: { 'Accept': 'application/vnd.api+json' },
-    }, { provider: 'kitsu', timeoutMs: 8000 })
-    if (!res.ok) {
-      KITSU_CACHE.set(cacheKey, { negativeUntil: Date.now() + KITSU_NEGATIVE_TTL_MS })
-      return null
+    }, { provider: 'kitsu', timeoutMs: 8000 }).catch(() => null)
+    if (res && res.ok) {
+      const json = await res.json()
+      const imdb = (json.data || []).find(m => /imdb/i.test(m.attributes?.externalSite || ''))
+      if (imdb?.attributes?.externalId) {
+        const imdbRaw = imdb.attributes.externalId
+        const imdbId = imdbRaw.startsWith('tt') ? imdbRaw : `tt${imdbRaw}`
+        KITSU_CACHE.set(cacheKey, { imdbId, type: 'series' })
+        log('KITSU_MAP_DIRECT', `${parsed.kitsuId} → ${imdbId} (kitsu imdb mapping)`)
+        return { kind: 'series', imdbId, season: 1, episode: parsed.episode || 1, raw: parsed.raw }
+      }
     }
-    const json = await res.json()
-    const imdb = (json.data || []).find(m => m.attributes?.externalSite === 'imdb' || /imdb/i.test(m.attributes?.externalSite || ''))
-    if (!imdb) {
-      KITSU_CACHE.set(cacheKey, { negativeUntil: Date.now() + KITSU_NEGATIVE_TTL_MS })
-      return null
+
+    // Strategy 2 (NEW): kitsu has no imdb mapping for MOST anime. Fetch the
+    // anime's canonical title and resolve it via Cinemeta search. This is
+    // what closes the biggest content-discovery gap — kitsu-id anime were
+    // returning ZERO entries because every provider got queried with an
+    // unmapped id. Production QA: Cowboy Bebop (kitsu:anime:11469) had no
+    // imdb mapping but the title resolves cleanly.
+    const detRes = await safeFetch(`https://kitsu.io/api/edge/anime/${parsed.kitsuId}`, {
+      headers: { 'Accept': 'application/vnd.api+json' },
+    }, { provider: 'kitsu', timeoutMs: 8000 }).catch(() => null)
+    if (detRes && detRes.ok) {
+      const detJson = await detRes.json()
+      const attrs = detJson?.data?.attributes || {}
+      const titles = [
+        attrs.canonicalTitle,
+        attrs.titles?.en,
+        attrs.titles?.en_jp,
+        attrs.titles?.en_us,
+        ...(Array.isArray(attrs.abbreviatedTitles) ? attrs.abbreviatedTitles : []),
+      ].filter(Boolean)
+      for (const title of titles) {
+        const found = await cinemetaSearchToImdb(title)
+        if (found?.imdbId) {
+          KITSU_CACHE.set(cacheKey, { imdbId: found.imdbId, type: found.type })
+          log('KITSU_MAP_TITLE', `${parsed.kitsuId} "${title}" → ${found.imdbId} via Cinemeta search (${found.type})`)
+          return {
+            kind: found.type === 'movie' ? 'movie' : 'series',
+            imdbId: found.imdbId,
+            season: 1,
+            episode: parsed.episode || 1,
+            raw: parsed.raw,
+          }
+        }
+      }
+      log('KITSU_MAP_NO_CINEMETA', `${parsed.kitsuId} titles [${titles.slice(0, 2).join(', ')}] → no Cinemeta match`)
     }
-    const imdbRaw = imdb.attributes.externalId
-    const imdbId = imdbRaw.startsWith('tt') ? imdbRaw : `tt${imdbRaw}`
-    KITSU_CACHE.set(cacheKey, { imdbId, type: 'series' })
-    return {
-      kind: 'series',
-      imdbId,
-      season: 1,
-      episode: parsed.episode || 1,
-      raw: parsed.raw,
-    }
+
+    KITSU_CACHE.set(cacheKey, { negativeUntil: Date.now() + KITSU_NEGATIVE_TTL_MS })
+    return null
   } catch (err) {
     log('KITSU_MAP_ERR', `${parsed.kitsuId}: ${err.message}`)
     KITSU_CACHE.set(cacheKey, { negativeUntil: Date.now() + KITSU_NEGATIVE_TTL_MS })
