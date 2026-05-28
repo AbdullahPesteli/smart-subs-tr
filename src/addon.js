@@ -1,7 +1,7 @@
 'use strict'
 
 const crypto = require('crypto')
-const { parseSrt, rebuildSrt, stripDisplayTags, convertAssToSrt, repairTurkishMojibake } = require('./srt-parser')
+const { parseSrt, rebuildSrt, stripDisplayTags, convertAssToSrt, repairTurkishMojibake, isGarbledSrt } = require('./srt-parser')
 const translationDispatcher = require('./translation')
 const subtitleDispatcher = require('./subtitle')
 const streamSourceDispatcher = require('./stream-source')
@@ -2607,20 +2607,41 @@ function buildAddonForConfig(userConfig) {
             const variantTags = []  // collected so primary's meta can list them
             for (let i = 0; i < tgtSubs.length; i++) {
               const tgtSrt = tgtSubs[i]
-              // Pipeline: ASS→SRT convert (now strips {=N} sign junk +
-              // dedups flickering sign cues) → parse → strip display tags →
-              // repair Turkish mojibake (þ→ş on charset-broken sources) →
-              // rebuild.
+              // Pipeline: ASS→SRT convert (strips {=N}/sign junk + dedups
+              // flickering sign cues) → parse → strip display + ASS-override
+              // tags → repair Turkish mojibake → rebuild.
               const cleanedBlocks = parseSrt(convertAssToSrt(tgtSrt.srtText)).map(b => ({
                 ...b, text: repairTurkishMojibake(stripDisplayTags(b.text)),
               }))
+
+              // B4: min-cue floor. A real movie/episode sub has dozens-to-
+              // thousands of cues. <5 cues = empty stub (e.g. a 3-byte
+              // BOM-only file) or signs-only track — not a usable subtitle.
+              // Don't surface it as a "Türkçe" choice.
+              if (cleanedBlocks.length < 5) {
+                log('SMART_SKIP_TOO_SHORT', `variant ${tgtSrt.source} only ${cleanedBlocks.length} cues — skipping (empty/signs-only)`)
+                continue
+              }
+
               const outSrt = repairTurkishMojibake(rebuildSrt(cleanedBlocks))
 
-              // Content hash — drop byte-identical duplicates.
-              const h = cryptoMod.createHash('sha1')
-                .update(outSrt.replace(/\r\n/g, '\n').trim()).digest('hex').slice(0, 16)
+              // B1: reject wrong-codepage garble (Arabic-soup) that survived
+              // as valid Unicode. Reverse-mapping is lossy, so we drop the
+              // variant and let a clean sibling win rather than serve
+              // unreadable text.
+              if (isGarbledSrt(outSrt)) {
+                log('SMART_SKIP_GARBLED', `variant ${tgtSrt.source} is codepage-garbled (Arabic/bidi soup) — skipping`)
+                continue
+              }
+
+              // B5: dedup on cue TEXT only (ignore timing). Byte-hash missed
+              // timing-shift duplicates — the same translation re-synced to a
+              // different release start offset (GoT v1/v2 were 914 "diff"
+              // lines that were really just ±1s shifted identical text).
+              const textOnly = cleanedBlocks.map(b => b.text).join('\n').replace(/\s+/g, ' ').trim()
+              const h = cryptoMod.createHash('sha1').update(textOnly).digest('hex').slice(0, 16)
               if (seenHashes.has(h)) {
-                log('SMART_SKIP_DEDUP', `variant ${tgtSrt.source} byte-identical to a kept variant (sha1=${h}), skipping`)
+                log('SMART_SKIP_DEDUP', `variant ${tgtSrt.source} same translation as a kept variant (text-sha1=${h}), skipping`)
                 continue
               }
               seenHashes.add(h)
@@ -3165,7 +3186,7 @@ function buildAddonForConfig(userConfig) {
 // after the response is sent. AIO Subtitle PRO ergonomics.
 async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, userConfig, log, getSubtitle, getTranslation, cacheTag }) {
   const cache = require('./cache')
-  const { parseSrt, rebuildSrt, stripDisplayTags, convertAssToSrt, repairTurkishMojibake } = require('./srt-parser')
+  const { parseSrt, rebuildSrt, stripDisplayTags, convertAssToSrt, repairTurkishMojibake, isGarbledSrt } = require('./srt-parser')
   const nextEpisode = parsed.episode + 1
   const nextCanonicalId = `${parsed.imdbId}:${parsed.season}:${nextEpisode}`
   // Already cached? skip silently.

@@ -160,6 +160,32 @@ function test_ass_consecutive_dedup() {
   console.log('  ✓ ASS consecutive-duplicate sign cues collapsed')
 }
 
+function test_strip_ass_override_in_srt() {
+  const { stripDisplayTags } = require('../srt-parser')
+  // ASS override tags embedded in otherwise-SRT text (production B2 bug)
+  assert.strictEqual(stripDisplayTags('{\\an8}Tepedeki yazı'), 'Tepedeki yazı')
+  assert.strictEqual(stripDisplayTags('{\\pos(100,200)}Konumlu metin'), 'Konumlu metin')
+  assert.strictEqual(stripDisplayTags('{=1}Stil referansı'), 'Stil referansı')
+  assert.strictEqual(stripDisplayTags('<i>{\\an8}Karışık</i>'), 'Karışık')
+  assert.strictEqual(stripDisplayTags('Temiz metin'), 'Temiz metin')  // no-op
+  console.log('  ✓ strips {\\an8}/{\\pos}/{=N} ASS override tags embedded in SRT')
+}
+
+function test_is_garbled_srt() {
+  const { isGarbledSrt } = require('../srt-parser')
+  // Wrong-codepage Arabic-soup (production B1 bug: CP1254→Arabic decode)
+  const arabicSoup = 'normal ' + 'اَ'.repeat(30) + ' more'
+  assert.strictEqual(isGarbledSrt(arabicSoup), true, 'arabic-soup should be flagged')
+  // Bidi-mark heavy
+  const bidiSoup = 'text' + '‎‏'.repeat(20)
+  assert.strictEqual(isGarbledSrt(bidiSoup), true, 'bidi-mark soup should be flagged')
+  // Clean Turkish must NOT be flagged (no false positive)
+  assert.strictEqual(isGarbledSrt('Normal Türkçe altyazı çgöşüı İ ' .repeat(50)), false)
+  assert.strictEqual(isGarbledSrt(''), false)
+  assert.strictEqual(isGarbledSrt(null), false)
+  console.log('  ✓ detects codepage-garbled (Arabic/bidi soup), clean TR passes')
+}
+
 console.log('Running srt-parser tests...')
 test_parse_basic()
 test_preserves_html_tags()
@@ -174,4 +200,6 @@ test_rebuild_renumbers_if_missing_index()
 test_repair_turkish_mojibake()
 test_ass_curly_brace_and_zero_dur()
 test_ass_consecutive_dedup()
+test_strip_ass_override_in_srt()
+test_is_garbled_srt()
 console.log('All srt-parser tests passed.')

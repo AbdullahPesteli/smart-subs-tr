@@ -100,6 +100,43 @@ function stripDisplayTags(text) {
   return String(text)
     .replace(/<\/?(b|i|u|s|em|strong|small|big|br|font)(\s[^>]*)?\s*\/?>/gi, '')
     .replace(/&lt;\/?(b|i|u|s|em|strong|small|big|br|font)(\s[^&]*)?&gt;/gi, '')  // HTML-entity-escaped variant
+    // ASS/SSA override tags embedded INSIDE SRT bodies. Many SRT files
+    // (especially anime fansub rips and re-muxed subs) carry leftover
+    // {\an8} positioning, {\pos(..)}, {\fad(..)}, {\c&H..&} color, and
+    // {=N} style-reference tags that Stremio iOS renders as literal text.
+    // convertAssToSrt only fires when the WHOLE file is ASS; these are
+    // stragglers in otherwise-SRT content. Production QA found {\an8}
+    // surviving in 5/32 variants across 4 titles (2001, Severance, TLOU,
+    // The Pitt). Strip both override forms here so every path is covered.
+    .replace(/\{\\[^}]*\}/g, '')   // {\an8} {\pos(..)} {\fad(..)} {\c&H..&}
+    .replace(/\{=[^}]*\}/g, '')    // {=1} style references
+}
+
+// Detect garbled subtitle content from a wrong-codepage decode that
+// produced VALID Unicode but the WRONG script — distinct from the þ/ý
+// Turkish mojibake (which repairTurkishMojibake handles). Production QA
+// found a LOTR variant where Turkish CP1254 bytes were re-decoded through
+// an Arabic codepage: the output is full of Arabic-block characters
+// (U+0600-06FF), bidi control marks (U+200E/200F LRM/RLM), and U+FFFD
+// replacement chars — ~72% of cues unreadable ("yakaladım"→"yakalad‎m",
+// "Çek"→"اek"). It passes a naive "has Turkish chars" check because some
+// cues survive. Reverse-mapping is unreliable (Arabic→Turkish is lossy),
+// so the right move is to REJECT such a variant and let a clean sibling
+// win. Returns true when the content is too corrupted to serve.
+function isGarbledSrt(text) {
+  if (!text || typeof text !== 'string') return false
+  const sample = text.slice(0, 8000)
+  let arabic = 0, bidi = 0, repl = 0
+  for (const ch of sample) {
+    const c = ch.codePointAt(0)
+    if (c >= 0x0600 && c <= 0x06FF) arabic++           // Arabic block
+    else if (c === 0x200E || c === 0x200F) bidi++       // LRM / RLM bidi marks
+    else if (c === 0xFFFD) repl++                        // replacement char
+  }
+  // A legitimate Turkish subtitle has ~zero of these. Thresholds tuned to
+  // avoid false positives on the rare Arabic loanword or stray mark while
+  // catching the codepage-soup case (hundreds of hits in the LOTR sample).
+  return (arabic + repl) > 25 || bidi > 12
 }
 
 // Repair Turkish text that was double-mis-encoded: ISO-8859-9 (Latin-5,
@@ -310,6 +347,7 @@ module.exports = {
   rebuildSrt,
   stripDisplayTags,
   repairTurkishMojibake,
+  isGarbledSrt,
   convertAssToSrt,
   isAssOrSsa,
   // exposed for tests
