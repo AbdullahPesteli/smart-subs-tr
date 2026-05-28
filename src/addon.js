@@ -2447,26 +2447,35 @@ function buildAddonForConfig(userConfig) {
       let releaseHintSource = null
       if (userConfig.releaseNameMatch !== false) {
         const rdMatcher = require('./debrid/torrent-matcher')
-        const rdLookupPromise = (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token)
+        const hasRd = !!(userConfig.realDebrid?.enabled && userConfig.realDebrid?.token)
+        const rdLookupPromise = hasRd
           ? rdMatcher.findTorrentForImdb(userConfig.realDebrid.token, {
               imdbId: parsed.imdbId, season: parsed.season,
               episode: parsed.episode, kind: parsed.kind,
             }).catch(err => { log('RELEASE_HINT_RD_ERR', err.message); return null })
           : Promise.resolve(null)
-        const externalProbePromise = probeReleaseHint(parsed, userConfig, log)
-          .catch(err => { log('RELEASE_HINT_EXT_ERR', err.message); return null })
 
-        const [rdFound, externalHint] = await Promise.all([rdLookupPromise, externalProbePromise])
+        // PERFORMANCE FIX (audit follow-up): the external stream-probe
+        // (AIO/MF/torrentio) can hang 5-8s when torrentio returns 403 and
+        // the others return null — observed in production for Bleach. The
+        // old code did `Promise.all([rd, external])`, blocking on the slow
+        // external probe even when RD library already had an exact match
+        // (which is the common case for RD users). Result: the whole
+        // subtitle response was delayed 5-8s, often past Stremio/Omni's
+        // subtitle timeout, so the user saw NO Submarine entry at all
+        // while other addons (which don't stream-probe) showed instantly.
+        //
+        // New flow: await RD lookup FIRST (fast, ~200-500ms). If it hits,
+        // use it and DON'T wait for the external probe — fire it as
+        // fire-and-forget only for cross-user cache speculation elsewhere.
+        // Only block on the external probe when RD library missed.
+        const rdFound = await rdLookupPromise
 
-        // Prefer RD-matched filename — it's the EXACT file the user is
-        // (or will be) watching. AIO/MF top-ranked could differ from
-        // user's chosen release.
         if (rdFound?.torrent) {
           // Batch case: matchedFileIdx points to the specific episode
           // inside the batch. Use that file's PATH (which contains
-          // S01E10 + release group) instead of the batch's top-level
-          // name. Single-file case: torrent.filename itself is the
-          // release filename.
+          // SxxExx + release group) instead of the batch's top-level
+          // name. Single-file case: torrent.filename itself is it.
           let bestFilename = rdFound.torrent.filename
           if (rdFound.matchedFileIdx != null && Array.isArray(rdFound.torrent.files)) {
             const f = rdFound.torrent.files[rdFound.matchedFileIdx]
@@ -2479,11 +2488,18 @@ function buildAddonForConfig(userConfig) {
             sourceUsed: 'rd-library',
           }
           releaseHintSource = 'rd-library'
-          log('RELEASE_HINT_FROM_RD', `using user's actual RD file: ${bestFilename.slice(0, 80)}`)
-        } else if (externalHint) {
-          releaseHint = externalHint
-          releaseHintSource = externalHint.sourceUsed || 'external'
-          log('RELEASE_HINT_FROM_EXT', `RD library miss → using ${releaseHintSource} top-stream: ${externalHint.filename?.slice(0, 80) || '?'}`)
+          log('RELEASE_HINT_FROM_RD', `using user's actual RD file (skipped external probe): ${bestFilename.slice(0, 80)}`)
+        } else {
+          // RD missed (or not configured) — NOW block on the external
+          // probe, since it's our only release-name signal. Capped by
+          // probeReleaseHint's own internal timeout.
+          const externalHint = await probeReleaseHint(parsed, userConfig, log)
+            .catch(err => { log('RELEASE_HINT_EXT_ERR', err.message); return null })
+          if (externalHint) {
+            releaseHint = externalHint
+            releaseHintSource = externalHint.sourceUsed || 'external'
+            log('RELEASE_HINT_FROM_EXT', `RD library miss → using ${releaseHintSource} top-stream: ${externalHint.filename?.slice(0, 80) || '?'}`)
+          }
         }
       }
       const filenameHint = releaseHint?.filename || null
@@ -3126,14 +3142,17 @@ async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, use
       // Same parallel-source preference as main handler — prefer RD
       // library when user already has the next episode cached.
       const rdMatcher = require('./debrid/torrent-matcher')
-      const rdNextPromise = (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token)
-        ? rdMatcher.findTorrentForImdb(userConfig.realDebrid.token, {
+      // Same RD-first short-circuit as the main handler — don't block on
+      // the slow external probe when RD library already has the episode.
+      const rdFound = (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token)
+        ? await rdMatcher.findTorrentForImdb(userConfig.realDebrid.token, {
             imdbId: parsed.imdbId, season: parsed.season,
             episode: nextEpisode, kind: 'series',
           }).catch(() => null)
-        : Promise.resolve(null)
-      const extNextPromise = probeReleaseHint(nextParsed, userConfig, log).catch(() => null)
-      const [rdFound, extHint] = await Promise.all([rdNextPromise, extNextPromise])
+        : null
+      const extHint = rdFound?.torrent
+        ? null  // RD hit → skip external probe entirely
+        : await probeReleaseHint(nextParsed, userConfig, log).catch(() => null)
       if (rdFound?.torrent) {
         let bestFilename = rdFound.torrent.filename
         if (rdFound.matchedFileIdx != null && Array.isArray(rdFound.torrent.files)) {
