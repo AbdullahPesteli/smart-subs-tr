@@ -1361,12 +1361,22 @@ async function tryExtractFromCandidate(
     if (fileSize > 0 && fileSize > maxBytes) {
       const gbActual = (fileSize / 1024 / 1024 / 1024).toFixed(1)
       const gbCap = (maxBytes / 1024 / 1024 / 1024).toFixed(1)
-      log('EMBED_TOO_LARGE', `${canonicalId}: ${gbActual}GB > ${gbCap}GB cap (configurable via embedMaxGB)`)
+      // Situation-aware advice — respond to the ACTUAL gap, not a canned line:
+      //   • file still fits under the 10GB hard max → tell them the EXACT cap
+      //     to set (smallest 0.5 step that covers it).
+      //   • file beyond 10GB → raising won't help (and would be slow on free
+      //     hosts) → steer to a smaller release instead.
+      // EMBED_MAX_HARD_GB mirrors the configure UI's max=10.
+      const EMBED_MAX_HARD_GB = 10
+      const fitGb = Math.min(EMBED_MAX_HARD_GB, Math.ceil(fileSize / 1024 / 1024 / 1024 * 2) / 2)
+      const advice = fileSize <= EMBED_MAX_HARD_GB * 1024 * 1024 * 1024
+        ? `limiti ${fitGb}GB yap`
+        : 'daha küçük release seç (WEB-DL ~1-2GB)'
+      log('EMBED_TOO_LARGE', `${canonicalId}: ${gbActual}GB > ${gbCap}GB cap → ${advice}`)
       errLog?.recordInfo('embed-extract',
-        `Skipped MKV extraction for ${canonicalId}: file is ${gbActual}GB, cap is ${gbCap}GB. ` +
-        `Raise the cap via panel (Embed Max GB) if your network can handle it.`,
+        `Skipped MKV extraction for ${canonicalId}: file is ${gbActual}GB, cap is ${gbCap}GB. Advice: ${advice}.`,
         { canonicalId, fileSize, maxBytes, fileName: unrestricted.filename })
-      return { ok: false, reason: 'too_large', fileSize, maxBytes, detail: `${gbActual}GB > ${gbCap}GB` }
+      return { ok: false, reason: 'too_large', fileSize, maxBytes, detail: `${gbActual}GB > ${gbCap}GB — ${advice}` }
     }
 
     // 5. Range-fetch first ~30MB to enumerate tracks (cheap)
