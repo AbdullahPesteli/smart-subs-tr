@@ -216,15 +216,29 @@ function bonusScore(torrent) {
 
   if (bytes > 500 * 1024 * 1024) bonus += 5
   if (bytes > 2 * 1024 * 1024 * 1024) bonus += 10
+  // Debrid-recency = "what the user just played". When Stremio plays a
+  // stream it lands in the user's RD seconds before our lookup, so the MOST
+  // recently added matching torrent is almost always the exact release on
+  // screen. This is our best proxy for the playing file — Omni never sends
+  // videoHash (confirmed: "Stremio sent NO extra"). Weighted strongly so it
+  // decides WHICH release among multiple episode-matches — the root fix for
+  // cross-release embed desync. PGS demotion still applies, and the caller
+  // falls back via `alternatives` if the freshest pick can't be extracted.
   if (torrent.added) {
     const ageMs = Date.now() - new Date(torrent.added).getTime()
-    if (ageMs < 60_000) bonus += 50
-    else if (ageMs < 600_000) bonus += 25
-    else if (ageMs < 3600_000) bonus += 10
+    if (ageMs < 120_000) bonus += 120        // <2min — almost certainly just played
+    else if (ageMs < 900_000) bonus += 80    // <15min
+    else if (ageMs < 3600_000) bonus += 40   // <1h
+    else if (ageMs < 21_600_000) bonus += 15 // <6h
   }
   if (torrent.status === 'downloaded') bonus += 15
   return bonus
 }
+
+// Added-timestamp in ms (0 when missing) — used as a recency tiebreaker so
+// that among equal-score episode matches, the most-recently-added (the
+// release the user just played) wins.
+function addedMs(t) { return t && t.added ? new Date(t.added).getTime() : 0 }
 
 // Main entry: find the user's RD torrent matching this Stremio request.
 // Returns { torrent, score, matchedFileIdx?, title, candidatesChecked, runnerUp } | { error, ... }
@@ -279,7 +293,7 @@ async function findTorrentForImdb(token, { imdbId, season, episode, kind = 'seri
       return { torrent: t, score: r.score, matchedFileIdx: r.matchedFileIdx }
     })
     .filter(s => s.score > 0)
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => b.score - a.score || addedMs(b.torrent) - addedMs(a.torrent))
 
   if (phase1.length > 0) {
     const best = phase1[0]
@@ -333,7 +347,7 @@ async function findTorrentForImdb(token, { imdbId, season, episode, kind = 'seri
       return { torrent: t, score: r.score, matchedFileIdx: r.matchedFileIdx }
     })
     .filter(s => s.score > 0)
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => b.score - a.score || addedMs(b.torrent) - addedMs(a.torrent))
 
   if (phase2.length === 0) {
     return { error: 'no_match_in_batch', title, candidatesChecked: torrents.length, batchesScanned: titleMatched.length }
