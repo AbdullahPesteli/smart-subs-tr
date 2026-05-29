@@ -429,7 +429,7 @@ function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind, detail 
     token_expired: '🔒 Token expired — re-install et',
     // NEW kinds — surface MKV-extraction skip reasons visibly so the user
     // knows WHY embed didn't ship instead of seeing only "extracting" forever.
-    mkv_too_large: '⏭️ MKV çok büyük (≥2GB) — embed atlandı',
+    mkv_too_large: '⏭️ MKV boyut limitini aştı — embed atlandı',
     mkv_no_text_subs: '⏭️ MKV\'de text altyazı yok (sadece image/PGS) — atlandı',
     mkv_no_torrent: '⏭️ RD\'de bu bölüm için torrent yok — önce Play\'e bas',
     kitsu_unmapped: '❌ Bu anime IMDB\'ye eşlenemedi — başka kaynaktan (imdb id) aç',
@@ -444,7 +444,11 @@ function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind, detail 
   // Same `label` upgrade as buildSubtitleEntry — Omni iOS renders this
   // directly in the picker (post stremio-core PR #947). Without it the
   // user sees only "Subtitle (Submarine • TR)" identical to real entries.
-  const phLabel = `ℹ️ Submarine: ${labels[kind] || 'durum bilinmiyor'}`
+  // Append the dynamic `detail` (e.g. "5.2GB > 4GB") when the caller threads
+  // it through — so the user sees the REAL numbers (their actual cap incl. any
+  // increase) instead of a stale hardcoded size. Diagnostic: if the shown cap
+  // doesn't match what they set, their config change didn't reach this install.
+  const phLabel = `ℹ️ Submarine: ${labels[kind] || 'durum bilinmiyor'}${detail ? ` (${detail})` : ''}`
   return {
     id: `smartsubs-status-${kind}-${cleanId}-${cacheBust}`,
     url: `${base}/placeholder/${kind}/${cacheBust}.srt`,
@@ -1362,7 +1366,7 @@ async function tryExtractFromCandidate(
         `Skipped MKV extraction for ${canonicalId}: file is ${gbActual}GB, cap is ${gbCap}GB. ` +
         `Raise the cap via panel (Embed Max GB) if your network can handle it.`,
         { canonicalId, fileSize, maxBytes, fileName: unrestricted.filename })
-      return { ok: false, reason: 'too_large', fileSize, maxBytes }
+      return { ok: false, reason: 'too_large', fileSize, maxBytes, detail: `${gbActual}GB > ${gbCap}GB` }
     }
 
     // 5. Range-fetch first ~30MB to enumerate tracks (cheap)
@@ -2260,10 +2264,12 @@ function buildAddonForConfig(userConfig) {
     // attempt can run.
     let embedReal = false
     let embedSkipKind = null
+    let embedSkipDetail = null
     if (embedExists) {
       const skipInfo = await checkEmbedSkipMarker(canonicalId, targetLang, embedTag)
       if (skipInfo.skipped && !skipInfo.expired) {
         embedSkipKind = EMBED_REASON_TO_PLACEHOLDER_KIND[skipInfo.reason] || 'no_streams'
+        embedSkipDetail = skipInfo.detail || null
         log('EMBED_SKIP_HIT', `${canonicalId} reason=${skipInfo.reason} age=${Math.round(skipInfo.ageMs / 60000)}min`)
       } else if (skipInfo.skipped && skipInfo.expired) {
         try { await cache.deleteFromCache(canonicalId, targetLang, embedTag) } catch (_) {}
@@ -2489,7 +2495,7 @@ function buildAddonForConfig(userConfig) {
 
       // Skip-marker placeholder (visible explanation of why no embed)
       if (embedSkipKind) {
-        entries.push(buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind: embedSkipKind }))
+        entries.push(buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind: embedSkipKind, detail: embedSkipDetail }))
       }
 
       // If RD is configured but embed cache doesn't exist yet (or the
@@ -3393,6 +3399,24 @@ async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, use
           if (f?.path) bestFilename = f.path.replace(/^\/+/, '')
         }
         nextHint = { filename: bestFilename, releaseName: bestFilename, infoHash: rdFound.torrent.hash || null }
+
+        // D (opt-in): prewarm the NEXT episode's EMBED too (not just catalog).
+        // Heavy — streams ~1GB from RD — so OFF by default (autoPrewarmEmbed)
+        // and gated: only when NO other extraction is in flight, to avoid
+        // concurrent-extraction OOM on small/free hosts. We're inside
+        // `rdFound?.torrent`, so the episode is already in the user's RD.
+        // Fire-and-forget — never blocks the catalog prewarm below.
+        if (userConfig.autoPrewarmEmbed === true && EMBED_INFLIGHT.size === 0) {
+          log('PREWARM_EMBED_START', `S${parsed.season}E${nextEpisode} (rd-hit, inflight=0)`)
+          setImmediate(() => {
+            try {
+              startOrJoinEmbed({
+                parsed: nextParsed, userConfig, targetLang, sourceLang, cacheTag, log,
+                getTranslation, errLog: require('./error-log'),
+              })
+            } catch (e) { log('PREWARM_EMBED_ERR', e.message) }
+          })
+        }
       } else if (extHint) {
         nextHint = extHint
       }

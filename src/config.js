@@ -48,6 +48,14 @@ const DEFAULTS = Object.freeze({
   // accuracy only. Default OFF — preserve fallback-rich behavior.
   releaseMatchStrict: false,
 
+  // Auto-prewarm the NEXT episode's EMBED (not just catalog). Heavy: streams
+  // ~1GB from RD per episode, so it's OFF by default to protect small/free
+  // hosts (bandwidth + memory). Power users on capable networks can enable
+  // it for instant next-episode embed subs while binge-watching. Gated at
+  // runtime: only fires when no other extraction is in flight (avoid
+  // concurrent-extraction OOM) and the next episode is already in RD.
+  autoPrewarmEmbed: false,
+
   // Real-Debrid integration for embedded subtitle extraction. When the
   // user has a Real-Debrid Premium account, we can fetch the actual video
   // file's first ~200KB via Range request, parse the MKV container, and
