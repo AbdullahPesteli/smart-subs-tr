@@ -197,7 +197,7 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
   function makeChunks(blocks) { return chunkArray(blocks, batchSize) }
 
   // Original entrypoint — full translation, returns blocks + telemetry.
-  async function translateBlocks(blocks, onProgress) {
+  async function translateBlocks(blocks, onProgress, onPartial) {
     if (!blocks || blocks.length === 0) {
       return { blocks: [], failedIndices: [], stats: { batches: 0, successes: 0, failures: 0 } }
     }
@@ -243,6 +243,13 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
         }
         completed += 1
         if (onProgress) onProgress(completed, chunks.length)
+        // Progressive partial-delivery hook (additive — only fires if the
+        // caller passes onPartial). Skip the FINAL batch: the caller's own
+        // complete write handles that, so a late partial can't race past the
+        // full result. Fire-and-forget; never throws into the worker.
+        if (onPartial && completed < chunks.length) {
+          try { onPartial(results, chunks) } catch (_) {}
+        }
       }
     }
 

@@ -219,14 +219,20 @@ async function existsInCache(stremioId, targetLang, extra) {
   } catch (_) { return false }
 }
 
-async function writeToCache(stremioId, targetLang, srtContent, extra, meta) {
+async function writeToCache(stremioId, targetLang, srtContent, extra, meta, opts = {}) {
   const bomSrt = ensureBom(srtContent)
+  // Optional per-write TTL override (additive). Used by progressive partial
+  // delivery: partial snapshots get a SHORT TTL (e.g. 1h) so a crashed mid-
+  // translation never leaves a permanent partial in cache — it self-expires
+  // and the next request re-translates. The final (complete) write omits opts
+  // and gets the normal long TTL.
+  const ttl = (opts && Number(opts.ttlSeconds) > 0) ? Number(opts.ttlSeconds) : CACHE_TTL_SECONDS
   if (USE_UPSTASH) {
     const key = buildCacheKey(stremioId, targetLang, extra)
     try {
-      await upstash.setRaw(CACHE_KEY_PREFIX + key, bomSrt, { ttlSeconds: CACHE_TTL_SECONDS })
+      await upstash.setRaw(CACHE_KEY_PREFIX + key, bomSrt, { ttlSeconds: ttl })
       if (meta && typeof meta === 'object') {
-        await upstash.set(CACHE_KEY_PREFIX + key + ':meta', { ...meta, writtenAt: Date.now() }, { ttlSeconds: CACHE_TTL_SECONDS })
+        await upstash.set(CACHE_KEY_PREFIX + key + ':meta', { ...meta, writtenAt: Date.now() }, { ttlSeconds: ttl })
       }
       return key
     } catch (err) {

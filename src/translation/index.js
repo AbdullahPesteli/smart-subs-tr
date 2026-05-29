@@ -116,7 +116,7 @@ function buildDispatcher(cfg) {
   // batches; whatever it fails on goes to FALLBACK 1; whatever THAT fails
   // on goes to FALLBACK 2; and so on. The pipeline only stops when every
   // batch has a successful result, OR every provider has been tried.
-  async function translateBlocks(blocks, onProgress) {
+  async function translateBlocks(blocks, onProgress, onPartial) {
     if (!blocks || blocks.length === 0) return []
 
     // Stage 0: primary attempts everything
@@ -125,7 +125,7 @@ function buildDispatcher(cfg) {
     if (!primaryInst) throw new Error(`Primary provider ${primary.id} could not be built`)
 
     console.log(`[TX] ${primary.id} (PRIMARY) translating ${blocks.length} blocks`)
-    const first = await primaryInst.translateBlocks(blocks, onProgress)
+    const first = await primaryInst.translateBlocks(blocks, onProgress, onPartial)
     recordStats(primary.id, first.stats)
 
     let resultBlocks = first.blocks

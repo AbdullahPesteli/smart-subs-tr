@@ -3043,9 +3043,44 @@ function buildAddonForConfig(userConfig) {
         ? getTranslation()
         : translationDispatcher.buildDispatcher({ ...userConfig, sourceLang: actualSourceLang })
       const t0 = Date.now()
+      // === Progressive partial delivery (SubMaker-style sequential save-chain) ===
+      // As batches complete, write a GAP-FREE prefix of the translation to the
+      // canonical cache key, so when the client re-fetches (user re-opens the
+      // subtitle) it gets the BEGINNING immediately instead of a blank/
+      // placeholder — no full wait. Partials carry a short 1h TTL + a "reload
+      // for more" marker on the last cue. The final (complete) write below is
+      // appended to the SAME chain → it always lands LAST (race-free) with the
+      // normal long TTL. Crash mid-translation → the partial self-expires (1h)
+      // and the next request re-translates. Purely additive (onPartial only).
+      let partialSaveChain = Promise.resolve()
+      let partialFinalized = false
+      let lastPartialCues = 0
+      const PARTIAL_MIN_CUES = 30
+      const onPartial = (results, chunks) => {
+        if (partialFinalized) return
+        let prefix = []
+        for (let i = 0; i < chunks.length; i++) {
+          const r = results[i]
+          if (!Array.isArray(r) || !r.every(b => b && b._ok)) break
+          prefix = prefix.concat(r)
+        }
+        if (prefix.length < PARTIAL_MIN_CUES || prefix.length <= lastPartialCues) return
+        lastPartialCues = prefix.length
+        const cleaned = prefix.map(b => ({ ...b, text: stripDisplayTags(b.text) }))
+        const li = cleaned.length - 1
+        cleaned[li] = { ...cleaned[li], text: `${cleaned[li].text}\n⏳ (çeviri sürüyor — altyazıyı kapat-aç, gerisi gelsin)` }
+        const partialSrt = repairTurkishMojibake(rebuildSrt(cleaned))
+        partialSaveChain = partialSaveChain
+          .then(() => partialFinalized ? null : cache.writeToCache(
+            canonicalId, targetLang, partialSrt, cacheTag,
+            { kind: 'AI', source: enSrt.source, partial: true, sourceLang: actualSourceLang },
+            { ttlSeconds: 3600 }))
+          .catch(() => {})
+        log('PARTIAL_WRITE', `${prefix.length}-cue prefix cached (translation in progress)`)
+      }
       const translatedRaw = await tx.translateBlocks(blocks, (done, total) => {
         if (done === total || done % 5 === 0) log('TRANSLATING', `${done}/${total} batches (src=${actualSourceLang})`)
-      })
+      }, onPartial)
 
       // Second strip pass (output side) — Gemini occasionally re-introduces
       // tags even when input had none (e.g. wrapping the translated text in
@@ -3090,6 +3125,11 @@ function buildAddonForConfig(userConfig) {
         : `${enSrt.source}·from-${actualSourceLang}`
 
       if (translated._partialFailure) {
+        // Partial-FAILURE (some batches never translated): stop partial writes,
+        // let in-flight ones settle, then drop the canonical partial so the next
+        // request misses + retries (preserves the original retry intent).
+        partialFinalized = true
+        try { await partialSaveChain; await cache.deleteFromCache(canonicalId, targetLang, cacheTag) } catch (_) {}
         const pf = translated._partialFailure
         log('PARTIAL_FAILURE_NO_CACHE',
           `${pf.failedLines} lines stayed in source (${pf.failedBatches}/${pf.totalBatches} batches failed) — NOT caching, next request will retry`)
@@ -3118,9 +3158,13 @@ function buildAddonForConfig(userConfig) {
       }
 
       // Healthy translation — cache it for future requests, with provider
-      // metadata so cache hits keep showing "Türkçe (AI · <source>)".
-      await cache.writeToCache(canonicalId, targetLang, outSrt, cacheTag,
-        { kind: 'AI', source: labelSource, sourceLang: actualSourceLang })
+      // metadata so cache hits keep showing "Türkçe (AI · <source>)". Route the
+      // FULL write through the partial save-chain so it always lands AFTER any
+      // in-flight partial (race-free), with the normal long TTL.
+      partialFinalized = true
+      partialSaveChain = partialSaveChain.then(() => cache.writeToCache(canonicalId, targetLang, outSrt, cacheTag,
+        { kind: 'AI', source: labelSource, sourceLang: actualSourceLang }))
+      await partialSaveChain
       log('CACHE_WRITE', cache.getCachePath(canonicalId, targetLang, cacheTag))
       return {
         url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag),
