@@ -548,10 +548,10 @@ function looksLikePlaceholderSrt(text) {
   return /Altyazı çevriliyor|MKV.{0,40}çıkarılıyor|MKV.{0,40}hazırlanıyor|embed extraction atlandı|Catalog altyazısı yine de|bekle.{0,10}tekrar aç|RD library.{0,40}torrent yok/i.test(text)
 }
 
-function buildSkipSrt(reason) {
+function buildSkipSrt(reason, detail) {
   const lines = {
     too_large: [
-      '⏭️ MKV dosyası çok büyük — embed extraction atlandı',
+      detail ? `⏭️ MKV boyut limitini aştı (${detail}) — embed atlandı` : '⏭️ MKV boyut limitini aştı — embed extraction atlandı',
       'Submarine paneli → Embed Max GB ile sınırı yükselt',
       'Catalog altyazısı yine de çevriliyor (varsa)',
     ],
@@ -624,7 +624,7 @@ function startOrJoinEmbed(params) {
               return result
             }
           }
-          const placeholderSrt = buildSkipSrt(result.reason)
+          const placeholderSrt = buildSkipSrt(result.reason, result.detail)
           await cache.writeToCache(canonicalId, targetLang, placeholderSrt, embeddedTag, {
             skipped: true,
             skipReason: result.reason,
@@ -1733,7 +1733,7 @@ function startHybridEmbed(params, directUrl, infoHash, fileIdx) {
               return result
             }
           }
-          const placeholderSrt = buildSkipSrt(result.reason)
+          const placeholderSrt = buildSkipSrt(result.reason, result.detail)
           await cache.writeToCache(canonicalId, targetLang, placeholderSrt, embeddedTag, {
             skipped: true,
             skipReason: result.reason,

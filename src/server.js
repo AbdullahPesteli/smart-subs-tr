@@ -723,8 +723,8 @@ const PLACEHOLDER_CUES = {
   // instead of pretending to be still working (extracting...), we say
   // explicitly why we couldn't deliver an embed sub.
   mkv_too_large: [
-    { time: 0,  dur: 8, text: '⏭️ MKV çok büyük (≥2GB) — embed extraction atlandı' },
-    { time: 8,  dur: 8, text: 'Panelde "Embed Max GB" değerini yükseltebilirsin (1.0–10.0)' },
+    { time: 0,  dur: 8, text: '⏭️ MKV boyut limitini aştı — embed extraction atlandı' },
+    { time: 8,  dur: 8, text: 'Panelde "Embed Max GB" değerini yükseltebilirsin (0.5–10.0)' },
     { time: 16, dur: 8, text: 'Catalog\'dan AI-çevirili altyazı yine de gelmiş olmalı ↑' },
   ],
   mkv_no_text_subs: [
