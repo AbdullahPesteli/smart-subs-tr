@@ -105,6 +105,32 @@ console.log('\nscoreTorrent — TEXT_SUB_FRIENDLY beats PGS_LIKELY')
   }
 }
 
+console.log('\nscoreTorrent — debrid-recency: just-played release beats older release (F fix)')
+{
+  // Real cross-release desync scenario (user's "E1 oturmadı"): the user has
+  // TWO releases of the SAME episode in their RD library. Embed timing is
+  // release-specific, so serving the wrong release's embed desyncs from the
+  // on-screen video. Omni never sends videoHash, so we use debrid-recency:
+  // the most-recently-added torrent == the release Stremio just played.
+  const args = { titleNorm: 'thesimpsons', season: 1, episode: 2, kind: 'series' }
+  const now = Date.now()
+  // Just played → Stremio added it to RD seconds ago. Plain WEB-DL (no fansub
+  // text-sub bonus, no PGS penalty).
+  const fresh = { filename: 'The.Simpsons.S01E02.1080p.WEB-DL.DSNP-FLUX.mkv', added: new Date(now - 30 * 1000).toISOString(), bytes: 1.2e9, status: 'downloaded' }
+  // An OLDER fansub release of the same episode also sits in RD. Its +60
+  // text-sub bonus PRE-FIX beat the old +50 recency cap → matcher picked the
+  // WRONG (old) release → desync. POST-FIX recency (+120) dominates.
+  const oldFansub = { filename: '[Erai-raws] The Simpsons - S01E02 [1080p].mkv', added: new Date(now - 5 * 24 * 3600 * 1000).toISOString(), bytes: 1.2e9, status: 'downloaded' }
+  const sFresh = scoreTorrent(fresh, args)
+  const sOld = scoreTorrent(oldFansub, args)
+  if ((sFresh?.score || 0) > (sOld?.score || 0)) {
+    pass++; console.log(`  ✓ just-played WEB-DL (${sFresh.score}) > old Erai-raws fansub (${sOld.score}) — recency decides release → embed matches the playing file`)
+  } else {
+    fail++; failures.push({ label: 'recency release preference', actual: { sFresh, sOld } })
+    console.log(`  ✗ just-played release (${sFresh?.score}) should beat old fansub (${sOld?.score}) — recency not dominating!`)
+  }
+}
+
 console.log('\ngetReleaseGroupName — picker label derivation from torrent filenames')
 ;[
   // Anime fansub bracket convention
