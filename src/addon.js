@@ -1213,7 +1213,17 @@ async function tryExtractFromCandidate(
     const infoHash = found.torrent.hash || null
     // For movies we use null fileIdx (single-file torrent assumption).
     // For series we'll set it below after we pick a video file.
-    if (infoHash && await cache.existsInHashCache(infoHash, null, targetLang, cacheTag)) {
+    //
+    // Episode-correctness guard: the movie-key (fileIdx=null) shape is
+    // episode-AGNOSTIC, so it must only be consulted for genuinely single-
+    // file torrents. For multi-file torrents (season packs / batches) the
+    // early movie-key shortcut would serve the FIRST-extracted episode for
+    // EVERY other episode of the same infohash (confirmed bug: E1==E2
+    // byte-identical). Detect multi-file from the matcher's file list / batch
+    // match and skip the shortcut — fall through to the per-file check below.
+    const earlyVideoFiles = (found.torrent.files || []).filter(f => /\.(mkv|mp4|avi|m4v|webm)$/i.test(f.path || ''))
+    const earlyMultiFile = earlyVideoFiles.length > 1 || found.matchedFileIdx != null
+    if (!earlyMultiFile && infoHash && await cache.existsInHashCache(infoHash, null, targetLang, cacheTag)) {
       const sharedSrt = await cache.readFromHashCache(infoHash, null, targetLang, cacheTag)
       if (sharedSrt) {
         await cache.writeToCache(canonicalId, targetLang, sharedSrt, embeddedTag,
@@ -1277,10 +1287,33 @@ async function tryExtractFromCandidate(
         log('EMBED_BATCH_LOOKUP_FAIL', `matchedFileIdx=${found.matchedFileIdx} but file not in selected list, falling back to largest`)
       }
     }
+    let usedLargestFallback = false
     if (!chosen) {
       // Fallback: pick largest video (existing single-file behavior)
       chosen = videos.slice().sort((a, b) => (b.bytes || 0) - (a.bytes || 0))[0]
       linkIdx = Math.max(0, pathSorted.findIndex(f => f.id === chosen.id))
+      usedLargestFallback = true
+    }
+
+    // A. Episode-verification guard. "Largest video" is safe for single-file
+    // torrents but DANGEROUS for multi-file season packs: it picks the biggest
+    // file regardless of the requested episode, so we'd extract+serve the
+    // WRONG episode. When we fell back to largest on a multi-file torrent,
+    // verify the chosen file's parsed S/E matches the request — refuse rather
+    // than serve a mismatched episode (catalog subs still cover the user).
+    if (parsed.kind === 'series' && parsed.season != null && parsed.episode != null &&
+        videos.length > 1 && usedLargestFallback) {
+      const se = require('./debrid/torrent-matcher').parseSeasonEpisode(chosen.path || chosen.filename || '')
+      if (!se || se.season !== parsed.season || se.episode !== parsed.episode) {
+        log('EMBED_EPISODE_GUARD',
+          `multi-file torrent: largest-video fallback chose "${chosen.path}" ` +
+          `(S/E=${se ? `${se.season}x${se.episode}` : 'unparseable'}) ≠ requested ` +
+          `S${parsed.season}E${parsed.episode} — refusing to avoid wrong-episode subs`)
+        errLog?.recordWarning('embed-extract',
+          `Episode guard refused ${canonicalId}: chosen file "${chosen.path}" S/E ≠ requested S${parsed.season}E${parsed.episode}`,
+          { canonicalId, chosenPath: chosen.path })
+        return { ok: false, reason: 'episode_unverified' }
+      }
     }
     const debridLink = info.links[linkIdx] || info.links[0]
 
@@ -1410,21 +1443,24 @@ async function tryExtractFromCandidate(
     // propagate to the user; the per-imdb cache above is already healthy.
     if (infoHash) {
       try {
-        // Movie shape (single-file torrent — fileIdx=null) and series
-        // shape (multi-file — fileIdx=linkIdx) both written so future
-        // movie- and series-shaped lookups both hit.
-        await cache.writeToHashCache(infoHash, null, targetLang, outSrt, cacheTag,
-          { kind: 'AI', source: 'embedded', codec: ex.codec, trackLang: ex.language,
-            firstSeenCanonicalId: canonicalId, fileIdx: null })
-        if (linkIdx > 0 || selected.length > 1) {
-          // Multi-file torrent — also write per-fileIdx variant so a
-          // different episode in the same torrent doesn't accidentally
-          // serve THIS episode's subs.
-          await cache.writeToHashCache(infoHash, linkIdx, targetLang, outSrt, cacheTag,
+        // Episode-correctness fix: the movie-key (fileIdx=null) shape is
+        // episode-AGNOSTIC, so it must ONLY be written for genuinely single-
+        // file torrents (movies, single-episode releases). Writing it for a
+        // multi-file torrent (season pack / batch) makes the FIRST extracted
+        // episode get served for EVERY other episode of the same infohash
+        // (confirmed bug: E1==E2 byte-identical). Multi-file → write the
+        // per-file (infohash:fileIdx) key ONLY.
+        const isMultiFile = videos.length > 1 || found.matchedFileIdx != null
+        if (!isMultiFile) {
+          await cache.writeToHashCache(infoHash, null, targetLang, outSrt, cacheTag,
             { kind: 'AI', source: 'embedded', codec: ex.codec, trackLang: ex.language,
-              firstSeenCanonicalId: canonicalId, fileIdx: linkIdx })
+              firstSeenCanonicalId: canonicalId, fileIdx: null })
         }
-        log('EMBED_HASH_CACHE_WRITE', `${canonicalId} → shared (hash=${infoHash.slice(0, 8)}…, fileIdx=${linkIdx})`)
+        // Per-file key — authoritative + episode-specific. Always written.
+        await cache.writeToHashCache(infoHash, linkIdx, targetLang, outSrt, cacheTag,
+          { kind: 'AI', source: 'embedded', codec: ex.codec, trackLang: ex.language,
+            firstSeenCanonicalId: canonicalId, fileIdx: linkIdx })
+        log('EMBED_HASH_CACHE_WRITE', `${canonicalId} → shared (hash=${infoHash.slice(0, 8)}…, fileIdx=${linkIdx}, multiFile=${isMultiFile})`)
       } catch (cacheErr) {
         // Hash cache write failure is non-fatal — log + continue
         log('EMBED_HASH_CACHE_FAIL', `${canonicalId}: ${cacheErr.message}`)
@@ -1502,9 +1538,13 @@ async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, source
   // Cross-user hash cache check (in case it was populated since we
   // last looked). Same key shape as regular embed extraction.
   if (infoHash) {
+    // Episode-correctness: probe the per-file key for multi-file torrents
+    // (fileIdx set); only fall back to the episode-agnostic movie-key for
+    // genuinely single-file torrents (fileIdx null). Mixing them would let a
+    // season pack serve one episode's subs for another.
     const probes = []
     if (fileIdx != null) probes.push(fileIdx)
-    probes.push(null)
+    else probes.push(null)
     for (const idx of probes) {
       if (await cache.existsInHashCache(infoHash, idx, targetLang, cacheTag)) {
         const sharedSrt = await cache.readFromHashCache(infoHash, idx, targetLang, cacheTag)
@@ -1603,17 +1643,21 @@ async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, source
     })
     if (infoHash) {
       try {
-        await cache.writeToHashCache(infoHash, null, targetLang, outSrt, cacheTag, {
-          kind: 'AI', source: 'embedded', codec: ex.codec, trackLang: ex.language,
-          firstSeenCanonicalId: canonicalId, fileIdx: null, via: 'hybrid',
-        })
-        if (fileIdx != null) {
+        // Episode-correctness: movie-key (fileIdx=null) only for single-file
+        // (fileIdx == null). Multi-file (specific fileIdx) → per-file key only,
+        // so a season pack never serves one episode's subs for another.
+        if (fileIdx == null) {
+          await cache.writeToHashCache(infoHash, null, targetLang, outSrt, cacheTag, {
+            kind: 'AI', source: 'embedded', codec: ex.codec, trackLang: ex.language,
+            firstSeenCanonicalId: canonicalId, fileIdx: null, via: 'hybrid',
+          })
+        } else {
           await cache.writeToHashCache(infoHash, fileIdx, targetLang, outSrt, cacheTag, {
             kind: 'AI', source: 'embedded', codec: ex.codec, trackLang: ex.language,
             firstSeenCanonicalId: canonicalId, fileIdx, via: 'hybrid',
           })
         }
-        log('HYBRID_EMBED_HASH_CACHE_WRITE', `${canonicalId} → cross-user cache (hash=${infoHash.slice(0,8)}…)`)
+        log('HYBRID_EMBED_HASH_CACHE_WRITE', `${canonicalId} → cross-user cache (hash=${infoHash.slice(0,8)}…, fileIdx=${fileIdx})`)
       } catch (cacheErr) {
         log('HYBRID_EMBED_HASH_CACHE_FAIL', `${canonicalId}: ${cacheErr.message}`)
       }
@@ -2263,13 +2307,17 @@ function buildAddonForConfig(userConfig) {
         const speculativeHash = streamHint?.infoHash
         const speculativeFileIdx = streamHint?.fileIdx
         if (speculativeHash) {
-          // Check both shapes (movie key = null fileIdx, series key = fileIdx).
-          // Order matters: prefer series-specific match if we know fileIdx.
+          // Episode-correctness: when we know the specific file index
+          // (multi-file / season pack), probe ONLY the per-file key. Adding
+          // the episode-agnostic movie-key fallback here is exactly what let
+          // one episode's subs leak onto another. Movie-key is probed only
+          // when no fileIdx is known (single-file / movie assumption).
           const probes = []
           if (speculativeFileIdx != null) {
             probes.push({ idx: speculativeFileIdx, label: `file-key fileIdx=${speculativeFileIdx}` })
+          } else {
+            probes.push({ idx: null, label: 'movie-key' })
           }
-          probes.push({ idx: null, label: 'movie-key' })
 
           for (const probe of probes) {
             const hit = await cache.existsInHashCache(
