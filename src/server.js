@@ -1502,6 +1502,9 @@ app.use('/cache', (req, res, next) => {
     // Prepend UTF-8 BOM if missing. Idempotent — writeToCache already
     // ensures BOM, but legacy cache entries may lack it.
     const out = srt.charCodeAt(0) === 0xFEFF ? srt : '﻿' + srt
+    // Diagnosability: log /cache hits so future debugging can answer "did the
+    // client actually refetch?" without guessing (we hit this gap repeatedly).
+    console.log(`[CACHE_SERVE] ${filename} ${out.length}B${meta && meta.partial ? ' partial' : ''}`)
     res.send(out)
   })().catch(err => {
     console.error('[CACHE] /cache handler error:', err.message)

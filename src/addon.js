@@ -1404,6 +1404,18 @@ async function tryExtractFromCandidate(
     // 6. Pick best text track, full extract
     const best = trackEnum.pickBestTrack(enumRes.textTracks, { sourceLang })
     if (!best) { log('EMBED_NO_BEST', ''); return { ok: false, reason: 'no_best_track' } }
+    // === RAM guard (Render free tier = 512MB) ===
+    // matroska stream + Gemini batches can spike RSS hard. If memory is
+    // already near the limit when a NEW extraction would start, decline
+    // gracefully — NO skip marker (low_memory isn't in the placeholder-kind
+    // map) so the next request retries when memory has freed. NOT 503 —
+    // that triggers AndroidTV playback restart (#2292 trap).
+    const RAM_LIMIT_MB = Number(process.env.EMBED_MEM_LIMIT_MB) || 400
+    const rssMB = process.memoryUsage().rss / 1024 / 1024
+    if (rssMB > RAM_LIMIT_MB) {
+      log('EMBED_MEM_SKIP', `rss=${rssMB.toFixed(0)}MB > ${RAM_LIMIT_MB}MB — declining extract, retry next request`)
+      return { ok: false, reason: 'low_memory' }
+    }
     log('EMBED_EXTRACT_START', `track ${best.id} ${best.codec} lang=${best.lang}`)
     const ex = await extract.extractSrtFromUrl(fileUrl, {
       trackNumber: best.id,
@@ -1614,6 +1626,13 @@ async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, source
     // Step 3: Extract subtitle via streaming parse. Respect user's
     // configured cap (default 4GB now).
     const maxBytes = getEmbedMaxBytes(userConfig)
+    // RAM guard (same as main path — Render 512MB).
+    const RAM_LIMIT_MB_H = Number(process.env.EMBED_MEM_LIMIT_MB) || 400
+    const rssMB_H = process.memoryUsage().rss / 1024 / 1024
+    if (rssMB_H > RAM_LIMIT_MB_H) {
+      log('HYBRID_EMBED_MEM_SKIP', `rss=${rssMB_H.toFixed(0)}MB > ${RAM_LIMIT_MB_H}MB — declining, retry next request`)
+      return { ok: false, reason: 'low_memory' }
+    }
     log('HYBRID_EMBED_EXTRACT_START', `track ${best.id} ${best.codec} lang=${best.lang}`)
     const ex = await extract.extractSrtFromUrl(directUrl, {
       trackNumber: best.id,
