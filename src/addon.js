@@ -3111,9 +3111,17 @@ function buildAddonForConfig(userConfig) {
           .catch(() => {})
         log('PARTIAL_WRITE', `${prefix.length}-cue prefix cached (translation in progress)`)
       }
+      // Cross-episode glossary (#37) — for SERIES, load the per-imdbId terms
+      // store so the prompt enforces "Ichigo stays Ichigo / Bankai stays Bankai"
+      // across episodes. Movies skip (no cross-episode dimension). Header is
+      // null when there's no history yet → zero prompt overhead for new series.
+      const _glossary = require('./translation/glossary')
+      const _glossaryTerms = parsed.kind === 'series' ? await _glossary.loadGlossary(parsed.imdbId) : []
+      const _glossaryHeader = _glossary.buildGlossaryHeader(_glossaryTerms)
+      if (_glossaryHeader) log('GLOSSARY_INJECT', `${_glossaryTerms.length} terms for ${parsed.imdbId}`)
       const translatedRaw = await tx.translateBlocks(blocks, (done, total) => {
         if (done === total || done % 5 === 0) log('TRANSLATING', `${done}/${total} batches (src=${actualSourceLang})`)
-      }, onPartial)
+      }, onPartial, _glossaryHeader)
 
       // Second strip pass (output side) — Gemini occasionally re-introduces
       // tags even when input had none (e.g. wrapping the translated text in
@@ -3139,6 +3147,19 @@ function buildAddonForConfig(userConfig) {
       log('TRANSLATED', `${translated.length} blocks in ${dt}s`)
 
       const outSrt = repairTurkishMojibake(rebuildSrt(translated))
+
+      // Update glossary (#37): extract proper nouns from the final translation
+      // and merge into the per-series store so the NEXT episode's translation
+      // sees the established terms. SERIES only. Non-fatal on error.
+      if (parsed.kind === 'series') {
+        try {
+          const _newTerms = _glossary.extractTermsFromSrt(outSrt)
+          if (_newTerms.length) {
+            await _glossary.updateGlossary(parsed.imdbId, _newTerms)
+            log('GLOSSARY_UPDATE', `${_newTerms.length} terms extracted from ${canonicalId}`)
+          }
+        } catch (_) { /* glossary failure is non-fatal */ }
+      }
 
       // CRITICAL: do NOT cache partial failures. Caching a broken
       // EN+TR mix means every subsequent request serves the SAME

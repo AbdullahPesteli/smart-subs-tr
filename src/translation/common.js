@@ -25,7 +25,7 @@ If a line is just music notation (♪), an action (*sighs*), or noise — transl
 // continuity (formal/informal register, character voice, recurring proper
 // nouns) across batch boundaries. The model is explicitly told NOT to
 // retranslate the context lines — only use them for tone reference.
-function USER_PROMPT(block, prevContext) {
+function USER_PROMPT(block, prevContext, glossaryHeader) {
   // CRITICAL FIX: prevContext was treated as a string here (prevContext.trim())
   // but is actually an object {source, translation}. The .trim() call threw
   // "prevContext.trim is not a function" on EVERY batch with context enabled
@@ -43,7 +43,11 @@ TRANSLATION: ${prevContext.translation || '(not yet translated — match registe
 --- LINES TO TRANSLATE NOW ---
 `
     : ''
-  return `${contextHeader}Translate the following subtitle lines. Return ONLY the translated lines with the same [N] indices and ${LINE_SEP.trim()} separators.\n\n${block}`
+  // Cross-episode glossary (#37) — caller-provided pre-formatted string of
+  // proper nouns / special terms to preserve verbatim for series consistency.
+  // Empty / null when there's no history yet (zero prompt overhead).
+  const glossary = (glossaryHeader && typeof glossaryHeader === 'string') ? glossaryHeader : ''
+  return `${glossary}${contextHeader}Translate the following subtitle lines. Return ONLY the translated lines with the same [N] indices and ${LINE_SEP.trim()} separators.\n\n${block}`
 }
 
 function chunkArray(arr, size) {
@@ -170,10 +174,10 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
   // Configurable via cfg.mismatchRetries (0-3, default 2).
   const MISMATCH_RETRIES = Math.max(0, Math.min(3, cfg.mismatchRetries ?? 2))
 
-  async function translateOneBatch(lines, label, prevContext) {
+  async function translateOneBatch(lines, label, prevContext, glossaryHeader) {
     return withRetry(async () => {
       const input = buildBatchInput(lines)
-      const text = await callModel({ system, prompt: USER_PROMPT(input, prevContext) })
+      const text = await callModel({ system, prompt: USER_PROMPT(input, prevContext, glossaryHeader) })
       const out = parseBatchOutput(text, lines.length)
       if (!out) throw new Error(`Line count mismatch (expected ${lines.length})`)
       for (let i = 0; i < out.length; i++) {
@@ -197,7 +201,7 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
   function makeChunks(blocks) { return chunkArray(blocks, batchSize) }
 
   // Original entrypoint — full translation, returns blocks + telemetry.
-  async function translateBlocks(blocks, onProgress, onPartial) {
+  async function translateBlocks(blocks, onProgress, onPartial, glossaryHeader) {
     if (!blocks || blocks.length === 0) {
       return { blocks: [], failedIndices: [], stats: { batches: 0, successes: 0, failures: 0 } }
     }
@@ -229,7 +233,7 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
         }
         const label = `${providerName} batch ${i + 1}/${chunks.length} (${lines.length} lines${prevContext?.translation ? ', +ctx' : prevContext?.source ? ', +src-ctx' : ''})`
         try {
-          const translated = await translateOneBatch(lines, label, prevContext)
+          const translated = await translateOneBatch(lines, label, prevContext, glossaryHeader)
           results[i] = chunks[i].map((b, j) => ({ ...b, text: translated[j] || b.text, _ok: true }))
           successes += 1
         } catch (err) {
@@ -287,7 +291,7 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
           : null
         const label = `${providerName} retry batch ${i + 1} (${lines.length} lines${prevContext ? ', +src-ctx' : ''})`
         try {
-          const translated = await translateOneBatch(lines, label, prevContext)
+          const translated = await translateOneBatch(lines, label, prevContext, glossaryHeader)
           results.push({ chunkIndex: i, blocks: chunk.map((b, j) => ({ ...b, text: translated[j] || b.text, _ok: true })) })
           successes += 1
         } catch (err) {
