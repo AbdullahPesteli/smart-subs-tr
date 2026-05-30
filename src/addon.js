@@ -1227,7 +1227,14 @@ async function tryExtractFromCandidate(
     // match and skip the shortcut — fall through to the per-file check below.
     const earlyVideoFiles = (found.torrent.files || []).filter(f => /\.(mkv|mp4|avi|m4v|webm)$/i.test(f.path || ''))
     const earlyMultiFile = earlyVideoFiles.length > 1 || found.matchedFileIdx != null
-    if (!earlyMultiFile && infoHash && await cache.existsInHashCache(infoHash, null, targetLang, cacheTag)) {
+    // STRONGER semantic gate: movie-key (fileIdx=null) is episode-AGNOSTIC, so
+    // a phase-1 matcher that hasn't yet populated torrent.files would let it
+    // through for a series request (confirmed bug: E1==E2 byte-identical in
+    // cache after the structural gate alone). Restrict the early shortcut to
+    // genuine MOVIES — for series we always defer to the per-file check after
+    // getTorrentInfo, even at the cost of one extra API call.
+    const movieKeySafe = parsed.kind === 'movie' && !earlyMultiFile
+    if (movieKeySafe && infoHash && await cache.existsInHashCache(infoHash, null, targetLang, cacheTag)) {
       const sharedSrt = await cache.readFromHashCache(infoHash, null, targetLang, cacheTag)
       if (sharedSrt) {
         await cache.writeToCache(canonicalId, targetLang, sharedSrt, embeddedTag,
@@ -1465,7 +1472,10 @@ async function tryExtractFromCandidate(
         // (confirmed bug: E1==E2 byte-identical). Multi-file → write the
         // per-file (infohash:fileIdx) key ONLY.
         const isMultiFile = videos.length > 1 || found.matchedFileIdx != null
-        if (!isMultiFile) {
+        // Movie-key only for MOVIES — never for series (the per-file key always
+        // disambiguates, the movie-key would leak across episodes if any code
+        // path ever read it ungated. Semantic + structural gates together.)
+        if (parsed.kind === 'movie' && !isMultiFile) {
           await cache.writeToHashCache(infoHash, null, targetLang, outSrt, cacheTag,
             { kind: 'AI', source: 'embedded', codec: ex.codec, trackLang: ex.language,
               firstSeenCanonicalId: canonicalId, fileIdx: null })
@@ -1660,12 +1670,13 @@ async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, source
         // Episode-correctness: movie-key (fileIdx=null) only for single-file
         // (fileIdx == null). Multi-file (specific fileIdx) → per-file key only,
         // so a season pack never serves one episode's subs for another.
-        if (fileIdx == null) {
+        // Movie-key only for MOVIES (same semantic gate as the main path).
+        if (parsed.kind === 'movie' && fileIdx == null) {
           await cache.writeToHashCache(infoHash, null, targetLang, outSrt, cacheTag, {
             kind: 'AI', source: 'embedded', codec: ex.codec, trackLang: ex.language,
             firstSeenCanonicalId: canonicalId, fileIdx: null, via: 'hybrid',
           })
-        } else {
+        } else if (fileIdx != null) {
           await cache.writeToHashCache(infoHash, fileIdx, targetLang, outSrt, cacheTag, {
             kind: 'AI', source: 'embedded', codec: ex.codec, trackLang: ex.language,
             firstSeenCanonicalId: canonicalId, fileIdx, via: 'hybrid',
@@ -2331,7 +2342,10 @@ function buildAddonForConfig(userConfig) {
           const probes = []
           if (speculativeFileIdx != null) {
             probes.push({ idx: speculativeFileIdx, label: `file-key fileIdx=${speculativeFileIdx}` })
-          } else {
+          } else if (parsed.kind === 'movie') {
+            // Movie-key fallback ONLY for movies. For series with unknown
+            // fileIdx we'd rather miss the cross-user cache than risk serving
+            // a different episode's subs from the same infohash.
             probes.push({ idx: null, label: 'movie-key' })
           }
 
