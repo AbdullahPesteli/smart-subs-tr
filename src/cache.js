@@ -498,6 +498,18 @@ async function existsByFilename(filename) {
   catch (_) { return false }
 }
 
+// Read just the metadata sidecar for a filename. Used by the /cache long-poll
+// to distinguish FINAL writes from progressive partials (partial-delivery sets
+// partial:true; final writes omit it). Upstash-only — disk-mode dev returns
+// null and the long-poll simply falls to its timeout (acceptable, no
+// functional regression in production where USE_UPSTASH is true).
+async function readMetaByFilename(filename) {
+  if (USE_UPSTASH) {
+    try { return await upstash.get(CACHE_KEY_PREFIX + filename + ':meta') } catch (_) { return null }
+  }
+  return null
+}
+
 module.exports = {
   CACHE_DIR,
   USE_UPSTASH,
@@ -522,6 +534,7 @@ module.exports = {
   // have to reverse-engineer the (stremioId, lang, extra) tuple from a
   // raw filename. Just looks up the storage by exact name.
   readByFilename,
+  readMetaByFilename,
   existsByFilename,
   // Cross-user content-hash cache (MKV embed shared across users)
   buildHashCacheKey,

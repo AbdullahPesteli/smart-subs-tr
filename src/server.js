@@ -1449,15 +1449,51 @@ app.use('/cache', (req, res, next) => {
   // old fs.access/fs.readFile path) wouldn't see Upstash-stored SRTs and
   // would always serve placeholders even though real content was cached.
   ;(async () => {
-    const srt = await require('./cache').readByFilename(filename).catch(() => null)
+    const cacheMod = require('./cache')
+    let srt = await cacheMod.readByFilename(filename).catch(() => null)
+    let meta = srt != null ? await cacheMod.readMetaByFilename(filename).catch(() => null) : null
+    const isEmbed = /_embedded(_[a-z0-9-]+_\d+)?\.srt$/.test(filename)
+    // === LONG-POLL FIRST-FETCH (catalog only) ===
+    // KSPlayer/Omni (and Stremio Android) fetch a subtitle URL ONCE and never
+    // re-ask (issue #1516 + KSPlayer SubtitleDataSouce: parts cached in memory,
+    // no re-fetch). For catalog translations (~10-30s) we HOLD the client's
+    // HTTP fetch open up to LONG_POLL_TIMEOUT_MS — when the FINAL translation
+    // lands inside that window, the FIRST fetch returns the COMPLETE SRT and
+    // no kapat-aç is needed (the actual user demand; the platform doesn't
+    // support push, but the player WILL wait on its own single fetch). Embed
+    // (~7min) skips this — exceeds any client timeout, falls through to
+    // placeholder + the existing prewarm/recency path.
+    // We treat content as "ready" only when meta.partial !== true; the
+    // progressive partial-delivery system may write growing prefixes to the
+    // same key, but we want the FINAL to early-exit (partial is acceptable
+    // fallback at timeout — still better than placeholder).
+    if (!isEmbed && (srt == null || (meta && meta.partial === true))) {
+      let aborted = false
+      req.on('close', () => { aborted = true })
+      const LONG_POLL_TIMEOUT_MS = 22000  // under typical 30s client/edge timeout
+      const POLL_INTERVAL_MS = 500
+      const deadline = Date.now() + LONG_POLL_TIMEOUT_MS
+      while (Date.now() < deadline && !aborted) {
+        await new Promise(r => setTimeout(r, POLL_INTERVAL_MS))
+        if (aborted) return
+        srt = await cacheMod.readByFilename(filename).catch(() => null)
+        meta = srt != null ? await cacheMod.readMetaByFilename(filename).catch(() => null) : null
+        if (srt != null && !(meta && meta.partial === true)) break  // FINAL landed
+      }
+      if (aborted) return
+      if (srt != null) {
+        console.log(`[LONG_POLL] ${filename}: ${meta && meta.partial ? 'partial' : 'final'} after wait`)
+      }
+    }
     if (srt == null) {
-      // Cache miss → serve placeholder. no-store so client re-fetches
-      // each time and picks up real content once it lands.
+      // Cache miss (or long-poll timed out with no content) → placeholder. The
+      // partial-delivery system may fill the key between requests; a re-open
+      // picks up whatever has landed by then.
       res.setHeader('Access-Control-Allow-Origin', '*')
       res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8')
       res.setHeader('Cache-Control', 'no-store')
       let kind = 'translating'
-      if (/_embedded(_[a-z0-9-]+_\d+)?\.srt$/.test(filename)) kind = 'extracting'
+      if (isEmbed) kind = 'extracting'
       return res.send('﻿' + buildPlaceholderSrt(kind))
     }
     res.setHeader('Access-Control-Allow-Origin', '*')
