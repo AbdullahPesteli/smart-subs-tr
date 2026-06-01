@@ -40,6 +40,20 @@ const PRIORITY_ORDER = [
   'jimaku',
 ]
 
+// Minimum cue count for a result to be accepted as a REAL subtitle. A 2-3 cue
+// result is a stub: a signs-only track, an incomplete/aborted upload, or a
+// BOM-only placeholder file. Production finding: an OpenSubtitles 3-cue stub
+// would satisfy `result?.srtText` and STOP the provider chain — so SubDL /
+// Wyzie / Gestdown (which had the real 1200-cue sub) were never tried, and the
+// user got a 3-line "subtitle" for a full episode (or a 3-cue source that
+// translated to nothing useful). Mirrors the smart-skip floor in addon.js.
+const MIN_SOURCE_CUES = 5
+function countCues(srt) {
+  if (!srt || typeof srt !== 'string') return 0
+  const m = srt.match(/\d{1,2}:\d{2}:\d{2}[,.]\d{3}\s*-->/g)
+  return m ? m.length : 0
+}
+
 function buildDispatcher(cfg) {
   const subCfg = cfg._providers?.subtitle || {}
 
@@ -71,6 +85,7 @@ function buildDispatcher(cfg) {
   async function fetchAny(opts) {
     const { type, imdbId, season, episode, hideSDH, sourceLang, filenameHint, releaseName, moviehash, moviebytesize, tmdbId } = opts
     let lastErr
+    let weakStub = null  // best sub-floor result seen; used only if nothing better exists
     for (const slot of enabled) {
       try {
         const hintInfo = releaseName ? ` (releaseHint="${releaseName.slice(0, 60)}")` : ''
@@ -105,7 +120,17 @@ function buildDispatcher(cfg) {
           tmdbId: tmdbId || null,
         })
         if (result?.srtText) {
-          console.log(`[SUB] ${slot.id} returned ${result.srtText.length} chars (lang=${result.language || '?'}${result.releaseMatched ? ', releaseMatched=true' : ''})`)
+          // Min-cue floor (Gap 3): a stub must NOT stop the chain — otherwise an
+          // OS 3-cue stub blocks SubDL/Wyzie/Gestdown which may carry the real
+          // sub. Skip sub-floor results and keep trying; only fall back to the
+          // best stub if literally nothing better exists anywhere.
+          const cueCount = countCues(result.srtText)
+          if (cueCount < MIN_SOURCE_CUES) {
+            console.log(`[SUB] ${slot.id} returned only ${cueCount} cue(s) (<${MIN_SOURCE_CUES}, likely stub/signs-only) — trying next provider`)
+            if (!weakStub) weakStub = result
+            continue
+          }
+          console.log(`[SUB] ${slot.id} returned ${result.srtText.length} chars, ${cueCount} cues (lang=${result.language || '?'}${result.releaseMatched ? ', releaseMatched=true' : ''})`)
           return result
         }
         console.log(`[SUB] ${slot.id} returned null; trying next`)
@@ -115,6 +140,10 @@ function buildDispatcher(cfg) {
       }
     }
     if (lastErr) console.error(`[SUB] All sources exhausted, last error: ${lastErr.message}`)
+    // Only a stub anywhere → return it rather than nothing (preserves prior
+    // behavior for the all-stubs case; the fix is that a stub no longer BLOCKS
+    // a real sub from a later provider).
+    if (weakStub) { console.log(`[SUB] all providers sub-floor; returning best stub (${countCues(weakStub.srtText)} cues)`); return weakStub }
     return null
   }
 

@@ -2770,6 +2770,25 @@ function buildAddonForConfig(userConfig) {
       const filenameHint = releaseHint?.filename || null
       const releaseName = releaseHint?.releaseName || null
 
+      // IMDB-id REROUTE (live-confirmed #1 discovery failure). Third-party
+      // catalog addons (Torrentio/AIOStreams/StremThru/anime addons) often send
+      // a NON-CANONICAL imdb id. Subtitle providers return ZERO for the wrong
+      // id, so we'd abort with no_source even though subs exist under the
+      // canonical id (reproduced: Bleach TYBW tt14112512→tt14986406 = 0→18 subs;
+      // Solo Leveling S2 season-id fragmentation = 0→24). Cinemeta resolves the
+      // canonical id — ROUTE THE SUBTITLE QUERY to it. Cache keys stay on the
+      // Stremio-sent id (canonicalId) so re-requests still hit. Await the
+      // already-in-flight origin lookup (bounded 4s) so the hint is ready — this
+      // also fixes the cold-cache "tmdbId/moviehash null in smart-skip" gap.
+      await Promise.race([originPromise, new Promise(r => setTimeout(r, 4000))]).catch(() => {})
+      const resolvedImdbId = (originRes && originRes.canonicalImdbId
+        && originRes.canonicalImdbId !== parsed.imdbId)
+        ? originRes.canonicalImdbId
+        : parsed.imdbId
+      if (resolvedImdbId !== parsed.imdbId) {
+        log('IMDB_REROUTE', `subtitle query ${parsed.imdbId} → ${resolvedImdbId} (cinemeta canonical) — cache key stays ${parsed.imdbId}`)
+      }
+
       // 3a. SMART SKIP: try target-language fetch first. If human-made
       // Turkish subtitles already exist, skip AI translation entirely —
       // saves cost + time AND quality is usually higher than machine
@@ -2814,7 +2833,7 @@ function buildAddonForConfig(userConfig) {
           // — accelerates Saltburn→Re Zero class matching. Both falsy
           // values are tolerated by the dispatcher.
           const sharedFetchArgs = {
-            type: parsed.kind, imdbId: parsed.imdbId,
+            type: parsed.kind, imdbId: resolvedImdbId,
             season: parsed.season, episode: parsed.episode,
             hideSDH: userConfig.hideSDH !== false,
             sourceLang: targetLang, filenameHint, releaseName,
@@ -2959,7 +2978,7 @@ function buildAddonForConfig(userConfig) {
       const tryFetch = async (tryLang) => {
         try {
           const r = await getSubtitle().fetchSubtitle({
-            type: parsed.kind, imdbId: parsed.imdbId,
+            type: parsed.kind, imdbId: resolvedImdbId,
             season: parsed.season, episode: parsed.episode,
             hideSDH: userConfig.hideSDH !== false,
             sourceLang: tryLang,
@@ -3036,7 +3055,11 @@ function buildAddonForConfig(userConfig) {
       // id, and the wide fan-out then just burns ~13s confirming there's no
       // sub in any of 11 languages. STAGE 0+1 (user sourceLang + detected
       // origin) already covered the realistic cases; fail fast instead.
-      const skipWideFanout = originRes && originRes.cinemetaResolved === false
+      // Only fail-fast on a Cinemeta-unknown title when the user's source lang
+      // is English (where STAGE 1 already covered the realistic case). For a
+      // non-English source lang the wide fan-out is the only path that can find
+      // the sub, so don't skip it. (Gap 4 refinement.)
+      const skipWideFanout = originRes && originRes.cinemetaResolved === false && sourceLang === 'en'
       if (!enSrt && skipWideFanout) {
         log('FETCH_WIDE_SKIP', `${parsed.imdbId}: Cinemeta unknown title — skipping STAGE 2 wide fan-out (fail-fast)`)
       }
