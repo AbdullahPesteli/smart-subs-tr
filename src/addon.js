@@ -1439,17 +1439,36 @@ async function tryExtractFromCandidate(
       return { ok: false, reason: 'low_memory' }
     }
     log('EMBED_EXTRACT_START', `track ${best.id} ${best.codec} lang=${best.lang}`)
-    const ex = await extract.extractSrtFromUrl(fileUrl, {
-      trackNumber: best.id,
-      sourceLang,
-      maxBytes,  // ← propagate user-configurable cap (was DEFAULT_MAX_BYTES=3GB)
-      onProgress: (b) => {
-        // Log every ~50MB to keep noise down
-        if (Math.floor(b / (50 * 1024 * 1024)) > Math.floor((b - 1024 * 1024) / (50 * 1024 * 1024))) {
-          log('EMBED_PROGRESS', `${(b / 1024 / 1024).toFixed(0)} MB downloaded`)
-        }
-      },
-    })
+    // ⚡ FAST PATH (ffmpeg): Range-fetch ONLY the subtitle stream's scattered
+    // bytes (ffmpeg reads the MKV index, skips video/audio) → ~5-25s vs the
+    // matroska-subtitles streaming path's ~120s. Fitting under the long-poll
+    // window is what lets the embed subtitle appear IN PLACE (no kapat-aç),
+    // exactly like catalog. Falls through to the streaming extractor on any
+    // failure (binary missing, image-only, timeout).
+    let ex = null
+    try {
+      const ff = require('./mkv/subtitle-extract-ffmpeg')
+      const lang3 = (typeof LANG_ISO3 === 'object' && LANG_ISO3[sourceLang]) ? LANG_ISO3[sourceLang] : sourceLang
+      const tFf = Date.now()
+      const ffRes = await ff.extractSubtitleViaFfmpeg(fileUrl, { lang: lang3, timeoutMs: 40000 })
+      if (ffRes?.srtText) {
+        ex = { ok: true, srt: ffRes.srtText, cueCount: (ffRes.srtText.match(/-->/g) || []).length, bytesDownloaded: 0, elapsedMs: Date.now() - tFf, via: 'ffmpeg' }
+        log('EMBED_FFMPEG_OK', `${ex.cueCount} cues in ${(ex.elapsedMs / 1000).toFixed(1)}s (ffmpeg fast-path, lang=${ffRes.lang || '?'})`)
+      }
+    } catch (ffErr) { log('EMBED_FFMPEG_ERR', ffErr.message) }
+    if (!ex) {
+      ex = await extract.extractSrtFromUrl(fileUrl, {
+        trackNumber: best.id,
+        sourceLang,
+        maxBytes,  // ← propagate user-configurable cap (was DEFAULT_MAX_BYTES=3GB)
+        onProgress: (b) => {
+          // Log every ~50MB to keep noise down
+          if (Math.floor(b / (50 * 1024 * 1024)) > Math.floor((b - 1024 * 1024) / (50 * 1024 * 1024))) {
+            log('EMBED_PROGRESS', `${(b / 1024 / 1024).toFixed(0)} MB downloaded`)
+          }
+        },
+      })
+    }
     if (!ex.ok) {
       log('EMBED_EXTRACT_FAIL', ex.message)
       errLog?.recordWarning('embed-extract',
