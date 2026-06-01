@@ -1902,6 +1902,17 @@ function parseStremioId(rawId) {
       raw: rawId,
     }
   }
+  // MyAnimeList ids from anime catalog addons: "mal:50265:1" (episode) or
+  // "mal:50265:2:5" (season:episode). Mapped to imdb via mapMalToImdb (Jikan
+  // title → Cinemeta search). Without this, MAL ids fell through to null →
+  // empty subtitles → "no external subtitle available" (e.g. Spy x Family).
+  if (rawId.startsWith('mal:')) {
+    const p = rawId.split(':')
+    let season = 1, episode = null
+    if (p.length >= 4) { season = Number(p[2]); episode = Number(p[3]) }
+    else if (p.length === 3) { episode = Number(p[2]) }
+    return { kind: 'mal', malId: p[1], season, episode, raw: rawId }
+  }
   const parts = rawId.split(':')
   const imdbId = parts[0]
   if (!/^tt\d+$/i.test(imdbId)) return null
@@ -2180,6 +2191,61 @@ async function mapKitsuToImdb(parsed) {
   }
 }
 
+// MyAnimeList → IMDB mapping. Anime catalog addons emit "mal:<malId>:<ep>"
+// (or ":<season>:<ep>"). Jikan (the MAL API) gives the canonical title; we
+// resolve it to imdb via the SAME Cinemeta search the kitsu path uses. Without
+// this every MAL-id anime returned ZERO subtitles (reproduced live: Spy x Family
+// mal:50265:1 → empty → "no external subtitle available"). Mirrors
+// mapKitsuToImdb Strategy 2.
+const MAL_CACHE = new Map() // malId::ep → { imdbId, type, negativeUntil? }
+const MAL_NEGATIVE_TTL_MS = 5 * 60 * 1000
+async function mapMalToImdb(parsed) {
+  const cacheKey = `${parsed.malId}::${parsed.episode ?? ''}`
+  const cached = MAL_CACHE.get(cacheKey)
+  if (cached) {
+    if (cached.imdbId) {
+      return { kind: cached.type === 'movie' ? 'movie' : 'series', imdbId: cached.imdbId, season: parsed.season || 1, episode: parsed.episode || 1, raw: parsed.raw }
+    }
+    if (cached.negativeUntil && Date.now() < cached.negativeUntil) return null
+    MAL_CACHE.delete(cacheKey)
+  }
+  try {
+    const { safeFetch } = require('./safe-fetch')
+    const res = await safeFetch(`https://api.jikan.moe/v4/anime/${encodeURIComponent(parsed.malId)}`,
+      {}, { provider: 'jikan', timeoutMs: 8000, allowAnyPublicHost: true }).catch(() => null)
+    if (res && res.ok) {
+      const json = await res.json()
+      const a = json?.data || {}
+      const titles = [
+        a.title_english,
+        a.title,
+        ...(Array.isArray(a.titles) ? a.titles.map(t => t?.title) : []),
+      ].filter(Boolean)
+      for (const title of titles) {
+        const found = await cinemetaSearchToImdb(title)
+        if (found?.imdbId) {
+          MAL_CACHE.set(cacheKey, { imdbId: found.imdbId, type: found.type })
+          log('MAL_MAP_TITLE', `mal:${parsed.malId} "${title}" → ${found.imdbId} via Cinemeta search (${found.type})`)
+          return {
+            kind: found.type === 'movie' ? 'movie' : 'series',
+            imdbId: found.imdbId,
+            season: parsed.season || 1,
+            episode: parsed.episode || 1,
+            raw: parsed.raw,
+          }
+        }
+      }
+      log('MAL_MAP_NO_CINEMETA', `mal:${parsed.malId} titles [${titles.slice(0, 2).join(', ')}] → no Cinemeta match`)
+    }
+    MAL_CACHE.set(cacheKey, { negativeUntil: Date.now() + MAL_NEGATIVE_TTL_MS })
+    return null
+  } catch (err) {
+    log('MAL_MAP_ERR', `mal:${parsed.malId}: ${err.message}`)
+    MAL_CACHE.set(cacheKey, { negativeUntil: Date.now() + MAL_NEGATIVE_TTL_MS })
+    return null
+  }
+}
+
 function buildAddonForConfig(userConfig) {
   const v = validateForRuntime(userConfig)
   const targetLang = userConfig.targetLang || 'tr'
@@ -2284,6 +2350,22 @@ function buildAddonForConfig(userConfig) {
       }
       parsed = mapped
       log('KITSU_MAPPED', `${id} → ${parsed.imdbId} S${parsed.season || '-'}E${parsed.episode || '-'}`)
+    }
+
+    // MyAnimeList ids ("mal:50265:1") from anime catalog addons — map to imdb
+    // (Jikan title → Cinemeta), mirroring kitsu. Without this MAL-id anime
+    // returned empty → "no external subtitle available" (reproduced: Spy x Family).
+    if (parsed.kind === 'mal') {
+      const mapped = await mapMalToImdb(parsed)
+      if (!mapped) {
+        log('SKIP', `mal mapping failed for ${id}`)
+        return {
+          subtitles: [buildPlaceholderEntry({ canonicalId: id, targetLang, baseUrl, kind: 'kitsu_unmapped' })],
+          cacheMaxAge: 300,
+        }
+      }
+      parsed = mapped
+      log('MAL_MAPPED', `${id} → ${parsed.imdbId} S${parsed.season || '-'}E${parsed.episode || '-'}`)
     }
 
     // Selin #1 fix: build a canonical cache id from the resolved parsed
@@ -3686,6 +3768,7 @@ module.exports = {
   buildAddonForConfig,
   parseStremioId,
   mapKitsuToImdb,
+  mapMalToImdb,
   _internal: { KITSU_CACHE, prewarmNextEpisode },
   // Diagnostic helpers exposed so /:cfg/diag/probe can surface the
   // same Cinemeta/TMDB/hash decisions the addon uses internally. None
