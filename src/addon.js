@@ -1699,16 +1699,34 @@ async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, source
       return { ok: false, reason: 'low_memory' }
     }
     log('HYBRID_EMBED_EXTRACT_START', `track ${best.id} ${best.codec} lang=${best.lang}`)
-    const ex = await extract.extractSrtFromUrl(directUrl, {
-      trackNumber: best.id,
-      sourceLang,
-      maxBytes,
-      onProgress: (b) => {
-        if (Math.floor(b / (50 * 1024 * 1024)) > Math.floor((b - 1024 * 1024) / (50 * 1024 * 1024))) {
-          log('HYBRID_EMBED_PROGRESS', `${(b / 1024 / 1024).toFixed(0)} MB`)
-        }
-      },
-    })
+    // ⚡ FAST PATH (ffmpeg) — identical to the primary embed path: Range-fetch
+    // ONLY the subtitle stream's scattered bytes (~5-25s vs the streaming
+    // path's ~120s) so the result fits the long-poll window → in-place
+    // delivery, no kapat-aç. Falls through to the streaming extractor on any
+    // failure (binary missing, image-only, timeout).
+    let ex = null
+    try {
+      const ff = require('./mkv/subtitle-extract-ffmpeg')
+      const lang3 = (typeof LANG_ISO3 === 'object' && LANG_ISO3[sourceLang]) ? LANG_ISO3[sourceLang] : sourceLang
+      const tFf = Date.now()
+      const ffRes = await ff.extractSubtitleViaFfmpeg(directUrl, { lang: lang3, timeoutMs: 40000 })
+      if (ffRes?.srtText) {
+        ex = { ok: true, srt: ffRes.srtText, cueCount: (ffRes.srtText.match(/-->/g) || []).length, bytesDownloaded: 0, elapsedMs: Date.now() - tFf, via: 'ffmpeg' }
+        log('HYBRID_EMBED_FFMPEG_OK', `${ex.cueCount} cues in ${(ex.elapsedMs / 1000).toFixed(1)}s (ffmpeg fast-path, lang=${ffRes.lang || '?'})`)
+      }
+    } catch (ffErr) { log('HYBRID_EMBED_FFMPEG_ERR', ffErr.message) }
+    if (!ex) {
+      ex = await extract.extractSrtFromUrl(directUrl, {
+        trackNumber: best.id,
+        sourceLang,
+        maxBytes,
+        onProgress: (b) => {
+          if (Math.floor(b / (50 * 1024 * 1024)) > Math.floor((b - 1024 * 1024) / (50 * 1024 * 1024))) {
+            log('HYBRID_EMBED_PROGRESS', `${(b / 1024 / 1024).toFixed(0)} MB`)
+          }
+        },
+      })
+    }
     if (!ex.ok) {
       log('HYBRID_EMBED_EXTRACT_FAIL', ex.message)
       // If the failure is a size-cap rejection, surface visibly so user
