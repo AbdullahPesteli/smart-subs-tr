@@ -2789,7 +2789,10 @@ function buildAddonForConfig(userConfig) {
         if (EMBED_INFLIGHT.has(canonicalId)) {
           entries.push(buildSubtitleEntry({
             canonicalId, targetLang,
-            url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, embedTag),
+            // cache-bust: pending embed URL must differ from the eventual
+            // ready URL (same embedTag) so a reopened picker re-fetches on
+            // KSPlayer instead of being stuck on the placeholder (no kapat-aç).
+            url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, embedTag, Date.now()),
             suffix: 'embedded · hazırlanıyor',
           }))
           pendingEmbedHit = true
@@ -3543,7 +3546,10 @@ function buildAddonForConfig(userConfig) {
       log('TRANSLATION_DEFERRED', `${canonicalId} > ${TRANSLATION_GRACE_MS}ms, returning live URL (serves placeholder until cache lands)`)
       const liveEntry = buildSubtitleEntry({
         canonicalId, targetLang,
-        url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag),
+        // cache-bust: pending catalog (translating) URL must differ from the
+        // ready URL so a reopened picker re-fetches on KSPlayer once the
+        // translation lands — same kapat-aç fix as the pending embed entry.
+        url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag, Date.now()),
         kind: 'AI',
         source: 'hazırlanıyor',
       })
@@ -3553,7 +3559,8 @@ function buildAddonForConfig(userConfig) {
         const embedTag = cacheTag + EMBED_CACHE_SUFFIX
         entries.push(buildSubtitleEntry({
           canonicalId, targetLang,
-          url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, embedTag),
+          // cache-bust (see pending-embed note above): reopened picker re-fetches.
+          url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, embedTag, Date.now()),
           suffix: 'embedded · hazırlanıyor',
         }))
       }

@@ -309,17 +309,27 @@ async function readMetadata(stremioId, targetLang, extra) {
   } catch (_) { return null }
 }
 
-function getCacheUrl(stremioId, targetLang, baseUrl, extra) {
+function getCacheUrl(stremioId, targetLang, baseUrl, extra, cacheBust) {
   const key = buildCacheKey(stremioId, targetLang, extra)
   const base = (baseUrl || '').replace(/\/+$/, '')
+  // Optional cache-bust nonce → appended as &cb=. The /cache route reads ONLY
+  // the path filename + ?sig (cb is never parsed), so it serves the SAME
+  // underlying file — but to KSPlayer (Omni's iOS player) a different URL is a
+  // different subtitleID = empty parts = RE-FETCH. That is the ONLY way a
+  // reopened picker pulls freshly-ready content on iOS, where KSPlayer never
+  // re-fetches a URL it has already loaded once. Used for the "hazırlanıyor"
+  // live-URL entries so reopening the subtitle list (no kapat-aç) grabs the
+  // real subtitle the moment extraction/translation lands. Ready/stable
+  // entries pass no nonce so they cache normally.
+  const cb = cacheBust ? `&cb=${encodeURIComponent(cacheBust)}` : ''
   // Lazy-load secret-store so the cache module stays usable in tests that
   // don't need signing (and don't want to create the master.key file).
   try {
     const secretStore = require('./secret-store')
     const sig = secretStore.signCacheKey(key)
-    return `${base}/cache/${key}?sig=${sig}`
+    return `${base}/cache/${key}?sig=${sig}${cb}`
   } catch (_) {
-    return `${base}/cache/${key}`
+    return cacheBust ? `${base}/cache/${key}?cb=${encodeURIComponent(cacheBust)}` : `${base}/cache/${key}`
   }
 }
 

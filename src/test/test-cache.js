@@ -80,6 +80,22 @@ function test_url_trailing_slash_handled() {
   console.log('  ✓ trailing slash in baseUrl handled')
 }
 
+function test_url_cache_bust() {
+  // Pending "hazırlanıyor" entries pass a nonce so each /subtitles response
+  // yields a fresh URL → KSPlayer (Omni) treats it as a new subtitleID and
+  // re-fetches on reopen (the kapat-aç fix). The nonce comes AFTER ?sig, the
+  // /cache route ignores it, and path+sig stay identical to the stable URL —
+  // so it serves the SAME underlying file.
+  const stable = cache.getCacheUrl('tt1234567:1:1', 'tr', 'http://localhost:7000', 'x_embedded')
+  const busted1 = cache.getCacheUrl('tt1234567:1:1', 'tr', 'http://localhost:7000', 'x_embedded', 1000)
+  const busted2 = cache.getCacheUrl('tt1234567:1:1', 'tr', 'http://localhost:7000', 'x_embedded', 2000)
+  assert.ok(/\?sig=[a-f0-9]{32}&cb=1000$/.test(busted1), `expected &cb suffix after sig, got ${busted1}`)
+  assert.notStrictEqual(busted1, busted2, 'different nonces must yield different URLs (forces re-fetch)')
+  assert.strictEqual(busted1.split('&cb=')[0], stable, 'path+sig identical to the stable URL — cb is purely additive')
+  assert.ok(!/[?&]cb=/.test(stable), 'ready/stable URL carries no cb (caches normally)')
+  console.log('  ✓ cache-bust nonce appends &cb after sig, same underlying file')
+}
+
 async function test_delete() {
   const id = 'tt8888888'
   const lang = 'tr'
@@ -119,6 +135,7 @@ async function run() {
   await test_write_then_exists_then_read()
   test_url_construction()
   test_url_trailing_slash_handled()
+  test_url_cache_bust()
   await test_delete()
   await test_different_langs_isolated()
   await test_different_extras_isolated()
