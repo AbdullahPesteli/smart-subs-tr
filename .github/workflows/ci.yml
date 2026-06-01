@@ -71,3 +71,23 @@ jobs:
           fi
       - name: Run live HTTP smoke (public-only, no real cfg)
         run: node src/test/smoke-live-http.js
+
+  lab-screenshots:
+    name: Subtitle Lab screenshots (visual artifacts)
+    # Renders the visual subtitle-picker/rendering playground headlessly and
+    # uploads the PNGs as build artifacts, so every commit's UX can be eyeballed
+    # without a device. Independent of the other jobs (never blocks a merge).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: browser-actions/setup-chrome@v1
+        id: setup-chrome
+      - name: Render lab scenarios
+        run: CHROME="${{ steps.setup-chrome.outputs.chrome-path }}" bash src/test/lab-shoot.sh "$GITHUB_WORKSPACE/lab-shots"
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: subtitle-lab-screenshots
+          path: lab-shots/
+          if-no-files-found: warn

@@ -671,6 +671,17 @@ app.get('/logo.svg', (req, res) => {
   res.sendFile(path.join(__dirname, '..', 'public', 'logo.svg'))
 })
 
+// Subtitle Lab — a self-contained visual playground for the subtitle picker +
+// rendering behavior (simulated Omni/KSPlayer + Stremio picker). Lets us (and
+// the user) load each scenario, tweak label/lang/SRT, watch cues render on a
+// simulated clock, and see the in-place long-poll swap. No creds, no network.
+// Open at /lab or /subtitle-lab.html (also screenshotted headlessly in tests).
+app.get(['/lab', '/subtitle-lab.html'], (req, res) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8')
+  res.setHeader('Cache-Control', 'no-store')
+  res.sendFile(path.join(__dirname, '..', 'public', 'subtitle-lab.html'))
+})
+
 // Placeholder/status SRTs — generated on-the-fly so the addon can drop a
 // "we're working on it" entry into the Stremio subtitle picker instead
 // of returning an empty subtitles[] (which Stremio renders as nothing
