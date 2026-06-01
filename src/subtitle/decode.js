@@ -24,6 +24,16 @@ function countBad(s, limit = 5000) {
 function decodeSubtitleBuffer(buf) {
   if (!buf || buf.length === 0) return ''
 
+  // Gzip FILE BODY: OpenSubtitles CDN links sometimes serve a .srt.gz body
+  // (an actual gzip-compressed file, NOT Content-Encoding: gzip — node-fetch
+  // only auto-inflates the latter). Without this the compressed bytes hit the
+  // charset heuristics and land as mojibake = a found-but-lost subtitle.
+  // Detect the gzip magic (1f 8b) and inflate first.
+  if (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
+    try { buf = require('zlib').gunzipSync(buf) } catch (_) {}
+    if (!buf || buf.length === 0) return ''
+  }
+
   // UTF-8 BOM
   if (buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF) {
     return buf.slice(3).toString('utf8')
