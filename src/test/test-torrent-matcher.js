@@ -131,6 +131,36 @@ console.log('\nscoreTorrent — debrid-recency: just-played release beats older 
   }
 }
 
+console.log('\nscoreTorrent — extraTitleNorms: anime romaji/native variant matches when canonical English misses')
+{
+  // The "ben zaten izliyorum ama RD'de bulamadım" class. Cinemeta's canonical
+  // title for Spy x Family normalizes to "spyfamily" (the × sign is stripped),
+  // but the fansub release the user is actually streaming is named "Spy x
+  // Family" → "spyxfamily". Canonical alone misses (no substring); the
+  // romaji/synonym norm threaded from origin.nameHints rescues it.
+  const fansub = { filename: '[SubsPlease] Spy x Family - 12 [1080p][HEVC].mkv', added: new Date().toISOString(), bytes: 1.3e9, status: 'downloaded' }
+  const args = { titleNorm: 'spyfamily', season: 1, episode: 12, kind: 'series' }
+  const without = scoreTorrent(fansub, args)
+  const withHints = scoreTorrent(fansub, { ...args, extraTitleNorms: ['spyxfamily'] })
+  if ((without?.score || 0) === 0 && (withHints?.score || 0) > 0) {
+    pass++; console.log(`  ✓ canonical-only misses (${without.score}); romaji norm matches (${withHints.score}) — anime fansub now found in RD`)
+  } else {
+    fail++; failures.push({ label: 'extraTitleNorms OR-match', actual: { without, withHints } })
+    console.log(`  ✗ extraTitleNorms should rescue the romaji-named fansub: without=${JSON.stringify(without)} with=${JSON.stringify(withHints)}`)
+  }
+  // Empty extraTitleNorms must behave EXACTLY as the old 1-arg path (additive,
+  // zero regression for the 99% non-anime case).
+  const plain = { filename: 'The.Office.S02E04.HDTV.mkv', bytes: 5e8, status: 'downloaded' }
+  const base = scoreTorrent(plain, { titleNorm: 'theoffice', season: 2, episode: 4, kind: 'series' })
+  const withEmpty = scoreTorrent(plain, { titleNorm: 'theoffice', season: 2, episode: 4, kind: 'series', extraTitleNorms: [] })
+  if (JSON.stringify(base) === JSON.stringify(withEmpty)) {
+    pass++; console.log(`  ✓ empty extraTitleNorms is a no-op (score=${base.score}) — no regression for non-anime`)
+  } else {
+    fail++; failures.push({ label: 'extraTitleNorms empty no-op', actual: { base, withEmpty } })
+    console.log(`  ✗ empty extraTitleNorms changed scoring: base=${JSON.stringify(base)} withEmpty=${JSON.stringify(withEmpty)}`)
+  }
+}
+
 console.log('\ngetReleaseGroupName — picker label derivation from torrent filenames')
 ;[
   // Anime fansub bracket convention

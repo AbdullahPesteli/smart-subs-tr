@@ -247,6 +247,27 @@ async function detectContentOrigin(parsed) {
   return result
 }
 
+// Anime fansub torrents are named by romaji/native title — "[SubsPlease] Spy
+// x Family", "[Erai-raws] Sousou no Frieren" — NOT the canonical English
+// Cinemeta title the RD matcher searches by. So findTorrentForImdb can't see
+// the file the user is literally watching → "RD'de bulamadım" / embed
+// no_torrent even though the episode is right there in their library. This
+// returns the series' alternate-title norms (English / romaji / native /
+// synonyms) so the matcher can OR-match ANY of them. detectContentOrigin is
+// memoized by imdbId (CONTENT_META_CACHE), so once origin has resolved for the
+// request this is ~free. Drops ultra-short norms (<4 chars — match too
+// liberally) and de-dups. Returns [] for non-anime (nameHints stays empty).
+async function rdMatchTitleNorms(parsed) {
+  try {
+    const origin = await detectContentOrigin(parsed)
+    const hints = origin && Array.isArray(origin.nameHints) ? origin.nameHints : []
+    if (hints.length === 0) return []
+    const { normalizeTitle } = require('./debrid/torrent-matcher')
+    const norms = hints.map(normalizeTitle).filter(n => n && n.length >= 4)
+    return [...new Set(norms)]
+  } catch (_) { return [] }
+}
+
 // Sticky source-lang hit cache — remembers which language successfully
 // returned subs for a given imdb id so subsequent picker opens skip the
 // expensive fan-out fallback. Critical for rate-limit defense: a single
@@ -310,9 +331,10 @@ async function resolveRdHash(parsed, userConfig, log) {
     const rd = require('./debrid/realdebrid')
     const osHash = require('./opensubtitles-hash')
 
+    const extraTitleNorms = await rdMatchTitleNorms(parsed)
     const found = await matcher.findTorrentForImdb(userConfig.realDebrid.token, {
       imdbId: parsed.imdbId, season: parsed.season, episode: parsed.episode,
-      kind: parsed.kind,
+      kind: parsed.kind, extraTitleNorms,
     })
     if (!found?.torrent?.hash) {
       log('HASH_NO_TORRENT', `${parsed.imdbId}: ${found?.error || 'no match'}`)
@@ -883,9 +905,10 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
   try {
     const matcher = require('./debrid/torrent-matcher')
 
+    const extraTitleNorms = await rdMatchTitleNorms(parsed)
     const found = await matcher.findTorrentForImdb(userConfig.realDebrid.token, {
       imdbId: parsed.imdbId, season: parsed.season, episode: parsed.episode,
-      kind: parsed.kind,
+      kind: parsed.kind, extraTitleNorms,
     })
     if (!found?.torrent) {
       log('EMBED_NO_TORRENT', `${canonicalId}: ${found?.error || 'no match'} (checked ${found?.candidatesChecked || 0})`)
@@ -1147,9 +1170,10 @@ async function _bgRetryMissingCandidatesInner(
   canonicalId
 ) {
   const matcher = require('./debrid/torrent-matcher')
+  const extraTitleNorms = await rdMatchTitleNorms(parsed)
   const found = await matcher.findTorrentForImdb(userConfig.realDebrid.token, {
     imdbId: parsed.imdbId, season: parsed.season, episode: parsed.episode,
-    kind: parsed.kind,
+    kind: parsed.kind, extraTitleNorms,
   }).catch(() => null)
   if (!found?.torrent) return
 
@@ -2873,10 +2897,19 @@ function buildAddonForConfig(userConfig) {
       if (userConfig.releaseNameMatch !== false) {
         const rdMatcher = require('./debrid/torrent-matcher')
         const hasRd = !!(userConfig.realDebrid?.enabled && userConfig.realDebrid?.token)
+        // Anime romaji/native title norms WITHOUT blocking: this path is
+        // latency-critical (the subtitle response), so we only use nameHints
+        // when origin ALREADY resolved (cache hit) — never await it here (see
+        // the perf note above). On a cache miss → [] = today's behavior; the
+        // embed path (runEmbedExtraction) blocks for the full hints anyway.
+        const cachedOrigin = CONTENT_META_CACHE.get(parsed.imdbId)
+        const rdExtraNorms = cachedOrigin?.nameHints?.length
+          ? cachedOrigin.nameHints.map(rdMatcher.normalizeTitle).filter(n => n && n.length >= 4)
+          : []
         const rdLookupPromise = hasRd
           ? rdMatcher.findTorrentForImdb(userConfig.realDebrid.token, {
               imdbId: parsed.imdbId, season: parsed.season,
-              episode: parsed.episode, kind: parsed.kind,
+              episode: parsed.episode, kind: parsed.kind, extraTitleNorms: rdExtraNorms,
             }).catch(err => { log('RELEASE_HINT_RD_ERR', err.message); return null })
           : Promise.resolve(null)
 
@@ -3726,10 +3759,13 @@ async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, use
       const rdMatcher = require('./debrid/torrent-matcher')
       // Same RD-first short-circuit as the main handler — don't block on
       // the slow external probe when RD library already has the episode.
+      // Background prewarm, so we CAN block on origin for anime title norms
+      // (same series → same nameHints as the current episode).
+      const extraTitleNorms = await rdMatchTitleNorms(parsed)
       const rdFound = (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token)
         ? await rdMatcher.findTorrentForImdb(userConfig.realDebrid.token, {
             imdbId: parsed.imdbId, season: parsed.season,
-            episode: nextEpisode, kind: 'series',
+            episode: nextEpisode, kind: 'series', extraTitleNorms,
           }).catch(() => null)
         : null
       const extHint = rdFound?.torrent

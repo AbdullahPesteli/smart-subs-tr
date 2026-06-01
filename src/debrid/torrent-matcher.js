@@ -124,21 +124,30 @@ function parseSeasonEpisode(filename) {
 // whose TOP-level filename has no S01E10 but files[] do). For single-
 // file torrents matchedFileIdx is null and the caller falls back to
 // "largest video" selection.
-function scoreTorrent(torrent, { titleNorm, season, episode, kind }) {
+function scoreTorrent(torrent, { titleNorm, season, episode, kind, extraTitleNorms = [] }) {
   const filename = torrent.filename || ''
   const fileNorm = normalizeTitle(filename)
   if (!fileNorm) return { score: 0, matchedFileIdx: null }
 
   let score = 0
 
-  // Title match — strong signal
-  if (titleNorm && fileNorm.includes(titleNorm)) {
-    score += 100
-  } else if (titleNorm) {
-    // Partial: try first 3 words / 12 chars
-    const head = titleNorm.slice(0, 12)
-    if (fileNorm.includes(head)) score += 40
-    else return { score: 0, matchedFileIdx: null }  // title doesn't match — skip
+  // Title match — strong signal. Beyond Cinemeta's canonical (usually English)
+  // title we also accept any ALTERNATE title norm: anime romaji, native, and
+  // synonyms from the meta provider. Without this a fansub torrent named
+  // "[SubsPlease] Spy x Family" never matches when the canonical id is English
+  // but the release is romaji/native — the #1 cause of "RD'de bulamadım" while
+  // the user is literally watching the file. OR logic: best of all variants.
+  // Defensive re-normalize so a caller passing raw titles still works
+  // (normalizeTitle is idempotent on already-normalized input).
+  const allNorms = [titleNorm, ...extraTitleNorms].map(normalizeTitle).filter(Boolean)
+  if (allNorms.length > 0) {
+    if (allNorms.some(n => fileNorm.includes(n))) {
+      score += 100
+    } else if (allNorms.some(n => n.length >= 12 && fileNorm.includes(n.slice(0, 12)))) {
+      score += 40  // partial: first ~3 words / 12 chars of some variant present
+    } else {
+      return { score: 0, matchedFileIdx: null }  // no title variant matches — skip
+    }
   }
 
   // For series: season + episode must match
@@ -259,7 +268,7 @@ function addedMs(t) { return t && t.added ? new Date(t.added).getTime() : 0 }
 // (runEmbedExtraction) exactly which episode file to download instead
 // of falling back to "largest video" which would pick episode 1 from a
 // 24-episode batch.
-async function findTorrentForImdb(token, { imdbId, season, episode, kind = 'series' }) {
+async function findTorrentForImdb(token, { imdbId, season, episode, kind = 'series', extraTitleNorms = [] }) {
   if (!token) return null
 
   // Fetch title from Cinemeta in parallel with torrent list.
@@ -289,7 +298,7 @@ async function findTorrentForImdb(token, { imdbId, season, episode, kind = 'seri
   // PHASE 1 — cheap pass on top-level filenames only
   const phase1 = torrents
     .map(t => {
-      const r = scoreTorrent(t, { titleNorm, season, episode, kind })
+      const r = scoreTorrent(t, { titleNorm, season, episode, kind, extraTitleNorms })
       return { torrent: t, score: r.score, matchedFileIdx: r.matchedFileIdx }
     })
     .filter(s => s.score > 0)
@@ -319,9 +328,11 @@ async function findTorrentForImdb(token, { imdbId, season, episode, kind = 'seri
   if (kind !== 'series' || season == null || episode == null) {
     return { error: 'no_match', title, candidatesChecked: torrents.length }
   }
+  const matchNorms = [titleNorm, ...extraTitleNorms].map(normalizeTitle).filter(Boolean)
   const titleMatched = torrents.filter(t => {
     const fnNorm = normalizeTitle(t.filename || '')
-    return fnNorm && titleNorm && (fnNorm.includes(titleNorm) || fnNorm.includes(titleNorm.slice(0, 12)))
+    if (!fnNorm) return false
+    return matchNorms.some(n => fnNorm.includes(n) || (n.length >= 12 && fnNorm.includes(n.slice(0, 12))))
   }).slice(0, 5)  // cap at 5 to avoid hammering RD API
 
   if (titleMatched.length === 0) {
@@ -343,7 +354,7 @@ async function findTorrentForImdb(token, { imdbId, season, episode, kind = 'seri
   const phase2 = infos
     .filter(Boolean)
     .map(t => {
-      const r = scoreTorrent(t, { titleNorm, season, episode, kind })
+      const r = scoreTorrent(t, { titleNorm, season, episode, kind, extraTitleNorms })
       return { torrent: t, score: r.score, matchedFileIdx: r.matchedFileIdx }
     })
     .filter(s => s.score > 0)
