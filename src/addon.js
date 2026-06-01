@@ -1913,6 +1913,26 @@ function parseStremioId(rawId) {
     else if (p.length === 3) { episode = Number(p[2]) }
     return { kind: 'mal', malId: p[1], season, episode, raw: rawId }
   }
+  // anidb / anilist / simkl — anime ids with ABSOLUTE episode (like mal/kitsu):
+  // "anidb:17074:1". Resolved to imdb via the bundled anime cross-map.
+  for (const src of ['anidb', 'anilist', 'simkl']) {
+    if (rawId.startsWith(src + ':')) {
+      const p = rawId.split(':')
+      return { kind: src, sourceId: p[1], season: 1, episode: p[2] != null ? Number(p[2]) : null, raw: rawId }
+    }
+  }
+  // tmdb / tvdb — tt-style "id:season:episode" (or "tmdb:movie:NNN", or bare = movie).
+  for (const src of ['tmdb', 'tvdb']) {
+    if (rawId.startsWith(src + ':')) {
+      const p = rawId.split(':')
+      if (p[1] === 'movie' || p[1] === 'series') {
+        return { kind: src, sourceId: p[2], isMovie: p[1] === 'movie', season: p[3] != null ? Number(p[3]) : 1, episode: p[4] != null ? Number(p[4]) : null, raw: rawId }
+      }
+      if (p.length >= 4) return { kind: src, sourceId: p[1], season: Number(p[2]), episode: Number(p[3]), raw: rawId }
+      if (p.length === 3) return { kind: src, sourceId: p[1], season: 1, episode: Number(p[2]), raw: rawId }
+      return { kind: src, sourceId: p[1], isMovie: true, raw: rawId }
+    }
+  }
   const parts = rawId.split(':')
   const imdbId = parts[0]
   if (!/^tt\d+$/i.test(imdbId)) return null
@@ -2127,6 +2147,15 @@ async function mapKitsuToImdb(parsed) {
     if (cached.negativeUntil && Date.now() < cached.negativeUntil) return null
     KITSU_CACHE.delete(cacheKey)  // stale negative; re-fetch
   }
+  // Offline cross-map FIRST — instant, no kitsu.io/Cinemeta hops, for known anime.
+  try {
+    const off = require('./anime-id-map').resolve('kitsu', parsed.kitsuId)
+    if (off && off.imdbId) {
+      KITSU_CACHE.set(cacheKey, { imdbId: off.imdbId, type: off.type })
+      log('KITSU_MAP_OFFLINE', `${parsed.kitsuId} → ${off.imdbId} (anime-map, ${off.type})`)
+      return { kind: off.type === 'movie' ? 'movie' : 'series', imdbId: off.imdbId, season: 1, episode: parsed.episode || 1, raw: parsed.raw }
+    }
+  } catch (_) {}
   try {
     const { safeFetch } = require('./safe-fetch')
 
@@ -2209,6 +2238,17 @@ async function mapMalToImdb(parsed) {
     if (cached.negativeUntil && Date.now() < cached.negativeUntil) return null
     MAL_CACHE.delete(cacheKey)
   }
+  // Offline cross-map FIRST — instant, no API hop, covers ~8.6k well-known
+  // anime (all popular titles). Live Jikan→Cinemeta below is the fallback for
+  // niche/brand-new titles not yet in the bundled map.
+  try {
+    const off = require('./anime-id-map').resolve('mal', parsed.malId)
+    if (off && off.imdbId) {
+      MAL_CACHE.set(cacheKey, { imdbId: off.imdbId, type: off.type })
+      log('MAL_MAP_OFFLINE', `mal:${parsed.malId} → ${off.imdbId} (anime-map, ${off.type})`)
+      return { kind: off.type === 'movie' ? 'movie' : 'series', imdbId: off.imdbId, season: parsed.season || 1, episode: parsed.episode || 1, raw: parsed.raw }
+    }
+  } catch (_) {}
   try {
     const { safeFetch } = require('./safe-fetch')
     const res = await safeFetch(`https://api.jikan.moe/v4/anime/${encodeURIComponent(parsed.malId)}`,
@@ -2366,6 +2406,25 @@ function buildAddonForConfig(userConfig) {
       }
       parsed = mapped
       log('MAL_MAPPED', `${id} → ${parsed.imdbId} S${parsed.season || '-'}E${parsed.episode || '-'}`)
+    }
+
+    // Cross-id schemes (anidb / anilist / tmdb / tvdb / simkl) from anime +
+    // TMDB-native catalog addons — resolve to imdb via the bundled anime
+    // cross-map. Without this they returned null → empty subtitles (the
+    // "dark namespace" class: anidb/anilist/tmdb/tvdb were 100% failures).
+    if (['anidb', 'anilist', 'tmdb', 'tvdb', 'simkl'].includes(parsed.kind)) {
+      const r = require('./anime-id-map').resolve(parsed.kind, parsed.sourceId)
+      if (r && r.imdbId) {
+        const isMovie = parsed.isMovie || r.type === 'movie'
+        parsed = { kind: isMovie ? 'movie' : 'series', imdbId: r.imdbId, season: parsed.season || 1, episode: parsed.episode || 1, raw: parsed.raw }
+        log('XID_MAPPED', `${id} → ${r.imdbId} (anime-map, ${isMovie ? 'movie' : 'series'})`)
+      } else {
+        log('SKIP', `${id} — ${parsed.kind} id not in anime-map`)
+        return {
+          subtitles: [buildPlaceholderEntry({ canonicalId: id, targetLang, baseUrl, kind: 'kitsu_unmapped' })],
+          cacheMaxAge: 300,
+        }
+      }
     }
 
     // Selin #1 fix: build a canonical cache id from the resolved parsed

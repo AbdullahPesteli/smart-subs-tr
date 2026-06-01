@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
-    "test": "node src/test/test-srt-parser.js && node src/test/test-cache.js && node src/test/test-config.js && node src/test/test-providers.js && node src/test/test-batch-parser.js && node src/test/test-addon.js && node src/test/test-torrent-matcher.js && node src/test/test-glossary.js && node src/test/test-cache-http.js",
+    "test": "node src/test/test-srt-parser.js && node src/test/test-cache.js && node src/test/test-config.js && node src/test/test-providers.js && node src/test/test-batch-parser.js && node src/test/test-addon.js && node src/test/test-torrent-matcher.js && node src/test/test-glossary.js && node src/test/test-anime-id.js && node src/test/test-cache-http.js",
     "smoke:live": "node src/test/smoke-live-http.js",
     "rehearsal": "node src/test/rehearsal-viewer.js",
     "test:matcher": "node src/test/test-torrent-matcher.js",

@@ -20,9 +20,10 @@ tokens.json
 *_secret*
 *_token*
 
-# Server runtime data (encrypted user configs, master key)
-data/
-!data/.gitkeep
+# Server runtime data (encrypted user configs, master key) — ROOT only, so
+# src/data/ (bundled datasets like the anime cross-map) stays tracked.
+/data/
+!/data/.gitkeep
 
 # Translation cache (rebuilt on demand, bloat)
 cache/
