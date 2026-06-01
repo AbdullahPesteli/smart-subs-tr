@@ -170,7 +170,7 @@ function buildDispatcher(cfg) {
       const role = `FALLBACK ${i}`
       console.log(`[TX] ${slot.id} (${role}) retrying ${remainingFailed.length} batch(es)`)
       try {
-        const retry = await inst.translateChunks(chunks, remainingFailed, onProgress)
+        const retry = await inst.translateChunks(chunks, remainingFailed, onProgress, glossaryHeader)
         recordStats(slot.id, retry.stats)
         // Merge: for each successful retry, overwrite blocks in resultBlocks
         // at the right offset; rebuild remainingFailed from anything still
@@ -200,7 +200,7 @@ function buildDispatcher(cfg) {
       console.warn(`[TX] All providers tried, ${remainingFailed.length} batch(es) still failing — last-ditch retry on ${primary.id} after 1.5s`)
       await new Promise(r => setTimeout(r, 1500))
       try {
-        const last = await primaryInst.translateChunks(chunks, remainingFailed, onProgress)
+        const last = await primaryInst.translateChunks(chunks, remainingFailed, onProgress, glossaryHeader)
         recordStats(primary.id, last.stats)
         const stillFailed = []
         for (const r of last.results) {

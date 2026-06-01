@@ -269,7 +269,11 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
 
   // Retry ONLY the specified chunk indices. Used by the dispatcher to give
   // a fallback provider the batches the primary couldn't translate.
-  async function translateChunks(chunks, indices, onProgress) {
+  // glossaryHeader is threaded through so fallback retries ALSO enforce
+  // cross-episode proper-noun consistency (and — critically — so the
+  // line-294 reference below is a real parameter, not a strict-mode
+  // ReferenceError that would fail every retry batch).
+  async function translateChunks(chunks, indices, onProgress, glossaryHeader) {
     const results = []
     let nextIdx = 0
     let completed = 0

@@ -1470,17 +1470,19 @@ app.use('/cache', (req, res, next) => {
     if (!isEmbed && (srt == null || (meta && meta.partial === true))) {
       let aborted = false
       req.on('close', () => { aborted = true })
-      const LONG_POLL_TIMEOUT_MS = 22000  // under typical 30s client/edge timeout
+      // Under the typical 30s client/edge timeout. Env-overridable so CI/self-
+      // tests can exercise the timeout-serves-partial path without a 22s wait.
+      const LONG_POLL_TIMEOUT_MS = Number(process.env.LONG_POLL_TIMEOUT_MS) || 22000
       const POLL_INTERVAL_MS = 500
       const deadline = Date.now() + LONG_POLL_TIMEOUT_MS
       while (Date.now() < deadline && !aborted) {
         await new Promise(r => setTimeout(r, POLL_INTERVAL_MS))
-        if (aborted) return
+        if (aborted) { try { res.end() } catch (_) {} return }
         srt = await cacheMod.readByFilename(filename).catch(() => null)
         meta = srt != null ? await cacheMod.readMetaByFilename(filename).catch(() => null) : null
         if (srt != null && !(meta && meta.partial === true)) break  // FINAL landed
       }
-      if (aborted) return
+      if (aborted) { try { res.end() } catch (_) {} return }
       if (srt != null) {
         console.log(`[LONG_POLL] ${filename}: ${meta && meta.partial ? 'partial' : 'final'} after wait`)
       }
@@ -1498,7 +1500,11 @@ app.use('/cache', (req, res, next) => {
     }
     res.setHeader('Access-Control-Allow-Origin', '*')
     res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8')
-    res.setHeader('Cache-Control', 'public, max-age=86400')
+    // A partial (long-poll timed out before the FINAL landed) must NOT be
+    // cached by any CDN/edge/proxy — otherwise the incomplete prefix is frozen
+    // for 24h and the client never sees the completed translation on re-fetch.
+    // Finals get the normal long cache.
+    res.setHeader('Cache-Control', (meta && meta.partial) ? 'no-store' : 'public, max-age=86400')
     // Prepend UTF-8 BOM if missing. Idempotent — writeToCache already
     // ensures BOM, but legacy cache entries may lack it.
     const out = srt.charCodeAt(0) === 0xFEFF ? srt : '﻿' + srt

@@ -545,7 +545,16 @@ function looksLikePlaceholderSrt(text) {
   if (!text || typeof text !== 'string') return false
   // Real subs are kilobytes; placeholders are a handful of cues (<2KB).
   if (text.length > 2000) return false
-  return /Altyazı çevriliyor|MKV.{0,40}çıkarılıyor|MKV.{0,40}hazırlanıyor|embed extraction atlandı|Catalog altyazısı yine de|bekle.{0,10}tekrar aç|RD library.{0,40}torrent yok/i.test(text)
+  // Strong signal: every skip/placeholder stub leads a cue with one of our
+  // status glyphs (⏭️ skip, ⏳ working, ℹ️ info). Real subtitles never open
+  // with these. Combined with the <2KB guard this is a near-zero-FP check and
+  // future-proofs new message wordings.
+  if (/[⏭⏳ℹ⏰]/.test(text.slice(0, 200))) return true
+  // Phrase fallback — covers every current buildSkipSrt / placeholder body,
+  // including no_text_subs ("görsel altyazı", "OCR henüz", "embed atlandı")
+  // and too_large ("boyut limitini aştı", "Embed Max GB") which the old
+  // regex missed → a cached skip marker could be served as real content.
+  return /Altyazı çevriliyor|MKV.{0,40}(çıkarılıyor|hazırlanıyor|görsel altyazı)|embed( extraction)? atlandı|OCR henüz desteklenmiyor|Catalog.{0,4}(altyazısı yine de|dan altyazı)|boyut limitini aştı|Embed Max GB|bekle.{0,10}tekrar aç|RD library.{0,40}torrent yok|Play tuşuna bas/i.test(text)
 }
 
 function buildSkipSrt(reason, detail) {
@@ -563,7 +572,10 @@ function buildSkipSrt(reason, detail) {
     no_torrent: [
       '⏭️ RD library\'de bu bölüm için torrent yok',
       'Önce Omni\'de Play tuşuna bas (RD\'ye eklenir)',
-      '~1 saat sonra tekrar deneyeceğim',
+      // Message must match the ACTUAL marker TTL (was hardcoded "~1 saat"
+      // while the TTL is 5min — the marker expired long before the promised
+      // hour, so the message lied to the user).
+      `~${Math.max(1, Math.round((EMBED_SKIP_TTL_MS.no_torrent || 300000) / 60000))} dakika sonra tekrar deneyeceğim`,
     ],
   }[reason] || ['⏭️ Embed extraction atlandı', '', '']
   return lines.map((text, i) => {
@@ -655,7 +667,7 @@ function startOrJoinEmbed(params) {
 //   { skipped: false }                   when entry is a real subtitle
 // Expired markers (older than their TTL) get cleaned up by the caller
 // so a fresh attempt can run.
-async function checkEmbedSkipMarker(canonicalId, targetLang, embeddedTag) {
+async function checkEmbedSkipMarker(canonicalId, targetLang, embeddedTag, currentMaxBytes) {
   const meta = await cache.readMetadata(canonicalId, targetLang, embeddedTag)
   if (!meta || !meta.skipped) return { skipped: false }
   // TTL precedence: CURRENT code constant > stored value > 1h default.
@@ -666,7 +678,17 @@ async function checkEmbedSkipMarker(canonicalId, targetLang, embeddedTag) {
   const reason = meta.skipReason || 'unknown'
   const ttl = EMBED_SKIP_TTL_MS[reason] || Number(meta.skipTtlMs) || 60 * 60 * 1000
   const age = Date.now() - Number(meta.writtenAt || 0)
-  const expired = age > ttl
+  let expired = age > ttl
+  // Situation-aware re-check (user-reported: "raised Embed Max GB but it still
+  // says MKV çok büyük"). A 'too_large' marker is bound to the size limit that
+  // was in effect when it was written (30-day TTL). If the user has since
+  // RAISED embedMaxGB enough that the recorded file size now FITS, the marker
+  // is stale — force-expire it so the next request re-attempts extraction
+  // instead of serving the old "too large" message for the rest of the TTL.
+  if (!expired && reason === 'too_large' && currentMaxBytes
+      && Number(meta.fileSize) > 0 && Number(meta.fileSize) <= currentMaxBytes) {
+    expired = true
+  }
   return {
     skipped: true,
     reason: meta.skipReason || 'unknown',
@@ -2016,6 +2038,11 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   // Date.now() because the cache URL itself is the stable distinct
   // identity — every variant has a different cache filename.
   let idTagRaw = suffix || source
+  // A catalog entry (kind 'AI') and an embed entry (kind 'embed') can carry
+  // the SAME source name (e.g. both "gestdown") → identical ids → Stremio
+  // silently dedups and the user loses either the AI or the perfectly-synced
+  // embed row. Discriminate embed ids so BOTH survive in the picker.
+  if (isEmbedTag) idTagRaw = idTagRaw ? `embed-${idTagRaw}` : 'embed'
   if (!idTagRaw && url) {
     idTagRaw = require('crypto').createHash('sha1').update(String(url)).digest('hex').slice(0, 8)
   }
@@ -2306,7 +2333,7 @@ function buildAddonForConfig(userConfig) {
     let embedSkipKind = null
     let embedSkipDetail = null
     if (embedExists) {
-      const skipInfo = await checkEmbedSkipMarker(canonicalId, targetLang, embedTag)
+      const skipInfo = await checkEmbedSkipMarker(canonicalId, targetLang, embedTag, getEmbedMaxBytes(userConfig))
       if (skipInfo.skipped && !skipInfo.expired) {
         embedSkipKind = EMBED_REASON_TO_PLACEHOLDER_KIND[skipInfo.reason] || 'no_streams'
         embedSkipDetail = skipInfo.detail || null
@@ -3143,6 +3170,11 @@ function buildAddonForConfig(userConfig) {
             return { ...b, text: `${b.text}\n<font size="70%" color="#888888">${original}</font>` }
           })
         : translatedClean
+      // .map() returns a fresh array that drops custom props — re-attach the
+      // partial-failure marker so the "do NOT cache broken partials" guard
+      // below still fires in dualLanguageMode (else a half-English mix would be
+      // cached as final for 30 days and served forever).
+      if (translatedClean._partialFailure) translated._partialFailure = translatedClean._partialFailure
       const dt = ((Date.now() - t0) / 1000).toFixed(1)
       log('TRANSLATED', `${translated.length} blocks in ${dt}s`)
 
@@ -3151,7 +3183,9 @@ function buildAddonForConfig(userConfig) {
       // Update glossary (#37): extract proper nouns from the final translation
       // and merge into the per-series store so the NEXT episode's translation
       // sees the established terms. SERIES only. Non-fatal on error.
-      if (parsed.kind === 'series') {
+      // Skip on partial failure — outSrt then contains a half-English mix and
+      // would pollute the glossary with English sentence-start words.
+      if (parsed.kind === 'series' && !translated._partialFailure) {
         try {
           const _newTerms = _glossary.extractTermsFromSrt(outSrt)
           if (_newTerms.length) {
@@ -3202,8 +3236,13 @@ function buildAddonForConfig(userConfig) {
         // each fresh request from Stremio gets a fresh translation
         // (Stremio fetches the manifest each time, gets the new tag).
         const tempTag = cacheTag + '_partial_' + Date.now()
+        // 1h TTL: this tempTag is a one-shot URL for THIS response only (the
+        // next Stremio request hits the canonical tag → miss → retry). Without
+        // a short TTL each partial failure leaves a 30-day zombie Redis key
+        // that is never read again, slowly filling the 256MB free-tier quota.
         await cache.writeToCache(canonicalId, targetLang, outSrt, tempTag,
-          { kind: 'AI', source: labelSource, partial: true, sourceLang: actualSourceLang })
+          { kind: 'AI', source: labelSource, partial: true, sourceLang: actualSourceLang },
+          { ttlSeconds: 3600 })
         return {
           url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, tempTag),
           kind: 'AI',

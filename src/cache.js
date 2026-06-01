@@ -500,14 +500,21 @@ async function existsByFilename(filename) {
 
 // Read just the metadata sidecar for a filename. Used by the /cache long-poll
 // to distinguish FINAL writes from progressive partials (partial-delivery sets
-// partial:true; final writes omit it). Upstash-only — disk-mode dev returns
-// null and the long-poll simply falls to its timeout (acceptable, no
-// functional regression in production where USE_UPSTASH is true).
+// partial:true; final writes omit it). Reads from whichever backend is active;
+// the filesystem branch reads the `<file>.meta.json` sidecar that
+// writeToCache/writeMetadataOnly emit, so dev (disk-mode) has the SAME
+// partial-detection behavior as production (Upstash) — previously disk-mode
+// always returned null, hiding the partial-vs-final race from local testing.
 async function readMetaByFilename(filename) {
+  if (!/^[a-zA-Z0-9_-]+\.srt$/.test(filename)) return null
   if (USE_UPSTASH) {
     try { return await upstash.get(CACHE_KEY_PREFIX + filename + ':meta') } catch (_) { return null }
   }
-  return null
+  try {
+    const raw = await fsp.readFile(path.join(CACHE_DIR, filename) + '.meta.json', { encoding: 'utf8' })
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch (_) { return null }
 }
 
 module.exports = {
