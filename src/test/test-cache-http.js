@@ -53,8 +53,8 @@ async function main() {
   const REAL_SRT = '1\n00:00:01,000 --> 00:00:03,000\nMERHABA_FINAL_MARKER bu gerçek altyazı.\n\n' +
     Array.from({ length: 60 }, (_, i) => `${i + 2}\n00:00:${String(i + 3).padStart(2, '0')},000 --> 00:00:${String(i + 5).padStart(2, '0')},000\nSatır ${i + 2} dolu içerik.`).join('\n\n')
 
-  // ── 1. cache-miss on EMBED url → immediate placeholder + no-store ──
-  console.log('\x1b[1m1. EMBED cache-miss → instant placeholder (no long-poll)\x1b[0m')
+  // ── 1. EMBED cache-miss now ENTERS long-poll (in-place delivery window) ──
+  console.log('\x1b[1m1. EMBED cache-miss → enters long-poll, placeholder only on timeout\x1b[0m')
   const embedFile = cache.buildCacheKey('tt9999992', 'tr', 'gtranslate_embedded')
   assert(/_embedded(_[a-z0-9-]+_\d+)?\.srt$/.test(embedFile), `embed filename recognized: ${embedFile}`)
   const t0 = Date.now()
@@ -62,10 +62,10 @@ async function main() {
   const body1 = await r1.text()
   const ms1 = Date.now() - t0
   assert(r1.status === 200, `200 OK (${ms1}ms)`, `got ${r1.status}`)
-  assert(ms1 < 3000, `returned fast — embed did NOT enter the 22s long-poll (${ms1}ms)`)
+  assert(ms1 >= 2800, `embed HELD in long-poll until timeout (~${ms1}ms) — previously skipped instantly`)
   assert(r1.headers.get('cache-control') === 'no-store', 'placeholder Cache-Control: no-store',
     `got "${r1.headers.get('cache-control')}"`)
-  assert(/[⏭⏳ℹ]|extract|çıkar|hazırlan/i.test(body1), 'body is a placeholder SRT')
+  assert(/[⏭⏳ℹ]|extract|çıkar|hazırlan/i.test(body1), 'placeholder served after timeout')
 
   // ── 2. FINAL catalog content → long public cache ──
   console.log('\n\x1b[1m2. FINAL catalog content → public, max-age=86400\x1b[0m')
@@ -108,6 +108,20 @@ async function main() {
     `body head: ${body4.slice(0, 80)}`)
   assert(msLP >= 1400 && msLP < 21000, `held until final landed (~${msLP}ms, within the 22s window)`)
   assert(r4.headers.get('cache-control') === 'public, max-age=86400', 'delivered final has the long public cache')
+
+  // ── 5. EMBED that completes DURING the hold → in-place (the core user ask) ──
+  console.log('\n\x1b[1m5. EMBED ready within the window → in-place delivery (no kapat-aç)\x1b[0m')
+  const embedLive = cache.buildCacheKey('tt9999995', 'tr', 'gtranslate_embedded')
+  const tE = Date.now()
+  const embedFetch = fetch(`${HOST}/cache/${embedLive}`).then(async r => ({ r, body: await r.text() }))
+  await sleep(1200) // extraction finishes mid-hold
+  await cache.writeToCache('tt9999995', 'tr', REAL_SRT, 'gtranslate_embedded', { kind: 'embed', source: 'test' })
+  const { r: r5, body: body5 } = await embedFetch
+  const msE = Date.now() - tE
+  assert(r5.status === 200, '200 OK')
+  assert(body5.includes('MERHABA_FINAL_MARKER'),
+    'embed long-poll delivered the REAL extracted subtitle in-place (no kapat-aç)', `head: ${body5.slice(0, 80)}`)
+  assert(msE >= 1100 && msE < 4000, `held until the embed landed (~${msE}ms)`)
 
   console.log(`\n\x1b[1m━━━ ${pass} pass${fail ? `, \x1b[31m${fail} fail\x1b[0m` : '\x1b[0m'} ━━━`)
   process.exit(fail > 0 ? 1 : 0)

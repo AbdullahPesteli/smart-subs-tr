@@ -1453,26 +1453,31 @@ app.use('/cache', (req, res, next) => {
     let srt = await cacheMod.readByFilename(filename).catch(() => null)
     let meta = srt != null ? await cacheMod.readMetaByFilename(filename).catch(() => null) : null
     const isEmbed = /_embedded(_[a-z0-9-]+_\d+)?\.srt$/.test(filename)
-    // === LONG-POLL FIRST-FETCH (catalog only) ===
-    // KSPlayer/Omni (and Stremio Android) fetch a subtitle URL ONCE and never
-    // re-ask (issue #1516 + KSPlayer SubtitleDataSouce: parts cached in memory,
-    // no re-fetch). For catalog translations (~10-30s) we HOLD the client's
-    // HTTP fetch open up to LONG_POLL_TIMEOUT_MS — when the FINAL translation
-    // lands inside that window, the FIRST fetch returns the COMPLETE SRT and
-    // no kapat-aç is needed (the actual user demand; the platform doesn't
-    // support push, but the player WILL wait on its own single fetch). Embed
-    // (~7min) skips this — exceeds any client timeout, falls through to
-    // placeholder + the existing prewarm/recency path.
-    // We treat content as "ready" only when meta.partial !== true; the
-    // progressive partial-delivery system may write growing prefixes to the
-    // same key, but we want the FINAL to early-exit (partial is acceptable
-    // fallback at timeout — still better than placeholder).
-    if (!isEmbed && (srt == null || (meta && meta.partial === true))) {
+    // === LONG-POLL FIRST-FETCH (catalog + embed) ===
+    // VERIFIED against KSPlayer source (Omni's player core): a subtitle URL is
+    // fetched via URLSession.shared with the iOS DEFAULT 60s request timeout
+    // (no custom timeout in KSPlayer), and it WAITS for the complete body. The
+    // cues are then cached — it re-fetches only when the cue list is empty
+    // (SubtitleDataSouce.swift: `if isEnabled, parts.isEmpty`). So the ONLY way
+    // to update the subtitle IN PLACE while the video plays (no kapat-aç) is to
+    // make that single fetch RETURN the real content — by HOLDING the response
+    // open until the content lands, up to LONG_POLL_TIMEOUT_MS, kept safely
+    // under the player's 60s ceiling.
+    // This applies to BOTH catalog (translation ~10-40s) AND embed: an embed
+    // that finishes within the window now appears in-place too. Embeds slower
+    // than the window fall through to the placeholder and rely on prewarm /
+    // cross-user cache being ready BEFORE the user picks. "ready" = content
+    // present and meta.partial !== true (a partial is an acceptable fallback at
+    // timeout — still better than a placeholder).
+    if (srt == null || (meta && meta.partial === true)) {
       let aborted = false
       req.on('close', () => { aborted = true })
-      // Under the typical 30s client/edge timeout. Env-overridable so CI/self-
-      // tests can exercise the timeout-serves-partial path without a 22s wait.
-      const LONG_POLL_TIMEOUT_MS = Number(process.env.LONG_POLL_TIMEOUT_MS) || 22000
+      // 45s: safely under KSPlayer's 60s URLSession DEFAULT request timeout
+      // (verified in KSPlayer source — it sets no custom timeout and waits for
+      // the full body), with ~15s margin for network/edge. This is the window
+      // in which a subtitle can still appear IN PLACE while the video plays,
+      // with no kapat-aç. Env-overridable so CI/self-tests use a short window.
+      const LONG_POLL_TIMEOUT_MS = Number(process.env.LONG_POLL_TIMEOUT_MS) || 45000
       const POLL_INTERVAL_MS = 500
       const deadline = Date.now() + LONG_POLL_TIMEOUT_MS
       while (Date.now() < deadline && !aborted) {
