@@ -1584,6 +1584,29 @@ app.post('/api/errors/clear', requireAdmin, (req, res) => {
   res.json({ ok: true, cleared })
 })
 
+// No-auth recent-activity view — the ONLY trace of "it found nothing" failures
+// (those never reach the cache, so /api/cache/list can't show them; the full
+// /api/errors is admin-gated). Shows the last in-memory log entries: subtitle
+// outcomes + source-discovery diagnostics (imdb ids, langs tried, providers,
+// reject reasons). NO API keys / tokens / config are ever written to the log,
+// so this is safe to expose for a personal install. `?q=` filters by substring
+// (e.g. ?q=no_source). Admin-gate this if the addon is ever made public.
+app.get('/api/recent', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  const q = (req.query.q || '').toString().toLowerCase()
+  let entries = errorLog.list()
+  if (q) entries = entries.filter(e =>
+    (e.message || '').toLowerCase().includes(q) ||
+    (e.source || '').toLowerCase().includes(q) ||
+    JSON.stringify(e.context || {}).toLowerCase().includes(q))
+  res.json({
+    ok: true,
+    count: entries.length,
+    note: 'recent in-memory log (wiped on restart). For diagnosing no-subtitle failures.',
+    entries: entries.map(e => ({ ts: e.ts, source: e.source, severity: e.severity, message: e.message, context: e.context })),
+  })
+})
+
 // Client → server error forwarding. The configure UI's setStatus() calls
 // are client-side toast notifications that don't reach our server logs.
 // This endpoint lets the UI POST an error/warn/info up so operators (us)

@@ -3076,6 +3076,19 @@ function buildAddonForConfig(userConfig) {
 
       if (!enSrt) {
         setSourceLangHint(parsed.imdbId, false)  // negative cache: skip the dance for 30min
+        // Record the FULL discovery context so "it found nothing" is diagnosable
+        // via /api/recent (the failure never reaches the cache — this is its only
+        // trace). Captures the langs we tried, the id we actually queried, and
+        // whether Cinemeta even knew the title (the wrong-id/anime root cause).
+        try {
+          require('./error-log').recordWarning('no-source',
+            `No subtitle source for ${canonicalId} — sentImdb=${parsed.imdbId} queriedImdb=${resolvedImdbId} triedLangs=[${[...triedLangs].join(',')}] cinemetaKnown=${originRes?.cinemetaResolved !== false} anime=${!!originRes?.isAnime} tmdb=${originRes?.tmdbId || '-'} canonImdb=${originRes?.canonicalImdbId || '-'}`,
+            { canonicalId, sentImdb: parsed.imdbId, queriedImdb: resolvedImdbId,
+              triedLangs: [...triedLangs], cinemetaResolved: originRes?.cinemetaResolved,
+              isAnime: !!originRes?.isAnime, tmdbId: originRes?.tmdbId || null,
+              canonicalImdbId: originRes?.canonicalImdbId || null,
+              providers: (getSubtitle().enabled || []).map(p => p.id) })
+        } catch (_) {}
         throw new Error('no_source')
       }
 
