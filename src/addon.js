@@ -437,11 +437,11 @@ function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind, detail 
   const MKV_PLACEHOLDER_KINDS = new Set([
     'extracting', 'mkv_too_large', 'mkv_no_text_subs', 'mkv_no_torrent',
   ])
-  const isMkvKind = MKV_PLACEHOLDER_KINDS.has(kind)
-  // Match buildSubtitleEntry: MKV-state placeholders ride the "MKV" group so
-  // they sit WITH the real embed entries (grouping is the only thing Omni shows
-  // — labels are ignored). Non-MKV placeholders stay in the Turkish group.
-  const langCode3 = isMkvKind ? 'MKV' : (LANG_ISO3[targetLang] || targetLang || 'tur')
+  void MKV_PLACEHOLDER_KINDS  // (custom-lang groups don't render on Omni — see buildSubtitleEntry)
+  // Real ISO code so placeholder messages ("⏳ MKV çıkarılıyor…") actually
+  // RENDER on Omni. A custom 'MKV' lang would build a group but show no text,
+  // so the user never sees the status — the exact "bildirim vermiyor" report.
+  const langCode3 = (LANG_ISO3[targetLang] || targetLang || 'tur')
   const labels = {
     translating: '⏳ Çevriliyor — 1-2 dk içinde tekrar aç',
     extracting: '⏳ MKV çıkarılıyor — bekle + tekrar aç',
@@ -2123,14 +2123,18 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   // NOT the lang itself — SubMaker-style addons use custom-lang groups in
   // production and they render. To be confirmed live now that the server stays
   // warm. isEmbed / isNativeTR are also used below for typeEmoji.
-  // embed AND AI both go to the "MKV" group (= "our outputs"). A 2-letter
-  // custom lang like "AI" is mis-parsed by Omni as an ISO-639-1 code → renders
-  // as "Unknown" (live evidence 2026-06-02). "MKV" (3 letters, no ISO match)
-  // renders raw as its own group. So we fold AI into "MKV": the user gets two
-  // clean groups — "MKV" (ours: perfect-sync embed + Gemini AI) and the real
-  // ISO "Turkish" group (ready library subs). Labels still distinguish them on
-  // desktop Stremio (which DOES render labels); Omni shows only the group.
-  const langCode3 = isNativeTR ? baseLang : 'MKV'
+  // PROVEN 2026-06-03 (hard data, not a guess): Omni does NOT render a subtitle
+  // tagged with a custom/non-ISO lang. We served a real 29,949-byte Turkish SRT
+  // under lang="MKV" — Omni built the "MKV" group but rendered ZERO text. The
+  // SAME content under lang="tur" renders fine. AND Omni ignores label/name
+  // (every entry shows as "Subtitle (Submarine)"). So on Omni, GROUPING (custom
+  // lang) and RENDERING (real ISO lang) are MUTUALLY EXCLUSIVE — you cannot have
+  // both. A working subtitle beats an empty labelled group, so EVERY entry uses
+  // the real ISO code ('tur') and renders; the cost is that Omni collapses them
+  // all into the "Turkish" group as identical "Subtitle (Submarine)" rows
+  // (desktop Stremio still shows our real labels). This is an Omni limitation,
+  // not fixable server-side. DO NOT re-introduce custom-lang groups for Omni.
+  const langCode3 = baseLang
 
   // Sanitize source/suffix/kind for the display name — strict subtitle
   // clients (Omni iOS) truncate display strings at colons. So replace
