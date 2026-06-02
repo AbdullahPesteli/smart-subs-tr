@@ -2147,20 +2147,31 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   const isEmbedTag = kind === 'embed' || suffix === 'embedded' || (suffix && suffix.startsWith('embedded'))
   let tag
   if (isEmbedTag) {
-    // Embed: prefer encode name (source); fall back to generic.
+    // OUR row: extracted from the user's own RD file (+ Gemini-translated when
+    // the embedded track isn't already Turkish, which is the usual anime case:
+    // English track → TR). Brand it "Submarine" so the user UNMISTAKABLY sees
+    // it as ours (the old "embedded" wording read like "was already in the
+    // file, not yours" — exact user feedback 2026-06-02). Keep "✓ sync" = the
+    // perfect-sync value of pulling it straight from their video.
     const enc = source && source !== 'embedded' ? source : (suffix && suffix !== 'embedded' ? suffix : null)
-    tag = enc ? `✓ sync · ${enc}` : '✓ sync · embedded'
+    tag = enc ? `Submarine · ✓ sync · ${enc}` : 'Submarine · ✓ sync'
+  } else if (isNativeTR) {
+    // Ready human Turkish pulled from a subtitle library (OpenSubtitles, etc.).
+    // Mark "hazır" so it reads as a LIBRARY sub, visibly distinct from our rows.
+    tag = source ? `hazır · ${source}` : 'hazır'
   } else if (suffix) {
-    // Legacy callers: suffix always paired with "AI ·" prefix
-    tag = source ? `AI · ${suffix} · ${source}` : `AI · ${suffix}`
+    // AI catalog translation (our Gemini pipeline) — brand "Submarine AI".
+    tag = source ? `Submarine AI · ${suffix} · ${source}` : `Submarine AI · ${suffix}`
+  } else if (kind === 'AI' && source) {
+    tag = `Submarine AI · ${source}`
   } else if (kind && source) {
     tag = `${kind} · ${source}`
   } else if (kind) {
     tag = kind
   } else if (source) {
-    tag = `AI · ${source}`
+    tag = `Submarine AI · ${source}`
   } else {
-    tag = 'AI'
+    tag = 'Submarine AI'
   }
 
   // Stable id per (lang, episode, distinct-source) so Stremio's per-sub
