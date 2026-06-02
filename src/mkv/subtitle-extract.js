@@ -103,6 +103,7 @@ async function extractSrtFromUrl(url, {
     const cuesByTrack = new Map()  // trackNumber → [cues]
     let resolved = false
     let timer
+    let req  // reassigned across redirect hops; done() destroys the live one
 
     function done(result) {
       if (resolved) return
@@ -164,34 +165,56 @@ async function extractSrtFromUrl(url, {
       done({ ok: false, message: `timeout after ${timeoutMs}ms (downloaded ${bytesDownloaded} bytes)` })
     }, timeoutMs)
 
-    const req = httpClient.get(url, (res) => {
-      if (res.statusCode !== 200 && res.statusCode !== 206) {
-        done({ ok: false, message: `http ${res.statusCode}` })
-        return
-      }
-      res.on('data', (chunk) => {
-        bytesDownloaded += chunk.length
-        if (bytesDownloaded > maxBytes) {
-          done({ ok: false, message: `file too large (>${maxBytes} bytes, capped to prevent OOM)` })
+    // FOLLOW REDIRECTS — node http/https.get does NOT auto-follow, so a 302
+    // surfaced as "http 302" and the embed silently failed. aiostreams /
+    // MediaFusion / RD CDN playback URLs commonly 302 to the real file host
+    // (the exact failure logged for the user: "extraction FAILED from
+    // aiostreams.elfhosted.com — http 302"). Re-request the Location, capped
+    // to avoid loops, re-picking http/https per the target protocol.
+    const MAX_REDIRECTS = 6
+    function startRequest(currentUrl, depth) {
+      let client = httpClient
+      try { client = new URL(currentUrl).protocol === 'https:' ? https : http } catch (_) {}
+      req = client.get(currentUrl, {
+        // Some CDNs reject the default node UA on the redirect target.
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SubmarineTR/1.0)' },
+      }, (res) => {
+        if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+          res.resume()  // drain so the socket frees
+          if (depth >= MAX_REDIRECTS) { done({ ok: false, message: `too many redirects (${depth})` }); return }
+          let next
+          try { next = new URL(res.headers.location, currentUrl).href } catch (_) { done({ ok: false, message: 'bad redirect location' }); return }
+          startRequest(next, depth + 1)
           return
         }
-        if (onProgress && bytesDownloaded % (10 * 1024 * 1024) < chunk.length) {
-          // Roughly every 10MB
-          try { onProgress(bytesDownloaded) } catch (_) {}
+        if (res.statusCode !== 200 && res.statusCode !== 206) {
+          done({ ok: false, message: `http ${res.statusCode}` })
+          return
         }
-        parser.write(chunk)
+        res.on('data', (chunk) => {
+          bytesDownloaded += chunk.length
+          if (bytesDownloaded > maxBytes) {
+            done({ ok: false, message: `file too large (>${maxBytes} bytes, capped to prevent OOM)` })
+            return
+          }
+          if (onProgress && bytesDownloaded % (10 * 1024 * 1024) < chunk.length) {
+            // Roughly every 10MB
+            try { onProgress(bytesDownloaded) } catch (_) {}
+          }
+          parser.write(chunk)
+        })
+        res.on('end', () => {
+          try { parser.end() } catch (_) {}
+        })
+        res.on('error', (err) => {
+          done({ ok: false, message: `response error: ${err.message}` })
+        })
       })
-      res.on('end', () => {
-        try { parser.end() } catch (_) {}
+      req.on('error', (err) => {
+        done({ ok: false, message: `request error: ${err.message}` })
       })
-      res.on('error', (err) => {
-        done({ ok: false, message: `response error: ${err.message}` })
-      })
-    })
-
-    req.on('error', (err) => {
-      done({ ok: false, message: `request error: ${err.message}` })
-    })
+    }
+    startRequest(url, 0)
   })
 }
 

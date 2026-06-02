@@ -75,7 +75,10 @@ async function extractSubtitleViaFfmpeg(url, opts = {}) {
   // a file:// input. Only apply for real http(s) URLs (the RD direct link).
   const httpArgs = []
   if (/^https?:/i.test(url)) {
-    if (userAgent) httpArgs.push('-user_agent', userAgent)
+    // Always send a browser-like UA — aiostreams/RD CDN redirect targets often
+    // reject the default ffmpeg/lavf UA (the aiostreams "http 302" dead-end).
+    // ffmpeg follows 3xx redirects by default for http(s).
+    httpArgs.push('-user_agent', userAgent || 'Mozilla/5.0 (compatible; SubmarineTR/1.0)')
     httpArgs.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5')
   }
 
