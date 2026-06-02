@@ -438,8 +438,10 @@ function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind, detail 
     'extracting', 'mkv_too_large', 'mkv_no_text_subs', 'mkv_no_torrent',
   ])
   const isMkvKind = MKV_PLACEHOLDER_KINDS.has(kind)
+  // Match buildSubtitleEntry: short 'MKV' badge so extraction status sits in
+  // the same group as the real embed entries (not a separate "SUB" bucket).
   const langCode3 = isMkvKind
-    ? 'Submarine MKV'
+    ? 'MKV'
     : (LANG_ISO3[targetLang] || targetLang || 'tur')
   const labels = {
     translating: '⏳ Çevriliyor — 1-2 dk içinde tekrar aç',
@@ -2096,9 +2098,20 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   // same mechanism.
   const isNativeTR = !isEmbed && kind === 'TR'
   const baseLang = LANG_ISO3[targetLang] || targetLang
-  const langCode3 = isEmbed ? 'Submarine MKV'
+  // Tab/group string. Omni groups subtitles by LANGUAGE; for our non-language
+  // "special" entries it shows a derived short badge. Ground truth (user
+  // screenshot): the old 'Submarine MKV' rendered as a single "SUB" group, and
+  // a second custom string ('Submarine AI') collapsed into that SAME "SUB"
+  // bucket — so custom long names do NOT become separate named tabs here.
+  // We now use SHORT, DISTINCT strings ('MKV' vs 'AI') to maximize the chance
+  // Omni renders them as SEPARATE groups ("MKV" / "AI"); if the client still
+  // collapses non-language entries into one "SUB", the emoji-prefixed LABEL
+  // below keeps 🎬 MKV vs 🤖 AI distinguishable INSIDE that single group.
+  // Native Turkish keeps the real ISO code so it sits in the standard
+  // "Turkish" group beside other addons' native subs.
+  const langCode3 = isEmbed ? 'MKV'
     : isNativeTR ? baseLang
-    : 'Submarine AI'
+    : 'AI'
 
   // Sanitize source/suffix/kind for the display name — strict subtitle
   // clients (Omni iOS) truncate display strings at colons. So replace
@@ -2168,7 +2181,12 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   //
   // Keep `name` as a legacy fallback for any extra-old clients that
   // might still read it — the SDK drops unknown fields harmlessly.
-  const displayLabel = `${displayName} (${tag})`
+  // Emoji prefix encodes the TYPE at a glance — survives even when Omni
+  // collapses our MKV+AI entries into one "SUB" group, so the user can always
+  // tell which row is the perfectly-synced MKV track (🎬), an AI translation
+  // (🤖), or a real native Turkish sub (✅).
+  const typeEmoji = isEmbed ? '🎬' : isNativeTR ? '✅' : '🤖'
+  const displayLabel = `${typeEmoji} ${displayName} (${tag})`
   return {
     id,
     url,
