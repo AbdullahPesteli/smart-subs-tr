@@ -43,11 +43,34 @@ function test_decode_empty_returns_defaults() {
 }
 
 function test_validate_missing_keys() {
-  const cfg = config.applyDefaults({})
-  const result = config.validateForRuntime(cfg)
-  assert.strictEqual(result.ok, false)
-  assert.ok(result.errors.some(e => /translation provider/i.test(e)))
-  console.log('  ✓ validate rejects when no translation provider configured')
+  // Clear the operator env fallback for this assertion — a host-set
+  // GEMINI_API_KEY legitimately makes a blank config valid (tested separately).
+  const savedGem = process.env.GEMINI_API_KEY
+  delete process.env.GEMINI_API_KEY
+  try {
+    const cfg = config.applyDefaults({})
+    const result = config.validateForRuntime(cfg)
+    assert.strictEqual(result.ok, false)
+    assert.ok(result.errors.some(e => /translation provider/i.test(e)))
+    console.log('  ✓ validate rejects when no translation provider configured')
+  } finally {
+    if (savedGem === undefined) delete process.env.GEMINI_API_KEY
+    else process.env.GEMINI_API_KEY = savedGem
+  }
+}
+
+function test_validate_accepts_env_gemini() {
+  const savedGem = process.env.GEMINI_API_KEY
+  process.env.GEMINI_API_KEY = 'AIza-env-fake'
+  try {
+    const cfg = config.applyDefaults({})
+    const result = config.validateForRuntime(cfg)
+    assert.strictEqual(result.ok, true, 'GEMINI_API_KEY env makes a blank config valid')
+    console.log('  ✓ validate accepts a blank config when GEMINI_API_KEY env is set')
+  } finally {
+    if (savedGem === undefined) delete process.env.GEMINI_API_KEY
+    else process.env.GEMINI_API_KEY = savedGem
+  }
 }
 
 function test_validate_with_keys() {
@@ -99,6 +122,7 @@ test_url_safe()
 test_decode_garbage_throws()
 test_decode_empty_returns_defaults()
 test_validate_missing_keys()
+test_validate_accepts_env_gemini()
 test_validate_with_keys()
 test_validate_filters_empty_keys()
 test_mask_key()

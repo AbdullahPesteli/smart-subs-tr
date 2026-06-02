@@ -171,7 +171,12 @@ function validateForRuntime(cfg) {
 
   // Legacy: flat geminiKeys still counts as a valid configuration.
   const legacyGeminiKeys = Array.isArray(cfg.geminiKeys) ? cfg.geminiKeys.filter(Boolean) : []
-  if (!hasAnyEnabledTx && legacyGeminiKeys.length === 0) {
+  // Operator env fallback — a GEMINI_API_KEY set on the host makes EVERY config
+  // (even a blank token) runnable with zero per-install setup. Must be honored
+  // here too, otherwise addon.ready (= v.ok && translation.ready) stays false
+  // for a blank config despite the dispatcher's matching env fallback.
+  const hasEnvTranslation = !!String(process.env.GEMINI_API_KEY || '').trim()
+  if (!hasAnyEnabledTx && legacyGeminiKeys.length === 0 && !hasEnvTranslation) {
     errors.push('Hiç translation provider configured edilmemiş')
   }
 
