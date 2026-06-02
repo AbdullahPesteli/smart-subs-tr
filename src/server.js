@@ -1382,7 +1382,29 @@ async function subtitleHandler(req, res) {
       path: req.path,
       reasons: addon.errors,
     })
-    return res.json({ subtitles: [], err: 'config_invalid', errors: addon.errors })
+    // VISIBLE placeholder instead of a silent empty response. Returning []
+    // here was the real cause behind "Dororo'da hiçbişey gelmedi" — the
+    // install had no Gemini key, so we bailed before any provider, and the
+    // user saw NO Submarine entry with zero explanation (looked like a
+    // discovery failure). Now they see a clear "Gemini key eksik" row in the
+    // Turkish tab and know to fix their config. cacheMaxAge 60 so a fixed
+    // install is re-evaluated promptly.
+    const base = publicBaseFromReq(req).replace(/\/+$/, '')
+    const cb = Date.now()
+    const cleanId = String(req.params.id || 'x').replace(/[^a-zA-Z0-9]+/g, '_')
+    const phLabel = 'ℹ️ Submarine: ⚠️ Gemini API key eksik — configure sayfasından ekle + yeniden kur'
+    return res.json({
+      subtitles: [{
+        id: `smartsubs-status-no_translation-${cleanId}-${cb}`,
+        url: `${base}/placeholder/no_translation/${cb}.srt`,
+        lang: 'tur',
+        label: phLabel,
+        name: phLabel,
+      }],
+      cacheMaxAge: 60,
+      err: 'config_invalid',
+      errors: addon.errors,
+    })
   }
 
   const baseUrl = publicBaseFromReq(req)
