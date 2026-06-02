@@ -40,9 +40,11 @@ async function test_translation_empty_config_not_ready() {
   delete process.env.GEMINI_API_KEY
   try {
     const d = translation.buildDispatcher({})
-    assert.strictEqual(d.ready, false)
-    assert.ok(d.errors.length > 0)
-    console.log('  ✓ translation dispatcher with empty config reports not-ready')
+    // gtranslate keyless floor → empty config is now READY (translates via
+    // Google Translate). Gemini/etc. only upgrade quality.
+    assert.strictEqual(d.ready, true)
+    assert.strictEqual(d.enabled[0].id, 'gtranslate', 'gtranslate is the keyless floor')
+    console.log('  ✓ empty config → READY via gtranslate keyless floor')
   } finally {
     if (savedGem === undefined) delete process.env.GEMINI_API_KEY
     else process.env.GEMINI_API_KEY = savedGem

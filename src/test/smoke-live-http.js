@@ -109,33 +109,36 @@ async function checkManifestPublic() {
   else ok(`id=${r.json.id} name="${r.json.name}" version=${r.json.version}`)
 }
 
-async function checkDummyCfgRejection() {
-  console.log(`\n${BOLD}3. Invalid config rejection (encode + subtitle endpoint)${RESET}`)
+async function checkMinimalCfgInstallable() {
+  console.log(`\n${BOLD}3. Minimal config is installable + usable (gtranslate keyless floor)${RESET}`)
   const encRes = await fetch(`${HOST}/api/encode`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ geminiKey: 'DUMMY_SMOKETEST', sourceLang: 'en', targetLang: 'tr' }),
+    body: JSON.stringify({ sourceLang: 'en', targetLang: 'tr' }),
   })
   const encJson = await encRes.json().catch(() => null)
   if (!encJson) return bad('encode returned non-JSON')
 
-  // D-fix: an invalid config (no real translation provider) must NOT mint
-  // an installable URL — installable:false, manifestUrl/encoded null.
-  if (encJson.installable === false && !encJson.manifestUrl && !encJson.encoded) {
-    ok(`invalid cfg correctly NOT installable (ok=${encJson.ok}, token still persisted=${!!encJson.token})`)
+  // NEW contract: gtranslate is the universal keyless floor, so even a config
+  // with NO explicit provider is installable + usable (it translates via Google
+  // Translate). Previously this expected installable:false — obsolete now that
+  // a blank config still works out of the box.
+  if (encJson.ok && encJson.installable !== false && (encJson.manifestUrl || encJson.token)) {
+    ok(`minimal cfg IS installable via gtranslate floor (ok=${encJson.ok})`)
   } else {
-    warning(`expected installable:false + null URL for invalid cfg; got installable=${encJson.installable} encoded=${!!encJson.encoded}`)
+    bad(`expected minimal cfg to be installable now; got ok=${encJson.ok} installable=${encJson.installable}`)
   }
 
-  // Subtitle endpoint via the persisted token still resolves cleanly to
-  // config_invalid (the token exists, the config just isn't usable).
+  // Subtitle endpoint via the token must resolve cleanly — 200 + a well-formed
+  // subtitles array and NOT a config_invalid rejection (the whole point: a
+  // keyless config is no longer "invalid").
   if (encJson.token) {
     const cfg = `t-${encJson.token}`
     const r = await http(`${HOST}/${cfg}/subtitles/series/tt9458304:1:10.json`)
-    if (r.status === 200 && Array.isArray(r.json?.subtitles) && r.json.subtitles.length === 0) {
-      ok(`subtitle endpoint 200 + err="${r.json.err}" + empty subtitles[] (${r.ms}ms)`)
+    if (r.status === 200 && Array.isArray(r.json?.subtitles) && r.json.err !== 'config_invalid') {
+      ok(`subtitle endpoint 200 + valid (no config_invalid), ${r.json.subtitles.length} entry/entries (${r.ms}ms)`)
     } else {
-      bad(`expected 200 + empty subtitles[], got HTTP ${r.status} / ${JSON.stringify(r.json).slice(0, 120)}`)
+      bad(`expected 200 + valid subtitles[] (not config_invalid), got HTTP ${r.status} / ${JSON.stringify(r.json).slice(0, 120)}`)
     }
   }
 }
@@ -184,7 +187,7 @@ async function checkRealCfg(cfg, stremioId) {
 
   await checkHealth()
   await checkManifestPublic()
-  await checkDummyCfgRejection()
+  await checkMinimalCfgInstallable()
 
   const cfg = process.argv[2]
   const stremioId = process.argv[3] || 'tt9458304:1:10'

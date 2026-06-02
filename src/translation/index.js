@@ -68,6 +68,21 @@ function buildDispatcher(cfg) {
     }
   }
 
+  // UNIVERSAL KEYLESS FLOOR — Google Translate needs no key. If NOTHING else is
+  // configured (no _providers, no flat geminiKeys, no GEMINI_API_KEY env), fall
+  // back to gtranslate so the addon ALWAYS translates out of the box: zero key,
+  // zero env, zero config. This is the fix for "AI çeviri hiç devreye girmiyor"
+  // — every blank/existing install now produces real Turkish (and the "AI"
+  // picker category) instead of silently returning nothing. A user adds Gemini
+  // later ONLY for higher quality; it's never required to get working subs.
+  if (enabled.length === 0 && PROVIDERS.gtranslate) {
+    enabled.push({
+      id: 'gtranslate',
+      module: PROVIDERS.gtranslate,
+      state: { enabled: true },
+    })
+  }
+
   if (enabled.length === 0) {
     return {
       ready: false,

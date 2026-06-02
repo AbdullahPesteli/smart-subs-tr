@@ -34,14 +34,21 @@ function test_parse_rejects_garbage() {
   console.log('  ✓ rejects garbage ids')
 }
 
-function test_build_addon_without_keys_returns_empty() {
-  const addon = buildAddonForConfig({ geminiKeys: [], targetLang: 'tr' })
-  assert.strictEqual(addon.ready, false)
-  assert.ok(addon.errors.length > 0)
-  return addon.handler({ type: 'movie', id: 'tt1234567', extra: {} }).then(res => {
-    assert.deepStrictEqual(res, { subtitles: [] })
-    console.log('  ✓ addon with no keys returns empty subtitles array')
-  })
+function test_build_addon_without_keys_is_ready() {
+  // gtranslate is the universal keyless FLOOR → the addon is now READY even
+  // with zero keys (it translates via Google Translate). Intentional: the
+  // addon must work out of the box. (Previously this asserted not-ready +
+  // empty; that contract is obsolete now that a blank config still translates.)
+  const savedGem = process.env.GEMINI_API_KEY
+  delete process.env.GEMINI_API_KEY
+  try {
+    const addon = buildAddonForConfig({ geminiKeys: [], targetLang: 'tr' })
+    assert.strictEqual(addon.ready, true)
+    console.log('  ✓ addon with no keys is READY via gtranslate keyless floor')
+  } finally {
+    if (savedGem === undefined) delete process.env.GEMINI_API_KEY
+    else process.env.GEMINI_API_KEY = savedGem
+  }
 }
 
 function test_build_addon_with_unknown_id_returns_empty() {
@@ -71,7 +78,7 @@ async function run() {
   test_parse_series_id()
   test_parse_kitsu_id()
   test_parse_rejects_garbage()
-  await test_build_addon_without_keys_returns_empty()
+  await test_build_addon_without_keys_is_ready()
   await test_build_addon_with_unknown_id_returns_empty()
   await test_build_addon_with_kitsu_handled()
   console.log('All addon tests passed.')

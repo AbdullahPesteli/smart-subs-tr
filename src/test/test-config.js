@@ -50,9 +50,10 @@ function test_validate_missing_keys() {
   try {
     const cfg = config.applyDefaults({})
     const result = config.validateForRuntime(cfg)
-    assert.strictEqual(result.ok, false)
-    assert.ok(result.errors.some(e => /translation provider/i.test(e)))
-    console.log('  ✓ validate rejects when no translation provider configured')
+    // gtranslate is the universal keyless floor → a blank config is VALID now
+    // (it translates via Google Translate). Missing Gemini only affects quality.
+    assert.strictEqual(result.ok, true)
+    console.log('  ✓ blank config validates (gtranslate keyless floor)')
   } finally {
     if (savedGem === undefined) delete process.env.GEMINI_API_KEY
     else process.env.GEMINI_API_KEY = savedGem

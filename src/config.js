@@ -171,14 +171,15 @@ function validateForRuntime(cfg) {
 
   // Legacy: flat geminiKeys still counts as a valid configuration.
   const legacyGeminiKeys = Array.isArray(cfg.geminiKeys) ? cfg.geminiKeys.filter(Boolean) : []
-  // Operator env fallback — a GEMINI_API_KEY set on the host makes EVERY config
-  // (even a blank token) runnable with zero per-install setup. Must be honored
-  // here too, otherwise addon.ready (= v.ok && translation.ready) stays false
-  // for a blank config despite the dispatcher's matching env fallback.
-  const hasEnvTranslation = !!String(process.env.GEMINI_API_KEY || '').trim()
-  if (!hasAnyEnabledTx && legacyGeminiKeys.length === 0 && !hasEnvTranslation) {
-    errors.push('Hiç translation provider configured edilmemiş')
-  }
+  // NOTE: a missing translation provider is NO LONGER a hard error. Google
+  // Translate (gtranslate) is the universal keyless FLOOR in the dispatcher
+  // (translation/index.js), so EVERY config — including a brand-new blank
+  // token — can always translate. Gemini/DeepL/etc. only upgrade quality.
+  // We therefore never push a "no translation provider" error here, which is
+  // what previously left blank installs stuck at addon.ready=false →
+  // "Config invalid — no providers ready" → silently empty. hasAnyEnabledTx /
+  // legacyGeminiKeys still inform best-provider selection elsewhere.
+  void hasAnyEnabledTx
 
   if (!cfg.targetLang) errors.push('No target language configured')
 
