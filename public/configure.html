@@ -2669,6 +2669,21 @@ function attachHandlersForNode(kind, node) {
       } else {
         s[field] = e.target.value.trim()
       }
+      // AUTO-ENABLE: typing a provider's key means the user wants it ACTIVE.
+      // Without this the key sat inside a DISABLED provider → blank config →
+      // "key girdim ama hiçbişey gelmiyor" (the real Dororo bug: the page's own
+      // validation warned "no translation provider enabled" while the user was
+      // sure the keys were filled). Flip the toggle visual IN PLACE — no full
+      // reRender — so the text input keeps focus mid-typing.
+      const isKeyField = field === 'apiKey' || field.startsWith('apiKey-')
+      const hasAnyKey = !!(s.apiKey && s.apiKey.trim()) ||
+        (Array.isArray(s.apiKeys) && s.apiKeys.some(k => k && k.trim()))
+      if (isKeyField && hasAnyKey && !s.enabled) {
+        s.enabled = true
+        const sw = node.querySelector('[data-action="toggle"]')
+        if (sw) { sw.classList.add('on'); sw.setAttribute('aria-checked', 'true') }
+        node.classList.add('is-active')
+      }
       saveState()
     })
     inp.addEventListener('change', e => {
@@ -3321,7 +3336,35 @@ function hasAnyConfiguredTranslation() {
   return false
 }
 
+// SAFETY NET — any provider that HAS a key must be ENABLED. The toggle and the
+// key field are separate controls, so a user who pastes a key without flipping
+// the toggle would otherwise ship a blank config. This was the real cause of
+// "key girdim ama Dororo'da hiçbişey gelmiyor": the saved token had
+// geminiKeyCount 0 because the keyed Gemini provider was left disabled. We
+// reconcile at save time too (not just on key-input) so a hydrated-but-disabled
+// keyed provider still ends up active. Returns true if anything changed.
+function autoEnableKeyedProviders() {
+  let changed = false
+  const reconcile = (registry, stateMap) => {
+    for (const p of registry) {
+      const s = stateMap[p.id]
+      if (!s || s.enabled) continue
+      const keyed = (p.multiKey && Array.isArray(s.apiKeys) && s.apiKeys.some(k => k && String(k).trim()))
+        || (s.apiKey && String(s.apiKey).trim())
+      if (keyed) { s.enabled = true; changed = true }
+    }
+  }
+  reconcile(TRANSLATION_PROVIDERS, state.translationProviders)
+  reconcile(SUBTITLE_PROVIDERS, state.subtitleProviders)
+  if (changed) { saveState(); renderAll() }
+  return changed
+}
+
 async function buildInstall() {
+  // Reconcile BEFORE projecting/validating so a keyed-but-disabled provider
+  // (e.g. Gemini key pasted, toggle never flipped) doesn't fail validation or
+  // ship a blank config.
+  autoEnableKeyedProviders()
   const projected = projectStateToBackend()
   if (!hasAnyConfiguredTranslation()) {
     setStatus('En az bir çeviri sağlayıcısı açılıp API key girilmeli (Google Translate hariç, hepsi key ister).', 'error')
@@ -3618,11 +3661,15 @@ document.addEventListener('click', (e) => {
   // Real iOS Safari + Desktop + Android: native target="_blank" — no intercept.
 }, false)
 
+// Reconcile keyed-but-disabled providers on load so the toggles immediately
+// reflect reality (a hydrated Gemini key shows its provider as ON), then render.
+autoEnableKeyedProviders()
 renderAll()
 
 // Pull encrypted state if present (async, so initial render uses sync v2).
-// If encrypted data wins, re-render once it lands.
-hydrateFromEncrypted().then(updated => { if (updated) renderAll() })
+// If encrypted data wins, re-render once it lands — then reconcile again so a
+// key that arrived via the encrypted store also flips its provider on.
+hydrateFromEncrypted().then(updated => { if (updated) { autoEnableKeyedProviders(); renderAll() } })
 
 // Fetch live build info so the user can verify the configure UI matches
 // the running server. Updates the header pill and footer; falls back to
