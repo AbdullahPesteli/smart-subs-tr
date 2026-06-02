@@ -1500,11 +1500,19 @@ async function subtitleHandler(req, res) {
     // record a warning so the operator sees pattern (e.g., "all 5 requests
     // for tt1234567 returned empty"). Successful runs aren't logged to
     // avoid filling the ring buffer with noise.
-    if (!result?.subtitles || result.subtitles.length === 0) {
-      errorLog.recordWarning('subtitle-handler', `Empty result for ${req.params.type} ${rawId}`, {
-        type: req.params.type, id: rawId,
-      })
-    }
+    // DIAGNOSTIC (persisted): log EVERY request's outcome — the config token
+    // (in path), the count, and each returned entry's lang + label — so we can
+    // SEE exactly what a SPECIFIC user's install returns. This is the only way
+    // to distinguish "we returned nothing" from "we returned subs the user
+    // didn't recognise as ours", and the token lets us /diag that config.
+    // Persisted ring is capped (200) so this stays bounded.
+    const subs = Array.isArray(result?.subtitles) ? result.subtitles : []
+    const summary = subs.length === 0
+      ? 'EMPTY'
+      : subs.map(x => `${x.lang}=${(x.label || x.name || '?').slice(0, 30)}`).join(' | ').slice(0, 240)
+    errorLog.recordWarning('req-outcome',
+      `${req.params.type} ${rawId} → ${subs.length} sub(s): ${summary}`,
+      { path: req.path, type: req.params.type, id: rawId, count: subs.length, err: result?.err || null })
     res.json(result)
   } catch (err) {
     console.error('[SERVER] handler error:', err)
