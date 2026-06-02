@@ -863,6 +863,74 @@ app.get('/api/health', (req, res) => {
   })
 })
 
+// DEEPER self-test (vs the cheap /api/health liveness probe). Runs the actual
+// dependency checks that — when broken — make the addon silently return NOTHING
+// for the user. These are the exact failure classes we kept discovering only
+// when the user opened a picker and found it empty (no translation provider,
+// Upstash down, master.key rotated, subtitle source unreachable). A watchman
+// cron (.github/workflows/monitor.yml) hits this every few hours and alerts on
+// ok:false, so breakage is caught BEFORE the user does. No-auth, no-config:
+// uses the server's own env (GEMINI_API_KEY etc.), so it needs no secret in CI.
+// Human-readable Turkish `summary` so the operator can just open the URL.
+// ?deep=1 adds a real OpenSubtitles fetch (network, slower) — off by default.
+app.get('/api/selftest', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Access-Control-Allow-Origin', '*')
+  const checks = []
+  const add = (name, ok, detail, critical = true) =>
+    checks.push({ name, ok: !!ok, critical, detail: detail || '' })
+
+  // 1. Translation provider available? THE #1 recent failure — no Gemini key
+  //    means every request returns empty. buildDispatcher({}) reflects the
+  //    GEMINI_API_KEY env fallback for a blank config.
+  try {
+    const tx = require('./translation').buildDispatcher({})
+    add('translation', tx.ready,
+      tx.ready ? 'Çeviri hazır (Gemini env/config)' : "Çeviri sağlayıcısı YOK — Render'a GEMINI_API_KEY ekle")
+  } catch (e) { add('translation', false, e.message) }
+
+  // 2. Upstash (cache + persistent error-log backend) reachable?
+  try {
+    const up = require('./store/upstash')
+    if (!up.isConfigured()) {
+      add('upstash', true, 'filesystem mode (Upstash yok — restartta uçar)', false)
+    } else {
+      const pong = await up.ping()
+      add('upstash', !!pong, `ping=${pong}`)
+    }
+  } catch (e) { add('upstash', false, e.message) }
+
+  // 3. master.key env-backed? File/generated → tokens rotate every deploy →
+  //    "token_expired" loops. env-backed = stable.
+  try {
+    const mk = secretStore.getMasterKeyDiag()
+    add('masterKey', mk && (mk.source === 'env' || mk.stable), `source=${mk?.source}`)
+  } catch (e) { add('masterKey', false, e.message) }
+
+  // 4. (deep, opt-in) real subtitle source reachable — hit OS V3 for a known
+  //    imdb (Shawshank). Confirms the discovery path actually returns content.
+  if (req.query.deep === '1') {
+    try {
+      const sub = require('./subtitle').buildDispatcher({})
+      const r = await sub.fetchSubtitle({ type: 'movie', imdbId: 'tt0111161', sourceLang: 'en', hideSDH: true })
+      // NON-critical: a transient OpenSubtitles blip shouldn't page the
+      // operator. Informational only — translation/upstash/masterKey are the
+      // stable, controllable signals that gate `ok`.
+      add('subtitleSource', !!(r && r.srtText), r?.srtText ? `OK (${r.language || '?'})` : 'OpenSubtitles sonuç vermedi', false)
+    } catch (e) { add('subtitleSource', false, e.message, false) }
+  }
+
+  const failures = checks.filter(c => c.critical && !c.ok)
+  const ok = failures.length === 0
+  res.json({
+    ok,
+    summary: ok ? '✅ Her şey çalışıyor' : `❌ ${failures.length} kritik sorun: ${failures.map(f => f.name).join(', ')}`,
+    checks,
+    commit: BUILD_INFO.commit,
+    ts: new Date().toISOString(),
+  })
+})
+
 // Encode a posted config and return the install URL.
 // Supports two modes:
 //   - mode=token (recommended): server stores config encrypted, returns

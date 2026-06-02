@@ -1,0 +1,75 @@
+name: monitor
+
+# WATCHMAN — hits /api/selftest against production every few hours and opens
+# (or comments on) a GitHub issue the moment a CRITICAL dependency is broken:
+#   • no translation provider (Gemini key gone)  → every request returns empty
+#   • Upstash down                                 → cache + persistent log dead
+#   • master.key not env-backed                    → user tokens rotate/expire
+# The repo owner gets a GitHub email on the new issue, so "subtitles silently
+# stopped working" is caught BEFORE opening a picker — not days later.
+#
+# Why this exists: the prior CI only ran on push (caught code regressions) and
+# the live smoke was "public-only, no real cfg" — it never verified that
+# translation actually works. This closes that gap with a cheap periodic probe.
+#
+# No secrets needed: /api/selftest uses the SERVER's own env (GEMINI_API_KEY),
+# so the cron just curls a public endpoint and reads `ok`.
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'   # every 6 hours
+  workflow_dispatch: {}      # also runnable on demand from the Actions tab
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  selftest:
+    name: Production self-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe /api/selftest and alert on failure
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -e
+          # Fetch the deep self-test (includes a real OpenSubtitles probe).
+          if ! curl -sS --max-time 90 "https://smart-subs-tr.onrender.com/api/selftest?deep=1" -o selftest.json; then
+            echo '{"ok":false,"summary":"endpoint unreachable (server down or cold-start timeout?)"}' > selftest.json
+          fi
+          echo "--- selftest.json ---"; cat selftest.json; echo
+          ok=$(grep -o '"ok":[a-z]*' selftest.json | head -1 | cut -d: -f2)
+          if [ "$ok" = "true" ]; then
+            echo "✓ self-test passed — nothing to alert"
+            exit 0
+          fi
+
+          echo "✗ self-test FAILED — filing/append alert"
+          {
+            echo "Submarine **self-test FAILED** at $(date -u +%FT%TZ)."
+            echo ""
+            echo "Open the live check to see current state:"
+            echo "https://smart-subs-tr.onrender.com/api/selftest?deep=1"
+            echo ""
+            echo "Snapshot at failure time:"
+            echo '```json'
+            cat selftest.json
+            echo ""
+            echo '```'
+            echo ""
+            echo "Most common fix: set **GEMINI_API_KEY** on Render → Environment."
+          } > issue_body.md
+
+          # De-dupe: comment on the existing open monitor issue instead of
+          # spamming a new one every 6h. Create the label first (idempotent).
+          gh label create monitor --color B60205 --description "Automated self-test alerts" 2>/dev/null || true
+          existing=$(gh issue list --state open --label monitor --json number --jq '.[0].number // empty' 2>/dev/null || echo "")
+          if [ -n "$existing" ]; then
+            echo "Commenting on existing issue #$existing"
+            gh issue comment "$existing" --body-file issue_body.md
+          else
+            echo "Creating new monitor issue"
+            gh issue create --title "🚨 Submarine self-test FAILED" --label monitor --body-file issue_body.md
+          fi
