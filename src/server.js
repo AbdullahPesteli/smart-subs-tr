@@ -1619,9 +1619,25 @@ app.use('/cache', (req, res, next) => {
     // for 24h and the client never sees the completed translation on re-fetch.
     // Finals get the normal long cache.
     res.setHeader('Cache-Control', (meta && meta.partial) ? 'no-store' : 'public, max-age=86400')
-    // Prepend UTF-8 BOM if missing. Idempotent — writeToCache already
-    // ensures BOM, but legacy cache entries may lack it.
-    const out = srt.charCodeAt(0) === 0xFEFF ? srt : '﻿' + srt
+    // IDENTITY LABEL — Omni ignores our subtitle label/name field (shows every
+    // entry as "Subtitle (Submarine)"), so the user can't tell which row is
+    // which. Workaround the user asked for: put the identity INSIDE the subtitle
+    // as a 2-second opening cue, so at PICK time they see — in the subtitle area
+    // — exactly what they selected. Distinguishes the perfect-sync embed from a
+    // web/AI translation. Index 0 + a 00:00:00→00:00:02 window (before dialogue);
+    // SRT parsers order by timestamp so the original cues follow correctly
+    // without renumbering. Skipped for partials (still streaming in).
+    const body = srt.charCodeAt(0) === 0xFEFF ? srt.slice(1) : srt
+    let out
+    if (meta && meta.partial) {
+      out = '﻿' + body
+    } else {
+      const idLabel = isEmbed
+        ? '▶ Submarine — senin dosyandan (tam sync)'
+        : '▶ Submarine — Türkçe çeviri'
+      const labelCue = `0\n00:00:00,000 --> 00:00:02,000\n${idLabel}\n\n`
+      out = '﻿' + labelCue + body
+    }
     // Diagnosability: log /cache hits so future debugging can answer "did the
     // client actually refetch?" without guessing (we hit this gap repeatedly).
     console.log(`[CACHE_SERVE] ${filename} ${out.length}B${meta && meta.partial ? ' partial' : ''}`)
