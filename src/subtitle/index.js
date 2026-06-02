@@ -98,6 +98,25 @@ function buildDispatcher(cfg) {
     const keys = k.includes(',') ? k.split(',').map(s => s.trim()).filter(Boolean) : null
     enabled.push({ id, module: PROVIDERS[id], state: { enabled: true, apiKey: keys ? keys[0] : k, apiKeys: keys || undefined } })
   }
+  // UNIVERSAL KEYLESS SUBTITLE FLOOR — OpenSubtitles V3 (Stremio proxy, no key)
+  // is ALWAYS available, mirroring the gtranslate translation floor. Without
+  // this, a config that enables ONLY keyed providers (subdl/wyzie) WITHOUT keys
+  // makes every provider no-op → ZERO sources → empty subs. That's the
+  // "hiçbir altyazı bulamadı" with a configured-but-keyless install: OS V3
+  // would have found a sub, but it wasn't in the enabled set. Always include it
+  // (V3 keyless) so every install has a working source — config can't strand it.
+  if (!enabled.some(e => e.id === 'opensubtitles') && PROVIDERS.opensubtitles) {
+    enabled.push({
+      id: 'opensubtitles',
+      module: PROVIDERS.opensubtitles,
+      state: {
+        enabled: true,
+        impl: cfg.opensubtitlesV3 === false ? 'apikey' : (cfg.opensubtitlesKey ? 'apikey' : 'v3'),
+        apiKey: cfg.opensubtitlesKey || '',
+        userAgent: cfg.opensubtitlesUserAgent || '',
+      },
+    })
+  }
   // Keep PRIORITY_ORDER so fetchAny tries proven aggregators first.
   enabled.sort((a, b) => PRIORITY_ORDER.indexOf(a.id) - PRIORITY_ORDER.indexOf(b.id))
 
