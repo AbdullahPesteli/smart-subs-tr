@@ -41,11 +41,43 @@ async function test_translation_empty_config_not_ready() {
 }
 
 async function test_subtitle_empty_config_falls_back_to_v3() {
-  const d = subtitle.buildDispatcher({})
-  // Back-compat fallback should default to opensubtitles v3
-  assert.strictEqual(d.enabled.length, 1)
-  assert.strictEqual(d.enabled[0].id, 'opensubtitles')
-  console.log('  ✓ subtitle dispatcher defaults to OpenSubtitles V3 when no _providers')
+  // Default install (no _providers) now BROADENS beyond OpenSubtitles-only:
+  // it always runs the keyless sources (OpenSubtitles V3 + Gestdown) so a
+  // default user isn't starved of coverage. OpenSubtitles stays primary
+  // (PRIORITY_ORDER). Keyed anime-strong providers (subdl/wyzie/subsource/
+  // jimaku) activate ONLY when the operator set their env key.
+  const savedEnv = {
+    SUBDL_API_KEY: process.env.SUBDL_API_KEY,
+    WYZIE_API_KEY: process.env.WYZIE_API_KEY,
+    SUBSOURCE_API_KEY: process.env.SUBSOURCE_API_KEY,
+    JIMAKU_API_KEY: process.env.JIMAKU_API_KEY,
+  }
+  for (const k of Object.keys(savedEnv)) delete process.env[k]
+  try {
+    const d = subtitle.buildDispatcher({})
+    const ids = d.enabled.map(e => e.id)
+    assert.strictEqual(ids[0], 'opensubtitles', 'OpenSubtitles stays primary')
+    assert.ok(ids.includes('gestdown'), 'keyless Gestdown broadener added by default')
+    for (const k of ['subdl', 'wyzie', 'subsource', 'jimaku']) {
+      assert.ok(!ids.includes(k), `${k} must NOT activate without an env key`)
+    }
+    console.log(`  ✓ default fallback runs keyless set [${ids.join(', ')}] (OS primary)`)
+
+    // With an operator env key, the anime-strong source activates host-wide.
+    process.env.SUBDL_API_KEY = 'env-fake-key'
+    const d2 = subtitle.buildDispatcher({})
+    const ids2 = d2.enabled.map(e => e.id)
+    // buildDispatcher exposes only {id, name} (state stays internal to the
+    // fetchAny closure), so we assert activation by id — proof the env key
+    // promoted subdl into the active set; the key itself is threaded in the
+    // same push that adds it.
+    assert.ok(ids2.includes('subdl'), 'SUBDL_API_KEY env activates subdl in default fallback')
+    console.log(`  ✓ env key activates anime-strong provider [${ids2.join(', ')}]`)
+  } finally {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v
+    }
+  }
 }
 
 async function test_translation_back_compat_geminiKeys() {

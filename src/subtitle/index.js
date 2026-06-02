@@ -61,9 +61,19 @@ function buildDispatcher(cfg) {
     .filter(id => subCfg[id]?.enabled && PROVIDERS[id])
     .map(id => ({ id, module: PROVIDERS[id], state: subCfg[id] }))
 
-  // Back-compat: if no _providers, fall back to flat opensubtitles config
+  // Default install (no _providers from the configure UI): build the WIDEST
+  // keyless + operator-keyed provider set instead of OpenSubtitles-only.
+  // OS V3 is thin for anime, and SubDL/Wyzie/SubSource/Jimaku all need API
+  // keys — so a default user querying OS-only is the #1 cause of "anime için
+  // hiç altyazı gelmiyor". We always run the keyless sources (OpenSubtitles V3
+  // + Gestdown), and ADDITIONALLY run any provider whose free API key the
+  // operator set as an env var (SUBDL_API_KEY / WYZIE_API_KEY /
+  // SUBSOURCE_API_KEY / JIMAKU_API_KEY) — so anime-strong sources activate
+  // host-wide with zero per-user config. A configured user (with _providers)
+  // keeps full manual control and is untouched by this.
   if (enabled.length === 0) {
-    enabled.push({
+    const fallback = []
+    fallback.push({
       id: 'opensubtitles',
       module: PROVIDERS.opensubtitles,
       state: {
@@ -73,6 +83,22 @@ function buildDispatcher(cfg) {
         userAgent: cfg.opensubtitlesUserAgent || '',
       },
     })
+    // Keyless broadener — Gestdown (Addic7ed proxy, no auth). Strong for fresh
+    // TV; harmless for anime (returns null when the show isn't on Addic7ed).
+    if (PROVIDERS.gestdown) fallback.push({ id: 'gestdown', module: PROVIDERS.gestdown, state: { enabled: true } })
+    // Operator-keyed anime-strong sources — added only when an env key exists
+    // (each provider also self-guards on a missing key). Comma-separated env
+    // values become a rotating key pool (Wyzie/SubDL support multi-key).
+    const ENV_KEYED = { subdl: 'SUBDL_API_KEY', wyzie: 'WYZIE_API_KEY', subsource: 'SUBSOURCE_API_KEY', jimaku: 'JIMAKU_API_KEY' }
+    for (const [id, envName] of Object.entries(ENV_KEYED)) {
+      const k = String(process.env[envName] || '').trim()
+      if (!k || !PROVIDERS[id]) continue
+      const keys = k.includes(',') ? k.split(',').map(s => s.trim()).filter(Boolean) : null
+      fallback.push({ id, module: PROVIDERS[id], state: { enabled: true, apiKey: keys ? keys[0] : k, apiKeys: keys || undefined } })
+    }
+    // Preserve PRIORITY_ORDER so fetchAny tries proven aggregators first.
+    fallback.sort((a, b) => PRIORITY_ORDER.indexOf(a.id) - PRIORITY_ORDER.indexOf(b.id))
+    enabled.push(...fallback)
   }
 
   // User-configurable provider timeout (default 20s). Threaded into each
