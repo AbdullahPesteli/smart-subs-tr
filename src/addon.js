@@ -2145,22 +2145,25 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   // — "Türkçe (embed · Judas)" gave no hint it won't drift. Now it reads
   // "Türkçe (✓ sync · Judas)".
   const isEmbedTag = kind === 'embed' || suffix === 'embedded' || (suffix && suffix.startsWith('embedded'))
-  // DEAD-SIMPLE plain-Turkish tags. The emoji (🎬/✅/🤖) is the at-a-glance
-  // "group"; the tag is one plain phrase a non-technical user instantly gets.
-  // User feedback 2026-06-02: technical tags ("✓ sync · opensubtitles · gemini")
-  // were unreadable — "ne hangisi anlamıyorum". So we drop ALL source/release
-  // jargon and say what each row IS, in Turkish.
+  // OMNI/iOS LABEL REALITY (user screenshot 2026-06-02): emoji-prefixed labels
+  // (🎬/✅/🤖 + parentheticals) are NOT rendered — Omni DROPS the whole label
+  // and shows its generic "Subtitle (Submarine)" template, so every one of our
+  // rows looked identical and the user couldn't tell them apart ("ne hangisi
+  // anlamıyorum"). A COEXISTING addon's PLAIN-ASCII label rendered fine in the
+  // SAME picker. So we emit plain ASCII (no emoji, no diacritics — maximal
+  // client compatibility) that Omni actually displays; each type is a distinct,
+  // self-explanatory phrase. This string IS the whole visible label.
   let tag
   if (isEmbedTag) {
-    // OURS — pulled straight from the user's own video file = perfect sync and
-    // the best pick. ⭐ tells them this is the one to choose.
-    tag = 'senin dosyandan ⭐'
+    // OURS — extracted from the user's own video file (+ Gemini-translated) =
+    // perfect sync, the best pick. "(en iyi)" flags it as the one to choose.
+    tag = 'Submarine - senin dosyandan (en iyi)'
   } else if (isNativeTR) {
     // Ready human Turkish from a subtitle library.
-    tag = 'hazır'
+    tag = 'Hazir Turkce altyazi'
   } else {
-    // Everything else we emit is a Gemini AI translation.
-    tag = 'AI çeviri'
+    // Our Gemini AI translation.
+    tag = 'Submarine - AI ceviri'
   }
 
   // Stable id per (lang, episode, distinct-source) so Stremio's per-sub
@@ -2196,12 +2199,11 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   //
   // Keep `name` as a legacy fallback for any extra-old clients that
   // might still read it — the SDK drops unknown fields harmlessly.
-  // Emoji prefix encodes the TYPE at a glance — survives even when Omni
-  // collapses our MKV+AI entries into one "SUB" group, so the user can always
-  // tell which row is the perfectly-synced MKV track (🎬), an AI translation
-  // (🤖), or a real native Turkish sub (✅).
-  const typeEmoji = isEmbed ? '🎬' : isNativeTR ? '✅' : '🤖'
-  const displayLabel = `${typeEmoji} ${displayName} (${tag})`
+  // The plain-ASCII `tag` above IS the full label (no emoji wrapper — Omni
+  // drops emoji-laden labels to its generic "Subtitle (Submarine)" template;
+  // see the note above). isEmbed/isNativeTR already selected the wording.
+  void displayName
+  const displayLabel = tag
   return {
     id,
     url,
