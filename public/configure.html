@@ -7,16 +7,16 @@
 <!-- Geist Sans + Geist Mono + Instrument Serif — per Submarine design canon. -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
 <style>
   :root {
     /* Submarine design canon — cool-neutral slate base, mint/teal
        reserved for accent surfaces only (tile, "Sub" hecesi, focus,
        badges, active glow). Never as ambient page wash. */
-    --bg-0: #0B0E12;          /* page surface — neutral cool-charcoal */
-    --bg-1: #131820;          /* card surface */
-    --bg-2: #1A2029;          /* input / nested surface */
-    --bg-3: #232A35;          /* hover-elevated surface */
+    --bg-0: #06090F;          /* page surface — abyssal blue-black (deep ocean) */
+    --bg-1: #0D141D;          /* card surface */
+    --bg-2: #131C27;          /* input / nested surface */
+    --bg-3: #1D2835;          /* hover-elevated surface */
     --bg-row: rgba(180, 200, 220, 0.03);
     --border:        rgba(150, 160, 180, 0.10);
     --border-strong: rgba(150, 160, 180, 0.26);
@@ -30,9 +30,17 @@
     --accent:    #2DD4BF;
     --accent-2:  #93F5DC;
     --accent-glow: rgba(45, 212, 191, 0.40);
+    /* Warm "human" accent — the SECOND accent. A warm amber against the cool
+       sonar-green breaks the single-cyan-on-charcoal SaaS cliché and gives the
+       primary Install CTA + the "Sub" wordmark real presence. Used sparingly:
+       CTA, wordmark, "required" emphasis — never as body text or border. */
+    --amber:     #FFB347;
+    --amber-2:   #FFCB7A;
+    --amber-glow: rgba(255, 179, 71, 0.38);
     --success: #34D399;
     --danger:  #F87171;
     --warning: #FBBF24;
+    --font-display: "Space Grotesk", "Geist", system-ui, sans-serif;
     --radius: 14px;
     --radius-sm: 10px;
     --radius-xs: 8px;
@@ -103,8 +111,9 @@
     filter: blur(20px);
   }
   h1.logo, .logo {
-    font-size: 38px;
-    font-weight: 600;
+    font-family: var(--font-display);
+    font-size: 40px;
+    font-weight: 700;
     letter-spacing: -1.5px;
     line-height: 1;
     margin: 0;
@@ -121,7 +130,7 @@
     font-weight: 700;
   }
   h2.card-title, h3.subsection-title { margin: 0; padding: 0; font-weight: inherit; }
-  h2.card-title { font-size: 15.5px; font-weight: 600; color: var(--text-0); letter-spacing: -0.2px; }
+  h2.card-title { font-size: 15.5px; font-weight: 600; color: var(--text-0); letter-spacing: -0.2px; font-family: var(--font-display); }
   /* Subsection titles: less screaming, more editorial. Lower contrast,
      smaller tracking, italic small-caps feel. */
   h3.subsection-title {
@@ -333,7 +342,7 @@
       0 4px 14px -4px rgba(45, 212, 191, 0.30);
   }
   .card-titles { flex: 1; min-width: 0; }
-  .card-title { font-size: 15.5px; font-weight: 600; color: var(--text-0); letter-spacing: -0.2px; }
+  .card-title { font-size: 15.5px; font-weight: 600; color: var(--text-0); letter-spacing: -0.2px; font-family: var(--font-display); }
   .card-desc { font-size: 12.5px; color: var(--text-2); margin-top: 3px; line-height: 1.45; }
   /* Chevron — refined disclosure indicator, no more triangle character.
      Smooth rotation, subtle scale on hover. */
@@ -801,6 +810,18 @@
     box-shadow: 0 0 0 1px rgba(45, 212, 191, 0.5), 0 8px 24px -8px rgba(45, 212, 191, 0.6);
   }
   .btn-primary:hover { transform: translateY(-1px); box-shadow: 0 0 0 1px rgba(45, 212, 191, 0.6), 0 12px 28px -8px rgba(45, 212, 191, 0.7); }
+  /* The ONE primary CTA — warm amber so it reads as "the button to press",
+     distinct from the teal brand/test buttons. Two-accent system: teal =
+     identity/active, amber = the action. */
+  #installBtn.btn-primary {
+    background: linear-gradient(135deg, var(--amber-2) 0%, var(--amber) 100%);
+    color: #2A1A05;
+    font-weight: 600;
+    box-shadow: 0 0 0 1px rgba(255, 179, 71, 0.5), 0 8px 24px -8px var(--amber-glow);
+  }
+  #installBtn.btn-primary:hover {
+    box-shadow: 0 0 0 1px rgba(255, 179, 71, 0.7), 0 12px 30px -8px rgba(255, 179, 71, 0.65);
+  }
   .btn-secondary {
     background: var(--bg-2);
     color: var(--text-0);
