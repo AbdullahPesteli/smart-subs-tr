@@ -437,12 +437,12 @@ function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind, detail 
   const MKV_PLACEHOLDER_KINDS = new Set([
     'extracting', 'mkv_too_large', 'mkv_no_text_subs', 'mkv_no_torrent',
   ])
-  const isMkvKind = MKV_PLACEHOLDER_KINDS.has(kind)
-  // Match buildSubtitleEntry: short 'MKV' badge so extraction status sits in
-  // the same group as the real embed entries (not a separate "SUB" bucket).
-  const langCode3 = isMkvKind
-    ? 'MKV'
-    : (LANG_ISO3[targetLang] || targetLang || 'tur')
+  void MKV_PLACEHOLDER_KINDS  // retained for reference; no longer switches lang
+  // Match buildSubtitleEntry: REAL ISO code so placeholders actually RENDER on
+  // iOS. A fake 'MKV' lang builds a picker tab but KSPlayer never renders the
+  // text (see the buildSubtitleEntry note). MKV-state placeholders now ride the
+  // normal Turkish tab; the emoji-prefixed label (⏳ / ⏭️) keeps them clear.
+  const langCode3 = (LANG_ISO3[targetLang] || targetLang || 'tur')
   const labels = {
     translating: '⏳ Çevriliyor — 1-2 dk içinde tekrar aç',
     extracting: '⏳ MKV çıkarılıyor — bekle + tekrar aç',
@@ -2114,15 +2114,19 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   // screenshot): the old 'Submarine MKV' rendered as a single "SUB" group, and
   // a second custom string ('Submarine AI') collapsed into that SAME "SUB"
   // bucket — so custom long names do NOT become separate named tabs here.
-  // We now use SHORT, DISTINCT strings ('MKV' vs 'AI') to maximize the chance
-  // Omni renders them as SEPARATE groups ("MKV" / "AI"); if the client still
-  // collapses non-language entries into one "SUB", the emoji-prefixed LABEL
-  // below keeps 🎬 MKV vs 🤖 AI distinguishable INSIDE that single group.
-  // Native Turkish keeps the real ISO code so it sits in the standard
-  // "Turkish" group beside other addons' native subs.
-  const langCode3 = isEmbed ? 'MKV'
-    : isNativeTR ? baseLang
-    : 'AI'
+  // ALL Turkish entries now use the REAL ISO code ('tur'). EVIDENCE
+  // (2026-06-02, user's Omni iOS): a fake lang ('MKV') DID build a separate
+  // "MKV" tab, but SELECTING that entry rendered ZERO subtitle text. KSPlayer
+  // (Omni's player) can't map a non-ISO lang to a text encoding/locale, so it
+  // builds the picker TAB yet never renders the cue stream. Proof: the
+  // OpenSubtitles entry (lang 'tur', SAME server, SAME 35KB SRT, HTTP 200)
+  // rendered perfectly — the ONLY difference between the two was this lang
+  // field. So we drop the fake-tab trick: every Turkish entry lives in the
+  // real Turkish tab, distinguished by the emoji-prefixed LABEL below
+  // (🎬 embedded / 🤖 AI / ✅ ready-TR). This is the OpenSubtitles-PRO
+  // multi-entry-in-one-tab pattern, which RENDERS reliably on iOS.
+  // isEmbed / isNativeTR are still used just below for typeEmoji.
+  const langCode3 = baseLang
 
   // Sanitize source/suffix/kind for the display name — strict subtitle
   // clients (Omni iOS) truncate display strings at colons. So replace
