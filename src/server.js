@@ -1591,10 +1591,26 @@ app.post('/api/errors/clear', requireAdmin, (req, res) => {
 // reject reasons). NO API keys / tokens / config are ever written to the log,
 // so this is safe to expose for a personal install. `?q=` filters by substring
 // (e.g. ?q=no_source). Admin-gate this if the addon is ever made public.
-app.get('/api/recent', (req, res) => {
+app.get('/api/recent', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store')
   const q = (req.query.q || '').toString().toLowerCase()
-  let entries = errorLog.list()
+  // Merge the PERSISTED warn/error ring (Upstash — survives restarts/deploys/
+  // spin-down) with the live in-memory ring (includes info-level telemetry from
+  // the current process). Persisted entries are the durable trace of "found
+  // nothing" failures across nights; in-memory adds this session's detail.
+  const persisted = await errorLog.listPersisted().catch(() => [])
+  const inMemory = errorLog.list()
+  // Dedup by ts+message (an entry that's both persisted and still in-memory).
+  const seen = new Set()
+  let entries = []
+  for (const e of [...persisted, ...inMemory]) {
+    const k = `${e.ts}|${e.message}`
+    if (seen.has(k)) continue
+    seen.add(k)
+    entries.push(e)
+  }
+  // Newest-first by timestamp.
+  entries.sort((a, b) => String(b.ts).localeCompare(String(a.ts)))
   if (q) entries = entries.filter(e =>
     (e.message || '').toLowerCase().includes(q) ||
     (e.source || '').toLowerCase().includes(q) ||
@@ -1602,8 +1618,9 @@ app.get('/api/recent', (req, res) => {
   res.json({
     ok: true,
     count: entries.length,
-    note: 'recent in-memory log (wiped on restart). For diagnosing no-subtitle failures.',
-    entries: entries.map(e => ({ ts: e.ts, source: e.source, severity: e.severity, message: e.message, context: e.context })),
+    persistedCount: persisted.length,
+    note: 'merged persistent (Upstash, survives restarts) + in-memory log. For diagnosing no-subtitle failures. ?q= filters by substring.',
+    entries: entries.slice(0, 200).map(e => ({ ts: e.ts, source: e.source, severity: e.severity, message: e.message, context: e.context })),
   })
 })
 
