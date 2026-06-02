@@ -1662,6 +1662,11 @@ async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, source
   }
 
   const errLog = (() => { try { return require('./error-log') } catch { return null } })()
+  // Host of the stream URL (e.g. aiostreams.elfhosted.com) — threaded into the
+  // persisted failure warnings so we can tell WHICH source's playback URL the
+  // embed extraction choked on (some proxies don't support the HTTP Range
+  // requests ffmpeg needs to fetch just the subtitle bytes).
+  const dHost = (() => { try { return new URL(directUrl).host } catch { return 'invalid-url' } })()
   log('HYBRID_EMBED_START', `${canonicalId} via directUrl (bypassing RD library lookup)`)
 
   try {
@@ -1672,14 +1677,17 @@ async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, source
     const enumRes = await trackEnum.enumerateTracks(directUrl)
     if (!enumRes.ok) {
       log('HYBRID_EMBED_ENUM_FAIL', enumRes.message)
+      errLog?.recordWarning('hybrid-embed-extract',
+        `${canonicalId}: MKV header read FAILED from ${dHost} — ${enumRes.message}. Stream URL likely doesn't support HTTP Range (needed to fetch the subtitle bytes).`,
+        { canonicalId, reason: 'enum_failed', host: dHost })
       return { ok: false, reason: 'enum_failed', detail: enumRes.message }
     }
     log('HYBRID_EMBED_ENUM', enumRes.summary)
     if (!enumRes.hasTextSubs) {
       log('HYBRID_EMBED_NO_TEXT_SUBS', `image-only — skipping`)
-      errLog?.recordInfo('hybrid-embed-extract',
-        `${canonicalId}: file has only image-based subs (PGS/VobSub), no text track. Falling back to imdb-based catalog.`,
-        { canonicalId, codecs: enumRes.imageTracks?.map(t => t.codec) })
+      errLog?.recordWarning('hybrid-embed-extract',
+        `${canonicalId}: file (${dHost}) has only image-based subs (PGS/VobSub), no text track to extract. Catalog/AI path used instead.`,
+        { canonicalId, reason: 'no_text_subs', host: dHost, codecs: enumRes.imageTracks?.map(t => t.codec) })
       return { ok: false, reason: 'no_text_subs' }
     }
 
@@ -1731,6 +1739,9 @@ async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, source
     }
     if (!ex.ok) {
       log('HYBRID_EMBED_EXTRACT_FAIL', ex.message)
+      errLog?.recordWarning('hybrid-embed-extract',
+        `${canonicalId}: subtitle extraction FAILED from ${dHost} — ${ex.message}`,
+        { canonicalId, reason: /file too large/i.test(ex.message) ? 'too_large' : 'extract_failed', host: dHost })
       // If the failure is a size-cap rejection, surface visibly so user
       // knows to raise the cap. Otherwise infra error — silently fail.
       if (/file too large/i.test(ex.message)) {
