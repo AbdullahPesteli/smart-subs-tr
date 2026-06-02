@@ -437,12 +437,11 @@ function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind, detail 
   const MKV_PLACEHOLDER_KINDS = new Set([
     'extracting', 'mkv_too_large', 'mkv_no_text_subs', 'mkv_no_torrent',
   ])
-  void MKV_PLACEHOLDER_KINDS  // retained for reference; no longer switches lang
-  // Match buildSubtitleEntry: REAL ISO code so placeholders actually RENDER on
-  // iOS. A fake 'MKV' lang builds a picker tab but KSPlayer never renders the
-  // text (see the buildSubtitleEntry note). MKV-state placeholders now ride the
-  // normal Turkish tab; the emoji-prefixed label (⏳ / ⏭️) keeps them clear.
-  const langCode3 = (LANG_ISO3[targetLang] || targetLang || 'tur')
+  const isMkvKind = MKV_PLACEHOLDER_KINDS.has(kind)
+  // Match buildSubtitleEntry: MKV-state placeholders ride the "MKV" group so
+  // they sit WITH the real embed entries (grouping is the only thing Omni shows
+  // — labels are ignored). Non-MKV placeholders stay in the Turkish group.
+  const langCode3 = isMkvKind ? 'MKV' : (LANG_ISO3[targetLang] || targetLang || 'tur')
   const labels = {
     translating: '⏳ Çevriliyor — 1-2 dk içinde tekrar aç',
     extracting: '⏳ MKV çıkarılıyor — bekle + tekrar aç',
@@ -2109,24 +2108,24 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   // same mechanism.
   const isNativeTR = !isEmbed && kind === 'TR'
   const baseLang = LANG_ISO3[targetLang] || targetLang
-  // Tab/group string. Omni groups subtitles by LANGUAGE; for our non-language
-  // "special" entries it shows a derived short badge. Ground truth (user
-  // screenshot): the old 'Submarine MKV' rendered as a single "SUB" group, and
-  // a second custom string ('Submarine AI') collapsed into that SAME "SUB"
-  // bucket — so custom long names do NOT become separate named tabs here.
-  // ALL Turkish entries now use the REAL ISO code ('tur'). EVIDENCE
-  // (2026-06-02, user's Omni iOS): a fake lang ('MKV') DID build a separate
-  // "MKV" tab, but SELECTING that entry rendered ZERO subtitle text. KSPlayer
-  // (Omni's player) can't map a non-ISO lang to a text encoding/locale, so it
-  // builds the picker TAB yet never renders the cue stream. Proof: the
-  // OpenSubtitles entry (lang 'tur', SAME server, SAME 35KB SRT, HTTP 200)
-  // rendered perfectly — the ONLY difference between the two was this lang
-  // field. So we drop the fake-tab trick: every Turkish entry lives in the
-  // real Turkish tab, distinguished by the emoji-prefixed LABEL below
-  // (🎬 embedded / 🤖 AI / ✅ ready-TR). This is the OpenSubtitles-PRO
-  // multi-entry-in-one-tab pattern, which RENDERS reliably on iOS.
-  // isEmbed / isNativeTR are still used just below for typeEmoji.
-  const langCode3 = baseLang
+  // GROUPING via lang — the ONLY lever on Omni. DEFINITIVE evidence
+  // (2026-06-02 screenshots): Omni iOS IGNORES our label/name entirely and
+  // shows its generic "Subtitle (Submarine)" template for EVERY entry, so two
+  // entries under one lang look identical and the user can't tell them apart.
+  // The ONLY visible differentiator is the lang string, which Omni renders as
+  // the picker GROUP name. So each type gets its OWN group:
+  //   embed → "MKV"  (the user's term for their perfect-sync, from-their-file
+  //                   extraction — they explicitly want it as a separate group)
+  //   AI    → "AI"   (Gemini translation)
+  //   native ready → real ISO ('tur' → "Turkish", cohabits with library subs)
+  // NOTE: an earlier "MKV group = 0 text" symptom was almost certainly a Render
+  // free-tier COLD-START timeout (now eliminated by the cron-job.org keep-warm),
+  // NOT the lang itself — SubMaker-style addons use custom-lang groups in
+  // production and they render. To be confirmed live now that the server stays
+  // warm. isEmbed / isNativeTR are also used below for typeEmoji.
+  const langCode3 = isEmbed ? 'MKV'
+    : isNativeTR ? baseLang
+    : 'AI'
 
   // Sanitize source/suffix/kind for the display name — strict subtitle
   // clients (Omni iOS) truncate display strings at colons. So replace
