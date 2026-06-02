@@ -2123,9 +2123,14 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   // NOT the lang itself — SubMaker-style addons use custom-lang groups in
   // production and they render. To be confirmed live now that the server stays
   // warm. isEmbed / isNativeTR are also used below for typeEmoji.
-  const langCode3 = isEmbed ? 'MKV'
-    : isNativeTR ? baseLang
-    : 'AI'
+  // embed AND AI both go to the "MKV" group (= "our outputs"). A 2-letter
+  // custom lang like "AI" is mis-parsed by Omni as an ISO-639-1 code → renders
+  // as "Unknown" (live evidence 2026-06-02). "MKV" (3 letters, no ISO match)
+  // renders raw as its own group. So we fold AI into "MKV": the user gets two
+  // clean groups — "MKV" (ours: perfect-sync embed + Gemini AI) and the real
+  // ISO "Turkish" group (ready library subs). Labels still distinguish them on
+  // desktop Stremio (which DOES render labels); Omni shows only the group.
+  const langCode3 = isNativeTR ? baseLang : 'MKV'
 
   // Sanitize source/suffix/kind for the display name — strict subtitle
   // clients (Omni iOS) truncate display strings at colons. So replace
