@@ -34,10 +34,36 @@ function test_subtitle_registry_complete() {
 }
 
 async function test_translation_empty_config_not_ready() {
-  const d = translation.buildDispatcher({})
-  assert.strictEqual(d.ready, false)
-  assert.ok(d.errors.length > 0)
-  console.log('  ✓ translation dispatcher with empty config reports not-ready')
+  // Guard against a stray operator env key making this "ready" (the env
+  // fallback below is exactly that path) — clear it for this assertion.
+  const savedGem = process.env.GEMINI_API_KEY
+  delete process.env.GEMINI_API_KEY
+  try {
+    const d = translation.buildDispatcher({})
+    assert.strictEqual(d.ready, false)
+    assert.ok(d.errors.length > 0)
+    console.log('  ✓ translation dispatcher with empty config reports not-ready')
+  } finally {
+    if (savedGem === undefined) delete process.env.GEMINI_API_KEY
+    else process.env.GEMINI_API_KEY = savedGem
+  }
+}
+
+async function test_translation_env_key_fallback() {
+  // Operator GEMINI_API_KEY env makes a BLANK config translatable — so a
+  // self-hosted deploy works with zero per-install config (the user's
+  // "configure'a girmek istemiyorum" path). Empty config + env key → ready.
+  const savedGem = process.env.GEMINI_API_KEY
+  process.env.GEMINI_API_KEY = 'AIza-env-fake-key'
+  try {
+    const d = translation.buildDispatcher({})
+    assert.strictEqual(d.ready, true, 'GEMINI_API_KEY env should make a blank config ready')
+    assert.strictEqual(d.enabled[0].id, 'gemini', 'env fallback activates gemini')
+    console.log('  ✓ GEMINI_API_KEY env activates gemini for a blank config')
+  } finally {
+    if (savedGem === undefined) delete process.env.GEMINI_API_KEY
+    else process.env.GEMINI_API_KEY = savedGem
+  }
 }
 
 async function test_subtitle_empty_config_falls_back_to_v3() {
@@ -140,6 +166,7 @@ async function run() {
   test_translation_registry_complete()
   test_subtitle_registry_complete()
   await test_translation_empty_config_not_ready()
+  await test_translation_env_key_fallback()
   await test_subtitle_empty_config_falls_back_to_v3()
   await test_translation_back_compat_geminiKeys()
   await test_translation_dispatcher_uses_priority_order()

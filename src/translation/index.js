@@ -49,6 +49,25 @@ function buildDispatcher(cfg) {
     })
   }
 
+  // OPERATOR ENV FALLBACK — when the user's config has NO translation provider
+  // (blank token, or they never flipped Gemini on), fall back to the operator's
+  // own Gemini key set as an env var. For a personal/self-hosted deploy this
+  // means EVERY install translates with ZERO per-install config: set
+  // GEMINI_API_KEY once on the host and even a brand-new blank token works —
+  // no need to wade through the configure page's many fields. Mirrors the
+  // SUBDL_API_KEY / WYZIE_API_KEY env pattern on the subtitle side. Comma-
+  // separated → rotating key pool (rate-limit defense).
+  if (enabled.length === 0) {
+    const envKeys = String(process.env.GEMINI_API_KEY || '').split(',').map(s => s.trim()).filter(Boolean)
+    if (envKeys.length > 0) {
+      enabled.push({
+        id: 'gemini',
+        module: PROVIDERS.gemini,
+        state: { apiKeys: envKeys, model: process.env.GEMINI_MODEL || cfg.geminiModel || 'gemini-3.1-flash-lite', enabled: true },
+      })
+    }
+  }
+
   if (enabled.length === 0) {
     return {
       ready: false,
