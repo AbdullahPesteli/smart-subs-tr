@@ -2082,8 +2082,23 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   // other addons' Turkish subs as users expect). Sync-rescue / MKV-
   // specific entries are one tab-tap away.
   const isEmbed = kind === 'embed' || suffix === 'embedded' || (suffix && suffix.startsWith('embedded'))
+  // THREE tabs (user request — "ai çeviri olanlar için ayrı bi kategori"):
+  //   • Submarine MKV → embed tracks pulled from the user's own file (✓ sync)
+  //   • Türkçe (standard 'tur') → NATIVE hits — a real human/ready Turkish sub
+  //       (kind 'TR'), no machine translation. Stays in the standard tab so it
+  //       cohabits with other addons' native Turkish subs, where users look
+  //       for "trustworthy real" subtitles.
+  //   • Submarine AI → Gemini-translated entries (everything else). Own tab so
+  //       the user can tell at a glance which entries are machine-translated.
+  // The non-ISO tab strings use the SubMaker trick (Stremio's langs lookup
+  // fails → uses the raw string as the picker tab name); 'Submarine MKV' is
+  // already proven on the user's Omni iOS build, so 'Submarine AI' rides the
+  // same mechanism.
+  const isNativeTR = !isEmbed && kind === 'TR'
   const baseLang = LANG_ISO3[targetLang] || targetLang
-  const langCode3 = isEmbed ? 'Submarine MKV' : baseLang
+  const langCode3 = isEmbed ? 'Submarine MKV'
+    : isNativeTR ? baseLang
+    : 'Submarine AI'
 
   // Sanitize source/suffix/kind for the display name — strict subtitle
   // clients (Omni iOS) truncate display strings at colons. So replace
