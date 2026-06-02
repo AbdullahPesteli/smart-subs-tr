@@ -2145,33 +2145,22 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   // — "Türkçe (embed · Judas)" gave no hint it won't drift. Now it reads
   // "Türkçe (✓ sync · Judas)".
   const isEmbedTag = kind === 'embed' || suffix === 'embedded' || (suffix && suffix.startsWith('embedded'))
+  // DEAD-SIMPLE plain-Turkish tags. The emoji (🎬/✅/🤖) is the at-a-glance
+  // "group"; the tag is one plain phrase a non-technical user instantly gets.
+  // User feedback 2026-06-02: technical tags ("✓ sync · opensubtitles · gemini")
+  // were unreadable — "ne hangisi anlamıyorum". So we drop ALL source/release
+  // jargon and say what each row IS, in Turkish.
   let tag
   if (isEmbedTag) {
-    // OUR row: extracted from the user's own RD file (+ Gemini-translated when
-    // the embedded track isn't already Turkish, which is the usual anime case:
-    // English track → TR). Brand it "Submarine" so the user UNMISTAKABLY sees
-    // it as ours (the old "embedded" wording read like "was already in the
-    // file, not yours" — exact user feedback 2026-06-02). Keep "✓ sync" = the
-    // perfect-sync value of pulling it straight from their video.
-    const enc = source && source !== 'embedded' ? source : (suffix && suffix !== 'embedded' ? suffix : null)
-    tag = enc ? `Submarine · ✓ sync · ${enc}` : 'Submarine · ✓ sync'
+    // OURS — pulled straight from the user's own video file = perfect sync and
+    // the best pick. ⭐ tells them this is the one to choose.
+    tag = 'senin dosyandan ⭐'
   } else if (isNativeTR) {
-    // Ready human Turkish pulled from a subtitle library (OpenSubtitles, etc.).
-    // Mark "hazır" so it reads as a LIBRARY sub, visibly distinct from our rows.
-    tag = source ? `hazır · ${source}` : 'hazır'
-  } else if (suffix) {
-    // AI catalog translation (our Gemini pipeline) — brand "Submarine AI".
-    tag = source ? `Submarine AI · ${suffix} · ${source}` : `Submarine AI · ${suffix}`
-  } else if (kind === 'AI' && source) {
-    tag = `Submarine AI · ${source}`
-  } else if (kind && source) {
-    tag = `${kind} · ${source}`
-  } else if (kind) {
-    tag = kind
-  } else if (source) {
-    tag = `Submarine AI · ${source}`
+    // Ready human Turkish from a subtitle library.
+    tag = 'hazır'
   } else {
-    tag = 'Submarine AI'
+    // Everything else we emit is a Gemini AI translation.
+    tag = 'AI çeviri'
   }
 
   // Stable id per (lang, episode, distinct-source) so Stremio's per-sub
