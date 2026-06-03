@@ -59,6 +59,7 @@ function entryToResult(e) {
     tmdbId: tmdbId != null ? Number(tmdbId) : null,
     tvdbId: e.tvdb_id != null ? Number(e.tvdb_id) : null,
     anidbId: e.anidb_id != null ? Number(e.anidb_id) : null,
+    anilistId: e.anilist_id != null ? Number(e.anilist_id) : null,
     source: 'anime-map',
   }
 }

@@ -235,6 +235,71 @@ function buildNameHints(animeMeta) {
   return hints.slice(0, 5)
 }
 
+// Fetch the main-cast character names for an anime by its AniList id (#71).
+// Used to PRESEED the cross-episode glossary so the very first episode of a
+// show already knows "Frieren", "Fern", "Stark" and never transliterates them.
+// Names come back as `name.full` (e.g. "Kazuto Kirigaya") — exactly the form we
+// want to lock verbatim. Best-effort: returns [] on any miss/error. Cached
+// in-process so repeat episodes of the same show never re-hit AniList (matters
+// when Upstash isn't configured and the glossary store doesn't persist).
+const ANILIST_CHAR_CACHE = new Map()   // anilistId → { title, names, ts }
+const ANILIST_CHAR_TTL_MS = 24 * 60 * 60 * 1000
+
+// Loose title equivalence — strips season/part markers and non-alphanumerics so
+// "Spy x Family" matches "SPY x FAMILY Season 3". Returns true when either side
+// is empty (can't compare → don't block the preseed).
+function looseTitleMatch(a, b) {
+  const norm = s => String(s || '').toLowerCase()
+    .replace(/\b(season|part|cour)\s*\d+\b/g, '')
+    .replace(/\b\d+(st|nd|rd|th)\s*season\b/g, '')
+    .replace(/\bs\d+\b/g, '')
+    .replace(/[^a-z0-9]+/g, '')
+  const x = norm(a), y = norm(b)
+  if (!x || !y) return true
+  return x === y || x.includes(y) || y.includes(x)
+}
+
+async function fetchAnilistCharacters(anilistId, { limit = 25, timeoutMs = 6000, expectTitle = null } = {}) {
+  const key = Number(anilistId)
+  if (!key) return []
+  let entry = ANILIST_CHAR_CACHE.get(key)
+  if (!entry || Date.now() - entry.ts >= ANILIST_CHAR_TTL_MS) {
+    const query = `query ($id: Int) {
+      Media(id: $id, type: ANIME) {
+        title { romaji english }
+        characters(sort: [ROLE, RELEVANCE], perPage: ${Math.max(1, Math.min(50, limit))}) {
+          nodes { name { full } }
+        }
+      }
+    }`
+    try {
+      const res = await safeFetch(ANILIST_GRAPHQL, {
+        method: 'POST',
+        headers: {
+          'Accept': 'application/json',
+          'Content-Type': 'application/json',
+          'User-Agent': 'SmartSubsTR/1.2.0 (anime-meta)',
+        },
+        body: JSON.stringify({ query, variables: { id: key } }),
+      }, { provider: 'anilist', timeoutMs, allowAnyPublicHost: true })
+      if (!res.ok) return []
+      const j = await res.json()
+      const m = j?.data?.Media
+      const title = m?.title?.english || m?.title?.romaji || null
+      const names = (m?.characters?.nodes || [])
+        .map(n => String(n?.name?.full || '').trim())
+        .filter(s => s.length >= 2 && s.length <= 40)
+      entry = { title, names, ts: Date.now() }
+      ANILIST_CHAR_CACHE.set(key, entry)
+    } catch (_) { return [] }
+  }
+  // Safety: if the caller knows the expected show title and it doesn't match the
+  // AniList entry, the imdb→anilist mapping is likely wrong — refuse to seed
+  // (a wrong preseed would poison the 90-day glossary with another show's cast).
+  if (expectTitle && entry.title && !looseTitleMatch(expectTitle, entry.title)) return []
+  return entry.names
+}
+
 module.exports = {
   resolveAnimeMeta,
   buildNameHints,
@@ -242,4 +307,5 @@ module.exports = {
   // direct lookup, the previous implementation returned false-positives.
   jikanByName,
   anilistByName,
+  fetchAnilistCharacters,
 }

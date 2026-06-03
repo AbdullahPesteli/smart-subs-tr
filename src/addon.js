@@ -3531,7 +3531,28 @@ function buildAddonForConfig(userConfig) {
       // across episodes. Movies skip (no cross-episode dimension). Header is
       // null when there's no history yet → zero prompt overhead for new series.
       const _glossary = require('./translation/glossary')
-      const _glossaryTerms = parsed.kind === 'series' ? await _glossary.loadGlossary(parsed.imdbId) : []
+      let _glossaryTerms = parsed.kind === 'series' ? await _glossary.loadGlossary(parsed.imdbId) : []
+      // AniList character preseed (#71) — for an ANIME series with NO glossary
+      // history yet, fetch the canonical cast and lock their names BEFORE
+      // translating, so even the FIRST episode never transliterates a character
+      // name ("Frieren" stays "Frieren"). Gated on empty glossary → runs at most
+      // once per show; cached in anime-meta. Best-effort, never blocks delivery.
+      if (parsed.kind === 'series' && _origin.isAnime && _glossaryTerms.length === 0) {
+        try {
+          const _alId = require('./anime-id-map').resolve('imdb', parsed.imdbId)?.anilistId
+          if (_alId) {
+            // expectTitle guards against a wrong imdb→anilist map entry: if the
+            // AniList title doesn't match Cinemeta's, fetchAnilistCharacters
+            // returns [] rather than seeding another show's cast.
+            const _names = await require('./anime-meta').fetchAnilistCharacters(_alId, { expectTitle: _origin.name })
+            if (_names.length) {
+              _glossaryTerms = _names.slice(0, _glossary.PROMPT_TERMS_LIMIT)
+              _glossary.updateGlossary(parsed.imdbId, _glossaryTerms).catch(() => {})
+              log('GLOSSARY_PRESEED', `${_names.length} AniList characters seeded for ${parsed.imdbId} (anilist=${_alId})`)
+            }
+          }
+        } catch (_) {}
+      }
       const _glossaryHeader = _glossary.buildGlossaryHeader(_glossaryTerms)
       if (_glossaryHeader) log('GLOSSARY_INJECT', `${_glossaryTerms.length} terms for ${parsed.imdbId}`)
       const translatedRaw = await tx.translateBlocks(blocks, (done, total) => {
