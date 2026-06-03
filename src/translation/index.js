@@ -135,6 +135,10 @@ function buildDispatcher(cfg) {
       // Translation tuning (SubMaker-style configurables)
       contextTailSize: cfg.contextTailSize,   // batch context window size
       mismatchRetries: cfg.mismatchRetries,   // count-mismatch retry budget
+      // Content-aware prompt switches (#60) — anime detection drives the
+      // honorific/name-order/keigo rules in buildSystemInstruction.
+      isAnime: cfg.isAnime,
+      preserveHonorifics: cfg.preserveHonorifics,
     }
     try {
       slot.instance = slot.module.build(fullCfg)

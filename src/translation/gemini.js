@@ -5,16 +5,19 @@
 
 const { GoogleGenerativeAI } = require('@google/generative-ai')
 const { maskKey } = require('../config')
-const { buildBatchedTranslator, languageName, SYSTEM_INSTRUCTION } = require('./common')
+const { buildBatchedTranslator, languageName, buildSystemInstruction } = require('./common')
 
 function build(cfg) {
   const keys = (cfg.apiKeys || cfg.geminiKeys || []).filter(Boolean)
   if (keys.length === 0) throw new Error('gemini: at least one API key required')
   const model = cfg.model || cfg.geminiModel || 'gemini-3.1-flash-lite'
 
-  const sourceLang = languageName(cfg.sourceLang || 'en')
-  const targetLang = languageName(cfg.targetLang || 'tr')
-  const systemInstruction = SYSTEM_INSTRUCTION(sourceLang, targetLang)
+  // Centralized so Gemini gets the SAME enriched system prompt (Turkish
+  // register + anime honorifics/name-order + RTL) as every other provider.
+  // Previously Gemini baked only the bare SYSTEM_INSTRUCTION here and ignored
+  // buildBatchedTranslator's enriched `system`, so the anime hint never reached
+  // the primary model.
+  const systemInstruction = buildSystemInstruction(cfg)
 
   // Memoize SDK instances per key + 429 blacklist (Burak #2 + Murat #3).
   // We re-use the same `GoogleGenerativeAI(apiKey)` and `getGenerativeModel`

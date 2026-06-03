@@ -328,6 +328,54 @@ function srtTimeToMs(srtTime) {
        + parseInt(m[4], 10)
 }
 
+function msToSrtTime(ms) {
+  ms = Math.max(0, Math.round(ms))
+  const h = Math.floor(ms / 3600000); ms -= h * 3600000
+  const m = Math.floor(ms / 60000); ms -= m * 60000
+  const s = Math.floor(ms / 1000); ms -= s * 1000
+  const pad = (n, w = 2) => String(n).padStart(w, '0')
+  return `${pad(h)}:${pad(m)}:${pad(s)},${pad(ms, 3)}`
+}
+
+// Subtitle timing quality-control repair (#64). Operates on parseSrt() blocks
+// and ONLY adjusts END times — start times are the sync anchors and are never
+// moved, so this can't drift a subtitle out of sync. It fixes the timing
+// artifacts that AI translation and messy sources introduce, loosely following
+// Netflix/EBU floors:
+//   - zero/negative-duration cues → given a readable minimum,
+//   - cues that overlap the next one → end pulled back behind it (min gap),
+//   - absurdly long cues → clamped.
+// A clean, well-timed subtitle (e.g. a perfect-sync embed) passes through
+// unchanged. Returns a NEW array of shallow-copied blocks (safe to chain).
+const QC_MIN_DUR_MS = 800
+const QC_MAX_DUR_MS = 7000
+const QC_MIN_GAP_MS = 84   // ~2 frames @ 24fps
+
+function repairTimingQC(blocks) {
+  if (!Array.isArray(blocks) || blocks.length === 0) return blocks
+  const out = blocks.map(b => ({ ...b }))
+  for (let i = 0; i < out.length; i++) {
+    const b = out[i]
+    const start = srtTimeToMs(b.startTime)
+    let end = srtTimeToMs(b.endTime)
+    if (!Number.isFinite(start) || !Number.isFinite(end)) continue
+    // How far this cue's end may extend before colliding with the next cue.
+    const next = out[i + 1]
+    const nextStart = next ? srtTimeToMs(next.startTime) : Infinity
+    const ceiling = Number.isFinite(nextStart) ? nextStart - QC_MIN_GAP_MS : Infinity
+
+    if (end <= start) end = start + QC_MIN_DUR_MS            // zero/negative duration
+    if (end - start > QC_MAX_DUR_MS) end = start + QC_MAX_DUR_MS  // absurdly long
+    if (end - start < QC_MIN_DUR_MS) end = start + QC_MIN_DUR_MS  // too short → extend...
+    if (end > ceiling) end = ceiling                        // ...but never into the next cue
+    if (end <= start) end = start + Math.max(1, Math.min(QC_MIN_DUR_MS, ceiling - start))  // tight-gap guard
+
+    const newEnd = msToSrtTime(end)
+    if (newEnd !== b.endTime) b.endTime = newEnd
+  }
+  return out
+}
+
 function rebuildSrt(blocks) {
   if (!Array.isArray(blocks)) throw new Error('blocks must be an array')
   const out = []
@@ -345,11 +393,12 @@ function rebuildSrt(blocks) {
 module.exports = {
   parseSrt,
   rebuildSrt,
+  repairTimingQC,
   stripDisplayTags,
   repairTurkishMojibake,
   isGarbledSrt,
   convertAssToSrt,
   isAssOrSsa,
   // exposed for tests
-  _internal: { normalizeNewlines, stripBom, normalizeTime, BOM, assTimeToSrtTime, srtTimeToMs },
+  _internal: { normalizeNewlines, stripBom, normalizeTime, BOM, assTimeToSrtTime, srtTimeToMs, msToSrtTime },
 }

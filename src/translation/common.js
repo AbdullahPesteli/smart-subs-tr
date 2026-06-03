@@ -133,6 +133,54 @@ const RTL_LANGS = new Set(['ar', 'he', 'fa', 'ur', 'ckb', 'ps', 'yi'])
 function languageName(code) { return LANG_NAMES[code] || code }
 function isRTL(code) { return RTL_LANGS.has(code) }
 
+// Centralized system-instruction builder. Layers target-language register
+// guidance (Turkish sen/siz + reading-speed brevity), anime rules (honorifics,
+// name order, keigo→register), and RTL hints on top of the base instruction.
+// EVERY provider must build its system prompt through this — including Gemini,
+// which bakes systemInstruction at model construction and would otherwise miss
+// buildBatchedTranslator's enriched `system`. (That gap meant the old anime
+// honorific hint never reached Gemini, the primary provider.)
+function buildSystemInstruction(cfg = {}) {
+  const sourceLangName = languageName(cfg.sourceLang || 'en')
+  const targetLang = cfg.targetLang || 'tr'
+  const targetLangName = languageName(targetLang)
+  let system = SYSTEM_INSTRUCTION(sourceLangName, targetLangName)
+
+  // Turkish output register + reading-speed brevity (#61). The product's whole
+  // purpose is Turkish, so this applies to essentially every translation.
+  if (targetLang === 'tr') {
+    system += `
+
+TURKISH OUTPUT RULES:
+- Natural spoken Turkish. Choose "sen" vs "siz" by relationship: peers, friends, family, children → "sen"; a stranger, an elder, a superior, or a formal setting → "siz". Casual / teen / anime dialogue defaults to "sen".
+- Turkish runs 30-50% longer than English. Keep each subtitle line SHORT and readable within its on-screen time — prefer concise phrasing over literal word-for-word.
+- Render idioms and slang as the natural Turkish equivalent, never word-for-word.`
+  }
+
+  // Anime rules (#60). Fires for Cinemeta/AniList-detected anime, a Japanese
+  // source, or an explicit preserveHonorifics opt-in. skipHonorificHint still
+  // lets a user turn it off.
+  if ((cfg.isAnime || cfg.sourceLang === 'ja' || cfg.preserveHonorifics) && !cfg.skipHonorificHint) {
+    system += `
+
+ANIME RULES:
+- Keep Japanese honorifics verbatim, attached to the name: -san, -kun, -chan, -sama, -dono, -senpai, -kohai, -sensei (e.g. "Naruto-kun", "Hokage-sama"). Do NOT translate them to Turkish equivalents and do NOT drop them.
+- Keep character names in their original order and spelling; never localize or reorder a name.
+- Map Japanese politeness to Turkish register: plain/casual speech → "sen"; keigo/formal speech → "siz".
+- Keep attack, technique and special-term names consistent across the whole episode; reuse glossary terms exactly.`
+  }
+
+  // RTL target hint (Aslı's finding #4) — preserve directional marks, don't
+  // mirror or reorder Latin proper nouns inside RTL text.
+  if (isRTL(targetLang)) {
+    system += `
+
+IMPORTANT: Target language ${targetLangName} is right-to-left. Preserve directional marks; do not mirror or reorder Latin proper nouns embedded in RTL text.`
+  }
+
+  return system
+}
+
 // Common runner. Two distinct paths now:
 //   - translateBlocks(blocks)             — full episode, returns {blocks, failedIndices}
 //   - translateSelectedChunks(chunks, ids) — only those batches, used by the
@@ -141,18 +189,10 @@ function isRTL(code) { return RTL_LANGS.has(code) }
 function buildBatchedTranslator({ callModel, providerName, cfg }) {
   const batchSize = Math.max(1, cfg.batchSize || 50)
   const maxParallel = Math.max(1, cfg.maxParallelBatches || 5)
-  const sourceLangName = languageName(cfg.sourceLang || 'en')
-  const targetLangName = languageName(cfg.targetLang || 'tr')
-  let system = SYSTEM_INSTRUCTION(sourceLangName, targetLangName)
-  // Anime honorific preservation (Hira's finding #5)
-  if ((cfg.sourceLang === 'ja' || cfg.preserveHonorifics) && !cfg.skipHonorificHint) {
-    system += '\n\nBONUS: Preserve Japanese honorifics verbatim (-san, -kun, -chan, senpai, sensei). Do NOT translate them to Turkish equivalents.'
-  }
-  // RTL target hint (Aslı's finding #4) — model should preserve directional
-  // marks and not mirror Latin proper nouns inside RTL text.
-  if (isRTL(cfg.targetLang)) {
-    system += `\n\nIMPORTANT: Target language ${targetLangName} is right-to-left. Preserve directional marks; do not mirror or reorder Latin proper nouns embedded in RTL text.`
-  }
+  // System instruction (base + Turkish register/brevity + anime rules + RTL),
+  // centralized so every provider — including Gemini, which builds its own
+  // systemInstruction and ignores this `system` — gets identical guidance.
+  const system = buildSystemInstruction(cfg)
 
   // Compute a compact reference window from the previous batch. We take
   // up to contextTailSize lines from the tail so the model sees the most
@@ -317,6 +357,7 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
 module.exports = {
   LINE_SEP,
   SYSTEM_INSTRUCTION,
+  buildSystemInstruction,
   USER_PROMPT,
   chunkArray,
   buildBatchInput,

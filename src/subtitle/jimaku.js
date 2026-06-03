@@ -19,6 +19,7 @@ function decodeBufferToUtf8(buf) {
 }
 
 const { safeFetch } = require('../safe-fetch')
+const { convertAssToSrt } = require('../srt-parser')
 
 // Resolve an IMDB id to a likely title via the OMDb-free /title endpoint of
 // IMDB (publicly cached). When that fails we just use the id itself as a
@@ -61,7 +62,15 @@ async function fetchSubtitle({ state, type, imdbId, episode, sourceLang }) {
     }, { provider: 'jimaku', timeoutMs })
     if (!fRes.ok) throw new Error(`files HTTP ${fRes.status}`)
     const files = await fRes.json()
-    let candidates = (files || []).filter(f => /\.srt$/i.test(f.name || ''))
+    // Accept .ass/.ssa as well as .srt — major fansub groups (SubsPlease,
+    // Erai-raws, Judas) upload almost exclusively .ass, so srt-only filtering
+    // left most of Jimaku's Japanese catalog unreachable. convertAssToSrt
+    // (below) handles the conversion; it's idempotent on real .srt.
+    let candidates = (files || []).filter(f => /\.(srt|ass|ssa)$/i.test(f.name || ''))
+    // Prefer ready .srt over .ass (no conversion artifacts) when both exist.
+    candidates.sort((a, b) =>
+      (/\.srt$/i.test(a.name || '') ? 0 : 1) - (/\.srt$/i.test(b.name || '') ? 0 : 1)
+    )
     if (episode) {
       const epRx = new RegExp(`(^|[^0-9])0*${episode}([^0-9]|$)`)
       const epMatched = candidates.filter(f => epRx.test(f.name || ''))
@@ -75,8 +84,11 @@ async function fetchSubtitle({ state, type, imdbId, episode, sourceLang }) {
     }, { provider: 'jimaku', timeoutMs, allowAnyPublicHost: true })
     if (!dRes.ok) throw new Error(`download HTTP ${dRes.status}`)
     const buf = await dRes.buffer()
+    // convertAssToSrt is idempotent: passes real .srt straight through, and
+    // converts .ass/.ssa (strips override tags, drops sign/karaoke styles).
+    const srtText = convertAssToSrt(decodeBufferToUtf8(buf))
     return {
-      srtText: buf.toString('utf8').replace(/^﻿/, ''),
+      srtText,
       language: 'ja',
       source: 'jimaku',
       meta: { entry: entry.id, file: pick.name },

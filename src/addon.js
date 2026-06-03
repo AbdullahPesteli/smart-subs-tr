@@ -1,7 +1,7 @@
 'use strict'
 
 const crypto = require('crypto')
-const { parseSrt, rebuildSrt, stripDisplayTags, convertAssToSrt, repairTurkishMojibake, isGarbledSrt } = require('./srt-parser')
+const { parseSrt, rebuildSrt, repairTimingQC, stripDisplayTags, convertAssToSrt, repairTurkishMojibake, isGarbledSrt } = require('./srt-parser')
 const translationDispatcher = require('./translation')
 const subtitleDispatcher = require('./subtitle')
 const streamSourceDispatcher = require('./stream-source')
@@ -1529,7 +1529,7 @@ async function tryExtractFromCandidate(
     const translatedClean = translatedRaw.map(b => ({
       ...b, text: stripDisplayTags(b.text),
     }))
-    const outSrt = repairTurkishMojibake(rebuildSrt(translatedClean))
+    const outSrt = repairTurkishMojibake(rebuildSrt(repairTimingQC(translatedClean)))
     // Defense-in-depth: never cache an EMPTY translation as a healthy sub — that
     // would serve a silent blank Turkish entry for 30 days. Fail soft so the
     // caller falls back to a sibling/placeholder instead.
@@ -1779,7 +1779,7 @@ async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, source
     const translatedClean = translatedRaw.map(b => ({
       ...b, text: stripDisplayTags(b.text),
     }))
-    const outSrt = repairTurkishMojibake(rebuildSrt(translatedClean))
+    const outSrt = repairTurkishMojibake(rebuildSrt(repairTimingQC(translatedClean)))
     // Defense-in-depth: never cache an EMPTY translation (silent blank for 30d).
     if (!translatedClean.length || translatedClean.every(b => !String(b.text || '').trim())) {
       log('HYBRID_EMBED_TX_EMPTY', 'translation produced no usable text — not caching empty')
@@ -3482,9 +3482,14 @@ function buildAddonForConfig(userConfig) {
       // actual lang so the AI's system prompt says "translate from
       // <actualSourceLang> to <targetLang>". The cached getTranslation()
       // was built with cfg.sourceLang at startup and can't be re-tuned.
-      const tx = actualSourceLang === sourceLang
+      // Anime detection drives the translator's honorific / name-order / keigo
+      // rules (#60). detectContentOrigin is memoized (CONTENT_META_CACHE) so
+      // this is a cache hit. isAnime is per-CONTENT, so when it's set we build a
+      // content-tuned dispatcher instead of the source-lang-only cached one.
+      const _origin = await detectContentOrigin(parsed).catch(() => ({ isAnime: false }))
+      const tx = (actualSourceLang === sourceLang && !_origin.isAnime)
         ? getTranslation()
-        : translationDispatcher.buildDispatcher({ ...userConfig, sourceLang: actualSourceLang })
+        : translationDispatcher.buildDispatcher({ ...userConfig, sourceLang: actualSourceLang, isAnime: !!_origin.isAnime })
       const t0 = Date.now()
       // === Progressive partial delivery (SubMaker-style sequential save-chain) ===
       // As batches complete, write a GAP-FREE prefix of the translation to the
@@ -3561,7 +3566,7 @@ function buildAddonForConfig(userConfig) {
       const dt = ((Date.now() - t0) / 1000).toFixed(1)
       log('TRANSLATED', `${translated.length} blocks in ${dt}s`)
 
-      const outSrt = repairTurkishMojibake(rebuildSrt(translated))
+      const outSrt = repairTurkishMojibake(rebuildSrt(repairTimingQC(translated)))
 
       // Update glossary (#37): extract proper nouns from the final translation
       // and merge into the per-series store so the NEXT episode's translation
@@ -3744,9 +3749,9 @@ function buildAddonForConfig(userConfig) {
                 // Same dispatcher tuning as the primary: the alt may be in a
                 // different source lang than enSrt, so build a one-shot
                 // dispatcher when it differs from the user's configured lang.
-                const altTx = alt.tryLang === sourceLang
+                const altTx = (alt.tryLang === sourceLang && !_origin.isAnime)
                   ? getTranslation()
-                  : translationDispatcher.buildDispatcher({ ...userConfig, sourceLang: alt.tryLang })
+                  : translationDispatcher.buildDispatcher({ ...userConfig, sourceLang: alt.tryLang, isAnime: !!_origin.isAnime })
                 const altRaw = await altTx.translateBlocks(altBlocks)
                 if (altRaw._partialFailure) {
                   log('AI_ALT_PARTIAL_SKIP', `${altTag}: ${altRaw._partialFailure.failedLines} lines failed — NOT caching`)
@@ -3762,7 +3767,7 @@ function buildAddonForConfig(userConfig) {
                       return { ...b, text: `${b.text}\n<font size="70%" color="#888888">${original}</font>` }
                     })
                   : altClean
-                const altOut = repairTurkishMojibake(rebuildSrt(altFinal))
+                const altOut = repairTurkishMojibake(rebuildSrt(repairTimingQC(altFinal)))
                 await cache.writeToCache(canonicalId, targetLang, altOut, altTag,
                   { kind: 'AI', source: alt.source, sourceLang: alt.tryLang })
                 log('AI_ALT_DONE', `${altTag} cached (${altBlocks.length} blocks, ${alt.tryLang}/${alt.source})`)
@@ -4027,7 +4032,7 @@ function buildAddonForConfig(userConfig) {
 // after the response is sent. AIO Subtitle PRO ergonomics.
 async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, userConfig, log, getSubtitle, getTranslation, cacheTag }) {
   const cache = require('./cache')
-  const { parseSrt, rebuildSrt, stripDisplayTags, convertAssToSrt, repairTurkishMojibake, isGarbledSrt } = require('./srt-parser')
+  const { parseSrt, rebuildSrt, repairTimingQC, stripDisplayTags, convertAssToSrt, repairTurkishMojibake, isGarbledSrt } = require('./srt-parser')
   const nextEpisode = parsed.episode + 1
   const nextCanonicalId = `${parsed.imdbId}:${parsed.season}:${nextEpisode}`
   // Already cached? skip silently.
