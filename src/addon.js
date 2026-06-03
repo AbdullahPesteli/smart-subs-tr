@@ -437,11 +437,12 @@ function buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind, detail 
   const MKV_PLACEHOLDER_KINDS = new Set([
     'extracting', 'mkv_too_large', 'mkv_no_text_subs', 'mkv_no_torrent',
   ])
-  void MKV_PLACEHOLDER_KINDS  // (custom-lang groups don't render on Omni — see buildSubtitleEntry)
-  // Real ISO code so placeholder messages ("⏳ MKV çıkarılıyor…") actually
-  // RENDER on Omni. A custom 'MKV' lang would build a group but show no text,
-  // so the user never sees the status — the exact "bildirim vermiyor" report.
-  const langCode3 = (LANG_ISO3[targetLang] || targetLang || 'tur')
+  const isMkvKind = MKV_PLACEHOLDER_KINDS.has(kind)
+  // MKV-state placeholders (extracting / no-torrent / too-large / no-text-subs)
+  // ride the "MKV" group alongside the real embed, so the user sees the embed's
+  // status IN that group. Other placeholders stay in the "Turkish" group.
+  // (Custom-lang groups DO render on Omni — see the buildSubtitleEntry note.)
+  const langCode3 = isMkvKind ? 'MKV' : (LANG_ISO3[targetLang] || targetLang || 'tur')
   const labels = {
     translating: '⏳ Çevriliyor — 1-2 dk içinde tekrar aç',
     extracting: '⏳ MKV çıkarılıyor — bekle + tekrar aç',
@@ -2135,22 +2136,19 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   // NOT the lang itself — SubMaker-style addons use custom-lang groups in
   // production and they render. To be confirmed live now that the server stays
   // warm. isEmbed / isNativeTR are also used below for typeEmoji.
-  // ── GROUPING is NOT achievable on Omni — FINAL conclusion (2026-06-03) ──
-  // Every technique was tested live on the user's Omni and failed:
-  //   • bare custom lang ("MKV") → builds a picker group but renders ZERO text
-  //     (served 29,949 real bytes → blank screen).
-  //   • 2-letter custom ("AI") → mis-parses to an "Unknown" group.
-  //   • BCP-47 private-use ("tur-x-mkv") → still no separate working group.
-  // This matches the all-addon research (SubMaker/OpenSubtitles-PRO/a4k/Subsource
-  // all hit the same wall): on Omni/iOS, distinct GROUPING and TEXT-RENDERING are
-  // mutually exclusive. So EVERY entry uses the real ISO code ('tur') and renders
-  // under the single "Turkish" group; the within-group distinguisher is the
-  // 2-second in-SRT identity cue the /cache route injects (Omni ignores
-  // label/name). DO NOT re-introduce custom-lang / BCP-47 groups for Omni.
-  // ⚠️ TEMPORARY CONFIRMATION TEST (2026-06-03): embed re-tagged "MKV" so the user
-  // can witness LIVE that Omni shows an "MKV" group but renders ZERO text. REVERT
-  // to `const langCode3 = baseLang` the moment they confirm.
-  const langCode3 = isEmbed ? 'MKV' : baseLang
+  // ── GROUPING WORKS on Omni after all — CORRECTED 2026-06-03 (user-confirmed) ──
+  // Earlier "MKV group renders empty" reports were CONFOUNDED: the embed was
+  // still extracting (238-byte placeholder) and/or the Render free tier was
+  // cold-starting (the SRT fetch timed out). With the cron-job.org keep-warm +
+  // ready cached content, the user confirmed LIVE that a custom-lang "MKV" group
+  // DOES render its text. So we DO group by lang. Note: a 2-letter code ("AI")
+  // mis-parses to ISO-639-1 → "Unknown" group, so AI uses a 3-char tag.
+  //   embed (perfect-sync, from user's file) → "MKV"  → "MKV" group
+  //   AI (Gemini translation)                → "AIC"  → AI group
+  //   native ready TR (library)              → real ISO → "Turkish" group
+  const langCode3 = isEmbed ? 'MKV'
+    : isNativeTR ? baseLang
+    : 'AIC'
 
   // Sanitize source/suffix/kind for the display name — strict subtitle
   // clients (Omni iOS) truncate display strings at colons. So replace
