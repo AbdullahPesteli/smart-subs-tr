@@ -1529,6 +1529,13 @@ async function tryExtractFromCandidate(
       ...b, text: stripDisplayTags(b.text),
     }))
     const outSrt = repairTurkishMojibake(rebuildSrt(translatedClean))
+    // Defense-in-depth: never cache an EMPTY translation as a healthy sub — that
+    // would serve a silent blank Turkish entry for 30 days. Fail soft so the
+    // caller falls back to a sibling/placeholder instead.
+    if (!translatedClean.length || translatedClean.every(b => !String(b.text || '').trim())) {
+      log('EMBED_TX_EMPTY', 'translation produced no usable text — not caching empty')
+      return { ok: false, reason: 'tx_empty' }
+    }
     // Embedded extraction is its own "source" — store it as such so the
     // EMBED_CACHE_HIT label says "Türkçe (AI · embedded)" without needing
     // the suffix= shim. Track codec too (subrip/ass/etc) for diagnostics.
@@ -1772,6 +1779,11 @@ async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, source
       ...b, text: stripDisplayTags(b.text),
     }))
     const outSrt = repairTurkishMojibake(rebuildSrt(translatedClean))
+    // Defense-in-depth: never cache an EMPTY translation (silent blank for 30d).
+    if (!translatedClean.length || translatedClean.every(b => !String(b.text || '').trim())) {
+      log('HYBRID_EMBED_TX_EMPTY', 'translation produced no usable text — not caching empty')
+      return { ok: false, reason: 'tx_empty' }
+    }
 
     // Step 5: Cache per-imdb + cross-user (so future requests for the
     // same content from ANY user are instant)
