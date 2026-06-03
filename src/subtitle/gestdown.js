@@ -94,7 +94,10 @@ async function findGestdownShowId(showName, timeoutMs) {
   }
 }
 
-async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang, hideSDH, filenameHint }) {
+// Resolve imdb → show → ranked, SDH-filtered, release-reranked list of
+// matching subtitles for this exact episode. Shared by single + multi fetch.
+// Returns { matches, showId, showName, langBase, timeoutMs } or null.
+async function getGestdownMatches({ state, type, imdbId, season, episode, sourceLang, hideSDH, filenameHint }) {
   // Gestdown is TV-only. Skip movies and anything missing season/episode.
   if (type !== 'series' || season == null || episode == null) return null
   const lang3 = ISO3[(sourceLang || 'en').toLowerCase()] || sourceLang || 'eng'
@@ -148,33 +151,62 @@ async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang,
     const bScore = (b.completed ? 100 : 0) + (b.corrected ? 50 : 0) + (b.downloadCount || 0) * 0.1
     return bScore - aScore
   })
-  const pick = matches[0]
+  return { matches, showId, showName, langBase: (sourceLang || 'en').toLowerCase(), timeoutMs }
+}
+
+// Download one Gestdown match's .srt. ctx carries showId/showName/timeoutMs.
+async function downloadGestdownEntry(pick, ctx) {
   const dlPath = pick?.downloadUri
   if (!dlPath) return null
   const dlUrl = dlPath.startsWith('http') ? dlPath : `${BASE}${dlPath}`
-
-  // 7. Download .srt
   const fileRes = await safeFetch(
     dlUrl,
     { headers: { 'User-Agent': 'SmartSubsTR/1.2.0' } },
-    { provider: 'gestdown', timeoutMs, allowAnyPublicHost: true },
+    { provider: 'gestdown', timeoutMs: ctx.timeoutMs, allowAnyPublicHost: true },
   )
   if (!fileRes.ok) throw new Error(`Gestdown download ${fileRes.status}`)
   const buf = await fileRes.buffer()
-
   return {
     srtText: decodeBufferToUtf8(buf),
-    language: (sourceLang || 'en').toLowerCase(),
+    language: ctx.langBase,
     source: 'gestdown',
     meta: {
-      showId,
-      showName,
+      showId: ctx.showId,
+      showName: ctx.showName,
       subtitleId: pick.subtitleId,
       version: pick.version,
       downloadCount: pick.downloadCount,
       addic7edSource: pick.source,
     },
   }
+}
+
+async function fetchSubtitle(args) {
+  const r = await getGestdownMatches(args)
+  if (!r || r.matches.length === 0) return null
+  return downloadGestdownEntry(r.matches[0], r)
+}
+
+// Fetch up to N DISTINCT-by-version Gestdown (Addic7ed) variants. Addic7ed
+// versions each track a specific release group, so distinct versions give
+// the alternatives pool genuinely different sync timings to choose from.
+async function fetchMultipleSubtitles(args) {
+  const limit = Math.max(1, Math.min(10, args.limit || 3))
+  const r = await getGestdownMatches(args)
+  if (!r || r.matches.length === 0) return []
+  const seen = new Set()
+  const picks = []
+  for (const m of r.matches) {
+    const key = String(m.version || m.subtitleId || '').toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    picks.push(m)
+    if (picks.length >= limit) break
+  }
+  const results = await Promise.allSettled(picks.map(m => downloadGestdownEntry(m, r)))
+  return results
+    .filter(x => x.status === 'fulfilled' && x.value)
+    .map(x => x.value)
 }
 
 function extractReleaseTag(filename) {
@@ -210,4 +242,4 @@ async function testKey() {
   }
 }
 
-module.exports = { fetchSubtitle, testKey, id: 'gestdown', name: 'Gestdown (Addic7ed)' }
+module.exports = { fetchSubtitle, fetchMultipleSubtitles, testKey, id: 'gestdown', name: 'Gestdown (Addic7ed)' }

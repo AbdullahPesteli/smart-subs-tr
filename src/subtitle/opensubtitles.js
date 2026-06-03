@@ -58,7 +58,12 @@ function extractReleaseTag(filename) {
   return null
 }
 
-async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode, hideSDH, sourceLang, timeoutMs, releaseName, filenameHint, moviehash, moviebytesize, tmdbId }) {
+// Run the OS V1 (API-key) search and return the RANKED candidate list plus
+// the request context (headers/lang/timeout) needed to download any of them.
+// No /download POST happens here — that's the quota-metered step, deferred to
+// downloadOsApiFile so single-fetch spends 1 quota unit and multi-fetch spends
+// exactly N (one per distinct release it actually returns).
+async function searchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode, hideSDH, sourceLang, timeoutMs, releaseName, filenameHint, moviehash, moviebytesize, tmdbId }) {
   const numericId = stripTtPrefix(imdbId)
   const lang = (sourceLang || 'en').toLowerCase()
   const params = new URLSearchParams({
@@ -124,27 +129,31 @@ async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode
   // where OpenSubtitles' default ranking puts a popular-but-mismatched
   // sub above a less-downloaded-but-perfectly-synced one.
   const wantedTag = extractReleaseTag(filenameHint || releaseName || '')
-  let releaseMatched = false
   if (wantedTag && data.length > 1) {
     const matchedIdx = data.findIndex(r => {
       const rel = String(r.attributes?.release || '').toLowerCase()
       return rel.includes(wantedTag)
     })
     if (matchedIdx > 0) {
-      // Move matched result to front
+      // Move the release-matched result to the front so single-fetch picks it.
       const [m] = data.splice(matchedIdx, 1)
       data.unshift(m)
-      releaseMatched = true
-    } else if (matchedIdx === 0) {
-      releaseMatched = true
     }
   }
+  return { data, lang, headers, wantedTag, timeoutMs }
+}
 
-  const withSrt = data.find(r => r.attributes?.files?.[0]?.file_name?.toLowerCase().endsWith('.srt'))
-  const best = withSrt || data[0]
+// Download a single ranked OS V1 row. This is the quota-metered step (POST
+// /download counts against the consumer's daily limit), so callers decide how
+// many rows to pass through here. releaseMatched is computed per-entry from the
+// release tag — identical to the old single-fetch flag for the top pick.
+async function downloadOsApiFile(best, { lang, headers, wantedTag, timeoutMs }) {
   if (!best) return null
   const fileId = best.attributes?.files?.[0]?.file_id
   if (!fileId) return null
+  const entryMatched = wantedTag
+    ? String(best.attributes?.release || '').toLowerCase().includes(wantedTag)
+    : false
   const dlRes = await fetchWithRetry(`${API_BASE}/download`, {
     method: 'POST',
     headers: { ...headers, 'Content-Type': 'application/json' },
@@ -166,15 +175,43 @@ async function fetchViaApiKey({ apiKey, userAgent, type, imdbId, season, episode
     srtText: decodeBufferToUtf8(buf),
     language: lang,
     source: 'opensubtitles',
-    releaseMatched,
+    releaseMatched: entryMatched,
     meta: {
       file_id: fileId,
       release: best.attributes?.release,
       downloads: best.attributes?.download_count,
       releaseTagWanted: wantedTag || null,
-      releaseTagMatched: releaseMatched,
+      releaseTagMatched: entryMatched,
     },
   }
+}
+
+async function fetchViaApiKey(args) {
+  const ctx = await searchViaApiKey(args)
+  const withSrt = ctx.data.find(r => r.attributes?.files?.[0]?.file_name?.toLowerCase().endsWith('.srt'))
+  const best = withSrt || ctx.data[0]
+  if (!best) return null
+  return downloadOsApiFile(best, ctx)
+}
+
+// Fetch up to N DISTINCT-by-release OS V1 variants. Dedup by the `release`
+// attribute so we never burn two download-quota units on byte-identical files;
+// each surviving entry is a genuinely different release (= different sync).
+async function fetchMultipleViaApiKey(args, limit) {
+  const ctx = await searchViaApiKey(args)
+  if (!ctx.data.length) return []
+  const seen = new Set()
+  const picks = []
+  for (const r of ctx.data) {
+    if (!r.attributes?.files?.[0]?.file_id) continue
+    const relKey = String(r.attributes?.release || r.attributes.files[0].file_id).toLowerCase()
+    if (seen.has(relKey)) continue
+    seen.add(relKey)
+    picks.push(r)
+    if (picks.length >= limit) break
+  }
+  const results = await Promise.allSettled(picks.map(r => downloadOsApiFile(r, ctx)))
+  return results.filter(x => x.status === 'fulfilled' && x.value).map(x => x.value)
 }
 
 // 2-letter → 3-letter ISO code map for V3 (which uses ISO 639-2 codes)
@@ -212,6 +249,44 @@ async function fetchViaV3({ type, imdbId, season, episode, sourceLang, timeoutMs
   }
 }
 
+// Multi-variant V3. No download quota here (the proxy serves direct URLs), so
+// this is the cheap path — take the top N distinct-by-URL entries and fetch
+// them in parallel.
+async function fetchMultipleViaV3({ type, imdbId, season, episode, sourceLang, timeoutMs }, limit) {
+  const id = type === 'series' && season != null && episode != null
+    ? `${imdbId}:${season}:${episode}`
+    : imdbId
+  const url = `${V3_BASE}/subtitles/${type}/${id}.json`
+  const res = await fetchWithRetry(url, { headers: { 'Accept': 'application/json' } }, { timeoutMs })
+  if (!res.ok) throw new Error(`OS V3 search failed (${res.status})`)
+  const json = await res.json()
+  const langCode = (sourceLang || 'en').toLowerCase()
+  const lang3 = ISO_3_MAP[langCode] || langCode
+  const subs = (json.subtitles || []).filter(s => s.lang === lang3 || s.lang === langCode)
+  if (subs.length === 0) return []
+  const seen = new Set()
+  const picks = []
+  for (const s of subs) {
+    const key = String(s.url || s.id || '').toLowerCase()
+    if (!s.url || seen.has(key)) continue
+    seen.add(key)
+    picks.push(s)
+    if (picks.length >= limit) break
+  }
+  const results = await Promise.allSettled(picks.map(async (best) => {
+    const fileRes = await safeFetch(best.url, {}, { provider: 'opensubtitles', allowAnyPublicHost: true, timeoutMs })
+    if (!fileRes.ok) throw new Error(`OS V3 file fetch failed (${fileRes.status})`)
+    const buf = await fileRes.buffer()
+    return {
+      srtText: decodeBufferToUtf8(buf),
+      language: langCode,
+      source: 'opensubtitles-v3',
+      meta: { url: best.url, id: best.id },
+    }
+  }))
+  return results.filter(x => x.status === 'fulfilled' && x.value).map(x => x.value)
+}
+
 async function fetchSubtitle(opts) {
   const { state, type, imdbId, season, episode, hideSDH, sourceLang, filenameHint, releaseName, moviehash, moviebytesize, tmdbId } = opts
   if (!state) return null
@@ -241,6 +316,31 @@ async function fetchSubtitle(opts) {
   } catch (err) {
     console.error(`[OS] fetch failed: ${err.message}`)
     return null
+  }
+}
+
+// Multi-variant entry point used by the cross-provider pool (index.js
+// fetchMultiple) to feed the AI-alternatives flow. Cap is modest because the
+// API-key path spends one download-quota unit per returned variant; the AI
+// flow asks for perProvider:2, so OS contributes at most 2 distinct releases.
+async function fetchMultipleSubtitles(opts) {
+  const { state, type, imdbId, season, episode, hideSDH, sourceLang, filenameHint, releaseName, moviehash, moviebytesize, tmdbId } = opts
+  if (!state) return []
+  const impl = state.impl || (state.apiKey ? 'apikey' : 'v3')
+  const timeoutMs = state.providerTimeoutMs
+  const limit = Math.max(1, Math.min(5, opts.limit || 3))
+  try {
+    if (impl === 'apikey' && state.apiKey) {
+      return await fetchMultipleViaApiKey({
+        apiKey: state.apiKey, userAgent: state.userAgent,
+        type, imdbId, season, episode, hideSDH, sourceLang, timeoutMs,
+        filenameHint, releaseName, moviehash, moviebytesize, tmdbId,
+      }, limit)
+    }
+    return await fetchMultipleViaV3({ type, imdbId, season, episode, sourceLang, timeoutMs }, limit)
+  } catch (err) {
+    console.error(`[OS] multi fetch failed: ${err.message}`)
+    return []
   }
 }
 
@@ -288,4 +388,4 @@ async function testKey({ apiKey, userAgent }) {
   }
 }
 
-module.exports = { fetchSubtitle, testKey, id: 'opensubtitles', name: 'OpenSubtitles' }
+module.exports = { fetchSubtitle, fetchMultipleSubtitles, testKey, id: 'opensubtitles', name: 'OpenSubtitles' }

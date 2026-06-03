@@ -49,11 +49,10 @@ async function unzipFirstSrt(buf) {
 
 const { decodeSubtitleBuffer: decodeBufferToUtf8 } = require('./decode')
 
-async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang, moviehash, moviebytesize, tmdbId, releaseName, filenameHint }) {
-  const apiKey = state?.apiKey
-  if (!apiKey) return null
-  const timeoutMs = state?.providerTimeoutMs
-
+// Build the SubDL search params from the common args. Shared by single +
+// multi fetch so both query the catalog identically (same hash/tmdb/release
+// hints) — the only difference is how many of the returned rows we download.
+function buildSubdlParams({ apiKey, type, imdbId, season, episode, sourceLang, moviehash, tmdbId, releaseName, filenameHint }) {
   // SubDL uses 2-letter uppercase language codes
   const langCode = (sourceLang || 'en').toUpperCase()
   const params = new URLSearchParams({
@@ -101,6 +100,15 @@ async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang,
     const hint = String(releaseName || filenameHint).slice(0, 200)
     params.set('film_name', hint)
   }
+  return { params, langCode }
+}
+
+// Run the SubDL search once and return the raw rows + langCode. No download.
+async function searchSubdl(args) {
+  const apiKey = args.state?.apiKey
+  if (!apiKey) return { subs: [], langCode: 'EN' }
+  const timeoutMs = args.state?.providerTimeoutMs
+  const { params, langCode } = buildSubdlParams({ ...args, apiKey })
   const searchRes = await safeFetch(`${BASE}/subtitles?${params}`, {}, { provider: 'subdl', timeoutMs })
   if (!searchRes.ok) {
     const text = await searchRes.text()
@@ -108,11 +116,14 @@ async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang,
   }
   const json = await searchRes.json()
   if (json?.status === false) throw new Error(`SubDL: ${json?.error || json?.message || 'rejected'}`)
-  const subs = json?.subtitles || []
-  if (subs.length === 0) return null
-  // Pick first English sub
-  const pick = subs.find(s => /\.srt$/i.test(s?.url || '')) || subs[0]
+  return { subs: json?.subtitles || [], langCode }
+}
+
+// Download a single SubDL row: fetch its .zip from the CDN and extract the
+// first .srt inside. Returns the normalized provider result shape.
+async function downloadSubdlEntry(pick, langCode, state) {
   if (!pick?.url) return null
+  const timeoutMs = state?.providerTimeoutMs
   const downloadUrl = pick.url.startsWith('http') ? pick.url : `${CDN_BASE}${pick.url}`
   // SubDL serves ZIP files from various CDNs (uploader-region dependent).
   // Allow any public host; SSRF still mitigated by private-IP block + HTTPS.
@@ -135,6 +146,43 @@ async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang,
   }
 }
 
+async function fetchSubtitle(args) {
+  const { subs, langCode } = await searchSubdl(args)
+  if (subs.length === 0) return null
+  // Pick first English sub
+  const pick = subs.find(s => /\.srt$/i.test(s?.url || '')) || subs[0]
+  return downloadSubdlEntry(pick, langCode, args.state)
+}
+
+// Fetch up to N DISTINCT-by-release SubDL variants. Distinct release names =
+// distinct sync timings, which is exactly what the AI-alternatives pool needs
+// (one of several is more likely to line up with the user's specific file).
+// Dedup by release_name so we never download three zips of the same upload.
+async function fetchMultipleSubtitles(args) {
+  const limit = Math.max(1, Math.min(10, args.limit || 3))
+  const { subs, langCode } = await searchSubdl(args)
+  if (subs.length === 0) return []
+  const srtSubs = subs.filter(s => /\.srt$/i.test(s?.url || ''))
+  const pool = srtSubs.length > 0 ? srtSubs : subs
+  const seen = new Set()
+  const picks = []
+  for (const sub of pool) {
+    if (!sub?.url) continue
+    const relKey = String(sub.release_name || sub.url).toLowerCase()
+    if (seen.has(relKey)) continue
+    seen.add(relKey)
+    picks.push(sub)
+    if (picks.length >= limit) break
+  }
+  // Parallel download — latency bounded by the slowest single zip, not the sum.
+  const results = await Promise.allSettled(
+    picks.map(s => downloadSubdlEntry(s, langCode, args.state))
+  )
+  return results
+    .filter(r => r.status === 'fulfilled' && r.value)
+    .map(r => r.value)
+}
+
 async function testKey({ apiKey }) {
   if (!apiKey) return { ok: false, message: 'API key gerekli' }
   const url = `${BASE}/subtitles?api_key=${encodeURIComponent(apiKey)}&imdb_id=tt1375666&languages=EN&subs_per_page=1&type=movie`
@@ -150,4 +198,4 @@ async function testKey({ apiKey }) {
   return { ok: true, message: `OK. Inception için ${(json?.subtitles || []).length} altyazı bulundu.` }
 }
 
-module.exports = { fetchSubtitle, testKey, id: 'subdl', name: 'SubDL' }
+module.exports = { fetchSubtitle, fetchMultipleSubtitles, testKey, id: 'subdl', name: 'SubDL' }
