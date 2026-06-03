@@ -3305,6 +3305,13 @@ function buildAddonForConfig(userConfig) {
       let enSrt = null
       let actualSourceLang = sourceLang
       const triedLangs = new Set()
+      // AI translation alternatives: the parallel source fetches below produce
+      // MORE distinct source subs than the single one we pick for enSrt. They
+      // used to be discarded. Collect the non-null leftovers here so we can
+      // translate up to 2 of them in the background and surface them as sibling
+      // "AI ÇEVİRİ" entries (reusing the meta.variants mechanism). Declared in
+      // the outer scope so it's visible at the translation block far below.
+      let altSourceSubs = []
 
       // STAGE 0: sticky-cache hint
       const hint = getSourceLangHint(parsed.imdbId)
@@ -3331,7 +3338,11 @@ function buildAddonForConfig(userConfig) {
         // Prefer user's sourceLang if multiple hit (priorityLangs[0]).
         const hit = wave1.find((r, i) => r && priorityLangs[i] === sourceLang)
                 ?? wave1.find(r => r)
-        if (hit) { enSrt = hit; actualSourceLang = hit.tryLang }
+        if (hit) {
+          enSrt = hit; actualSourceLang = hit.tryLang
+          // Keep the OTHER distinct non-null hits as AI-alternative candidates.
+          altSourceSubs = wave1.filter(r => r && r !== enSrt)
+        }
       }
 
       // STAGE 2: wider parallel fan-out in batches (rare niche content path).
@@ -3356,7 +3367,14 @@ function buildAddonForConfig(userConfig) {
           log('FETCH_WAVE_N', `parallel batch ${i / FALLBACK_BATCH_SIZE + 1}: [${batch.join(', ')}]`)
           const results = await Promise.all(batch.map(l => tryFetch(l)))
           const hit = results.find(r => r)
-          if (hit) { enSrt = hit; actualSourceLang = hit.tryLang; break }
+          if (hit) {
+            enSrt = hit; actualSourceLang = hit.tryLang
+            // Same alt-candidate harvest as wave1: the other non-null results
+            // in the hitting batch are distinct usable sources we'd otherwise
+            // discard. Collect before breaking out of the fan-out loop.
+            altSourceSubs = results.filter(r => r && r !== enSrt)
+            break
+          }
         }
       }
 
@@ -3432,6 +3450,31 @@ function buildAddonForConfig(userConfig) {
       }))
       log('PARSED', `${blocks.length} blocks from ${enSrt.source}`)
       if (blocks.length === 0) throw new Error('empty_source')
+
+      // AI translation alternatives — dedup + cap the alt source candidates.
+      // sha1(16) each candidate's raw srtText; seed the seen-set with the
+      // PRIMARY enSrt so a byte-identical alt (common when aggregators wrap the
+      // same upstream) is dropped. Cap at 2 alts → 3 AI entries total. This is
+      // cheap and runs on the happy path, but only shapes the BG work below.
+      {
+        const _crypto = require('crypto')
+        const _sha = (s) => _crypto.createHash('sha1')
+          .update(String(s || '').replace(/\r\n/g, '\n').trim()).digest('hex').slice(0, 16)
+        const _seen = new Set([_sha(enSrt.srtText)])
+        const _deduped = []
+        for (const cand of altSourceSubs) {
+          if (_deduped.length >= 2) break
+          if (!cand?.srtText) continue
+          const h = _sha(cand.srtText)
+          if (_seen.has(h)) continue
+          _seen.add(h)
+          _deduped.push(cand)
+        }
+        altSourceSubs = _deduped
+      }
+      if (altSourceSubs.length) {
+        log('AI_ALT_CANDIDATES', `${altSourceSubs.length} distinct alt source(s): [${altSourceSubs.map(a => `${a.tryLang}/${a.source}`).join(', ')}]`)
+      }
 
       // Pick the translation dispatcher. If the source-lang fallback
       // chain picked a different lang than the user's configured
@@ -3594,11 +3637,82 @@ function buildAddonForConfig(userConfig) {
       // metadata so cache hits keep showing "Türkçe (AI · <source>)". Route the
       // FULL write through the partial save-chain so it always lands AFTER any
       // in-flight partial (race-free), with the normal long TTL.
+      //
+      // AI translation alternatives — declare the sibling variant tags on the
+      // primary meta so the cache-hit variants branch (~2767) surfaces them on
+      // later requests. Each variant's SRT is written by the background task
+      // below. MERGE with any variants the primary may already carry (e.g. a
+      // future native-TR variant set) rather than clobbering it.
+      const _aiVariants = altSourceSubs.slice(0, 2).map((a, i) => ({
+        tag: cacheTag + '_ai_v' + (i + 1), kind: 'AI', source: a.source,
+      }))
+      const _primaryMeta = { kind: 'AI', source: labelSource, sourceLang: actualSourceLang }
+      if (_aiVariants.length) {
+        _primaryMeta.variants = Array.isArray(_primaryMeta.variants)
+          ? [..._primaryMeta.variants, ..._aiVariants]
+          : _aiVariants
+      }
       partialFinalized = true
-      partialSaveChain = partialSaveChain.then(() => cache.writeToCache(canonicalId, targetLang, outSrt, cacheTag,
-        { kind: 'AI', source: labelSource, sourceLang: actualSourceLang }))
+      partialSaveChain = partialSaveChain.then(() => cache.writeToCache(canonicalId, targetLang, outSrt, cacheTag, _primaryMeta))
       await partialSaveChain
       log('CACHE_WRITE', cache.getCachePath(canonicalId, targetLang, cacheTag))
+
+      // AI translation alternatives — background translation of the alt sources.
+      // Fire-and-forget AFTER the primary is cached + returned, mirroring the
+      // prewarmNextEpisode setImmediate pattern. NEVER blocks the request and
+      // NEVER writes partial markers for alts (a half-translated alt is simply
+      // skipped, not cached). Guard: skip when the primary partial-failed (we
+      // wouldn't even reach here in that case — that path returns above — but
+      // keep the intent explicit) or when there are no alt candidates. Each alt
+      // is wrapped in try/catch: this is a detached background task, so an
+      // uncaught rejection would crash the process. Alts deliberately do NOT
+      // touch the cross-episode glossary (the primary already owns it for this
+      // episode) — see glossary concurrency note below.
+      if (_aiVariants.length > 0) {
+        const _altJobs = altSourceSubs.slice(0, 2)
+        setImmediate(() => {
+          log('AI_ALT_START', `${_altJobs.length} alt translation(s) for ${canonicalId}`)
+          for (let i = 0; i < _altJobs.length; i++) {
+            const alt = _altJobs[i]
+            const altTag = cacheTag + '_ai_v' + (i + 1)
+            ;(async () => {
+              try {
+                const altBlocks = parseSrt(convertAssToSrt(alt.srtText)).map(b => ({
+                  ...b, text: stripDisplayTags(b.text),
+                }))
+                if (altBlocks.length === 0) { log('AI_ALT_SKIP', `${altTag}: empty source`); return }
+                // Same dispatcher tuning as the primary: the alt may be in a
+                // different source lang than enSrt, so build a one-shot
+                // dispatcher when it differs from the user's configured lang.
+                const altTx = alt.tryLang === sourceLang
+                  ? getTranslation()
+                  : translationDispatcher.buildDispatcher({ ...userConfig, sourceLang: alt.tryLang })
+                const altRaw = await altTx.translateBlocks(altBlocks)
+                if (altRaw._partialFailure) {
+                  log('AI_ALT_PARTIAL_SKIP', `${altTag}: ${altRaw._partialFailure.failedLines} lines failed — NOT caching`)
+                  return
+                }
+                const altClean = altRaw.map(b => ({ ...b, text: stripDisplayTags(b.text) }))
+                // Mirror the primary's dual-language overlay so an alt entry
+                // looks identical in style to the main AI entry.
+                const altFinal = userConfig.dualLanguageMode
+                  ? altClean.map((b, bi) => {
+                      const original = altBlocks[bi]?.text
+                      if (!original || original === b.text) return b
+                      return { ...b, text: `${b.text}\n<font size="70%" color="#888888">${original}</font>` }
+                    })
+                  : altClean
+                const altOut = repairTurkishMojibake(rebuildSrt(altFinal))
+                await cache.writeToCache(canonicalId, targetLang, altOut, altTag,
+                  { kind: 'AI', source: alt.source, sourceLang: alt.tryLang })
+                log('AI_ALT_DONE', `${altTag} cached (${altBlocks.length} blocks, ${alt.tryLang}/${alt.source})`)
+              } catch (err) {
+                log('AI_ALT_FAIL', `${altTag}: ${err.message}`)
+              }
+            })()
+          }
+        })
+      }
       return {
         url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag),
         kind: 'AI',
