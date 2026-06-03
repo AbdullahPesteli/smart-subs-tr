@@ -1682,9 +1682,22 @@ app.use('/cache', (req, res, next) => {
     if (meta && meta.partial) {
       out = '﻿' + body
     } else {
-      const idLabel = isEmbed
-        ? '▶ Submarine — senin dosyandan (tam sync)'
-        : '▶ Submarine — Türkçe çeviri'
+      // Distinguish ALTERNATIVES inside a group (Omni renders every entry as an
+      // identical "Subtitle (Submarine)"): tag embed variants by their release
+      // group and AI alternatives by number, so the user knows which one they're
+      // trying while hunting for the best-synced sub.
+      let idLabel
+      if (isEmbed) {
+        const m = filename.match(/_embedded_(.+)_\d+\.srt$/)
+        idLabel = m
+          ? `▶ Submarine — senin dosyandan · ${m[1]}`
+          : '▶ Submarine — senin dosyandan (tam sync)'
+      } else {
+        const m = filename.match(/_ai_v(\d+)\.srt$/)
+        idLabel = m
+          ? `▶ Submarine — AI çeviri (alternatif ${m[1]})`
+          : '▶ Submarine — Türkçe çeviri'
+      }
       // Renumber every existing cue +1 so the prepended identity label is cue #1
       // and the sequence stays monotonic (1,2,3…). SRT indices MUST start at 1 —
       // KSPlayer/Omni (our target) and other strict parsers DROP a "0"-indexed
