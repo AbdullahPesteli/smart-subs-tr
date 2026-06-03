@@ -696,14 +696,14 @@ app.get(['/lab', '/subtitle-lab.html'], (req, res) => {
 // cache the wrong placeholder across refreshes.
 const PLACEHOLDER_CUES = {
   translating: [
-    { time: 0,  dur: 8, text: '⏳ Altyazı çevriliyor (30sn-3dk)' },
-    { time: 8,  dur: 8, text: '✨ Submarine AI arka planda çalışıyor.' },
-    { time: 16, dur: 8, text: 'Birazdan altyazı menüsünü tekrar aç' },
+    { time: 0,  dur: 10, text: '⏳ Submarine: altyazı çevriliyor (~1-2 dk)' },
+    { time: 10, dur: 10, text: '✨ Hazır olunca KENDİ gelecek — beklemen yeter' },
+    { time: 20, dur: 10, text: '(istersen menüden altyazıyı tekrar seç)' },
   ],
   extracting: [
-    { time: 0,  dur: 8, text: '⏳ MKV dosyasından altyazı çıkarılıyor (2-5 dk)' },
-    { time: 8,  dur: 8, text: '✨ Submarine arka planda çalışıyor.' },
-    { time: 16, dur: 8, text: 'Birazdan altyazı menüsünü tekrar aç' },
+    { time: 0,  dur: 10, text: '⏳ Submarine: MKV dosyandan altyazı çıkarılıyor (~2-5 dk)' },
+    { time: 10, dur: 10, text: '✨ Hazır olunca "MKV" grubunda görünecek' },
+    { time: 20, dur: 10, text: '(beklemen yeter — kendi gelecek)' },
   ],
   no_source: [
     { time: 0,  dur: 8, text: '❌ Bu bölüm için altyazı kaynağı bulunamadı' },
@@ -759,9 +759,24 @@ function formatTimecode(seconds) {
 }
 function buildPlaceholderSrt(kind) {
   const cues = PLACEHOLDER_CUES[kind] || PLACEHOLDER_CUES.no_source
-  return cues.map((c, i) =>
-    `${i + 1}\n${formatTimecode(c.time)} --> ${formatTimecode(c.time + c.dur)}\n${c.text}\n`
-  ).join('\n')
+  // Repeat the status sequence ACROSS THE WHOLE TIMELINE so the user sees the
+  // current state no matter where they are in the video. Previously the cues
+  // only existed at 0-24s, so anyone watching/paused past 0:24 saw a BLANK
+  // subtitle area and assumed nothing was happening ("ne dönüyor anlamıyorum").
+  // Now the status loops back-to-back for up to 3h → always on screen until the
+  // real subtitle replaces this placeholder.
+  const SPAN = 3 * 60 * 60   // seconds; covers any episode/movie
+  const loopLen = cues.reduce((mx, c) => Math.max(mx, c.time + c.dur), 0) || 24
+  const out = []
+  let n = 0
+  for (let base = 0; base < SPAN; base += loopLen) {
+    for (const c of cues) {
+      const start = base + c.time
+      if (start >= SPAN) break
+      out.push(`${++n}\n${formatTimecode(start)} --> ${formatTimecode(start + c.dur)}\n${c.text}\n`)
+    }
+  }
+  return out.join('\n')
 }
 
 // Two URL shapes supported so strict clients see a path that ends in

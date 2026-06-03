@@ -567,13 +567,16 @@ const EMBED_SKIP_TTL_MS = {
 // any future write that might re-introduce a placeholder under a real tag.
 function looksLikePlaceholderSrt(text) {
   if (!text || typeof text !== 'string') return false
-  // Real subs are kilobytes; placeholders are a handful of cues (<2KB).
-  if (text.length > 2000) return false
-  // Strong signal: every skip/placeholder stub leads a cue with one of our
-  // status glyphs (⏭️ skip, ⏳ working, ℹ️ info). Real subtitles never open
-  // with these. Combined with the <2KB guard this is a near-zero-FP check and
-  // future-proofs new message wordings.
+  // Strong, SIZE-INDEPENDENT signal: every skip/placeholder stub leads its first
+  // cue with one of our status glyphs (⏭️ skip, ⏳ working, ℹ️ info). Real
+  // subtitles never open with these. Checked BEFORE the size guard so a
+  // full-timeline status placeholder (status repeated across the whole episode
+  // → can be tens of KB) is still recognized as a placeholder.
   if (/[⏭⏳ℹ⏰]/.test(text.slice(0, 200))) return true
+  // Real subs are kilobytes; a placeholder WITHOUT a leading glyph is a handful
+  // of cues (<2KB). Keep this guard for the phrase fallback so a long REAL sub
+  // that merely contains a matching phrase mid-file isn't misclassified.
+  if (text.length > 2000) return false
   // Phrase fallback — covers every current buildSkipSrt / placeholder body,
   // including no_text_subs ("görsel altyazı", "OCR henüz", "embed atlandı")
   // and too_large ("boyut limitini aştı", "Embed Max GB") which the old
