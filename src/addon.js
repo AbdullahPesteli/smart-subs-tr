@@ -581,6 +581,28 @@ function looksLikePlaceholderSrt(text) {
   return /Altyazı çevriliyor|MKV.{0,40}(çıkarılıyor|hazırlanıyor|görsel altyazı)|embed( extraction)? atlandı|OCR henüz desteklenmiyor|Catalog.{0,4}(altyazısı yine de|dan altyazı)|boyut limitini aştı|Embed Max GB|bekle.{0,10}tekrar aç|RD library.{0,40}torrent yok|Play tuşuna bas/i.test(text)
 }
 
+// alass auto-sync (#35): align an AI/catalog SRT's timing to the perfect-sync
+// embed sub for this episode — but ONLY if the embed is already cached (a prior
+// or cross-user extraction, or a re-watch; the per-imdb embed cache persists).
+// SRT-to-SRT via the bundled alass binary. Fully fail-safe: returns the input
+// unchanged on any miss/error (alignWithAlass never throws). Cheap when there's
+// no embed (one existsInCache check). First-watch races where the embed lands
+// AFTER this runs are naturally covered by the user's long-poll re-fetch.
+async function alignToEmbedIfCached(srt, canonicalId, targetLang, cacheTag, logFn) {
+  if (!srt || typeof srt !== 'string') return srt
+  try {
+    const embedTag = cacheTag + EMBED_CACHE_SUFFIX
+    if (!(await cache.existsInCache(canonicalId, targetLang, embedTag))) return srt
+    const embedSrt = await cache.readFromCache(canonicalId, targetLang, embedTag).catch(() => null)
+    if (!embedSrt || looksLikePlaceholderSrt(embedSrt)) return srt
+    const aligned = await require('./subtitle/alass').alignWithAlass(srt, embedSrt)
+    if (aligned !== srt && typeof logFn === 'function') {
+      logFn('ALASS_ALIGNED', `AI sub timing aligned to embed (${canonicalId}, ${cacheTag})`)
+    }
+    return aligned
+  } catch (_) { return srt }
+}
+
 function buildSkipSrt(reason, detail) {
   const lines = {
     too_large: [
@@ -3587,7 +3609,13 @@ function buildAddonForConfig(userConfig) {
       const dt = ((Date.now() - t0) / 1000).toFixed(1)
       log('TRANSLATED', `${translated.length} blocks in ${dt}s`)
 
-      const outSrt = repairTurkishMojibake(rebuildSrt(repairTimingQC(translated)))
+      let outSrt = repairTurkishMojibake(rebuildSrt(repairTimingQC(translated)))
+      // alass auto-sync (#35): align timing to the user's perfect-sync embed if
+      // it's already cached. No-op (and cheap) when no embed exists. Skip on a
+      // partial failure (outSrt is then a half-English mix not worth aligning).
+      if (!translated._partialFailure) {
+        outSrt = await alignToEmbedIfCached(outSrt, canonicalId, targetLang, cacheTag, log)
+      }
 
       // Update glossary (#37): extract proper nouns from the final translation
       // and merge into the per-series store so the NEXT episode's translation
@@ -3788,7 +3816,12 @@ function buildAddonForConfig(userConfig) {
                       return { ...b, text: `${b.text}\n<font size="70%" color="#888888">${original}</font>` }
                     })
                   : altClean
-                const altOut = repairTurkishMojibake(rebuildSrt(repairTimingQC(altFinal)))
+                let altOut = repairTurkishMojibake(rebuildSrt(repairTimingQC(altFinal)))
+                // alass auto-sync (#35): align this alternative to the embed too.
+                // The alt runs in the background AFTER the embed has had time to
+                // land, so this aligns far more often than the primary path —
+                // making every "AI ÇEVİRİ" alternative hold the user's sync.
+                altOut = await alignToEmbedIfCached(altOut, canonicalId, targetLang, cacheTag, log)
                 await cache.writeToCache(canonicalId, targetLang, altOut, altTag,
                   { kind: 'AI', source: alt.source, sourceLang: alt.tryLang })
                 log('AI_ALT_DONE', `${altTag} cached (${altBlocks.length} blocks, ${alt.tryLang}/${alt.source})`)
