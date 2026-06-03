@@ -2123,18 +2123,22 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   // NOT the lang itself — SubMaker-style addons use custom-lang groups in
   // production and they render. To be confirmed live now that the server stays
   // warm. isEmbed / isNativeTR are also used below for typeEmoji.
-  // PROVEN 2026-06-03 (hard data, not a guess): Omni does NOT render a subtitle
-  // tagged with a custom/non-ISO lang. We served a real 29,949-byte Turkish SRT
-  // under lang="MKV" — Omni built the "MKV" group but rendered ZERO text. The
-  // SAME content under lang="tur" renders fine. AND Omni ignores label/name
-  // (every entry shows as "Subtitle (Submarine)"). So on Omni, GROUPING (custom
-  // lang) and RENDERING (real ISO lang) are MUTUALLY EXCLUSIVE — you cannot have
-  // both. A working subtitle beats an empty labelled group, so EVERY entry uses
-  // the real ISO code ('tur') and renders; the cost is that Omni collapses them
-  // all into the "Turkish" group as identical "Subtitle (Submarine)" rows
-  // (desktop Stremio still shows our real labels). This is an Omni limitation,
-  // not fixable server-side. DO NOT re-introduce custom-lang groups for Omni.
-  const langCode3 = baseLang
+  // ── GROUPING via BCP-47 private-use tag (2026-06-03 — SUPERSEDES every note
+  // above; those are stale cruft from earlier flip-flops) ──
+  // PROVEN: a PURE custom lang ("MKV") builds a picker group on Omni but renders
+  // ZERO text (we served 29,949 real bytes under lang="MKV" → blank screen).
+  // KEY INSIGHT (Agent BCP-47 research): "tur-x-mkv" is fundamentally different
+  // from "MKV" — it has a VALID language primary subtag ("tur"). Apple's
+  // NSLocale canonicalization keeps "tur" (→ iOS decodes & RENDERS it as Turkish)
+  // while PRESERVING the "-x-mkv" private-use subtag (BCP-47 never normalizes
+  // private use away) → a DISTINCT picker group. So this should satisfy BOTH
+  // render AND group, unlike the bare "MKV".
+  // SAFE rollout: ONLY the perfect-sync embed gets "<iso>-x-mkv" (its own group);
+  // every other entry stays plain "tur" (the always-rendering Turkish group). If
+  // the embed group renders → grouping achieved; if not → the "tur" siblings
+  // still work, zero loss. Omni still ignores label/name, so the in-SRT identity
+  // cue stays as the within-group hint.
+  const langCode3 = isEmbed ? `${baseLang}-x-mkv` : baseLang
 
   // Sanitize source/suffix/kind for the display name — strict subtitle
   // clients (Omni iOS) truncate display strings at colons. So replace
