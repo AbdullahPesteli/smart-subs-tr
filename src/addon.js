@@ -2148,7 +2148,7 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   //   native ready TR (library)              → real ISO → "Turkish" group
   const langCode3 = isEmbed ? 'MKV'
     : isNativeTR ? baseLang
-    : 'AIC'
+    : 'AI ÇEVİRİ'  // user-chosen group name (test: long + Turkish chars — may collapse on Omni)
 
   // Sanitize source/suffix/kind for the display name — strict subtitle
   // clients (Omni iOS) truncate display strings at colons. So replace
