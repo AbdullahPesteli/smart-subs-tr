@@ -1511,6 +1511,23 @@ async function subtitleHandler(req, res) {
       extra,
       baseUrl,
     })
+    // EMBED-FIRST ordering (single choke point — covers every addon return path).
+    // Omni can't render distinct groups (proven) and shows entries in DELIVERY
+    // ORDER within the Turkish group, so we put the READY perfect-sync embed at
+    // the TOP (it's the best pick), keep ready web/AI subs next, and push
+    // pending/placeholder rows ('cb=' long-poll URLs or /placeholder/ status
+    // SRTs) to the BACK — so the user never defaults onto a "still extracting"
+    // row. Stable sort preserves the rest; the in-SRT identity cue confirms the
+    // pick. This is the closest thing to grouping achievable on Omni.
+    if (result && Array.isArray(result.subtitles) && result.subtitles.length > 1) {
+      const rank = (s) => {
+        const url = String((s && s.url) || '')
+        if (url.includes('/placeholder/') || url.includes('cb=')) return 2 // pending/placeholder → back
+        if (url.includes('_embedded.srt')) return 0                        // ready perfect-sync embed → front
+        return 1                                                            // ready web/AI/native
+      }
+      result.subtitles.sort((a, b) => rank(a) - rank(b))
+    }
     // If addon returned subtitles[] empty AND had translation telemetry,
     // record a warning so the operator sees pattern (e.g., "all 5 requests
     // for tt1234567 returned empty"). Successful runs aren't logged to
