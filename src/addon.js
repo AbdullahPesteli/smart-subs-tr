@@ -2135,22 +2135,19 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   // NOT the lang itself — SubMaker-style addons use custom-lang groups in
   // production and they render. To be confirmed live now that the server stays
   // warm. isEmbed / isNativeTR are also used below for typeEmoji.
-  // ── GROUPING via BCP-47 private-use tag (2026-06-03 — SUPERSEDES every note
-  // above; those are stale cruft from earlier flip-flops) ──
-  // PROVEN: a PURE custom lang ("MKV") builds a picker group on Omni but renders
-  // ZERO text (we served 29,949 real bytes under lang="MKV" → blank screen).
-  // KEY INSIGHT (Agent BCP-47 research): "tur-x-mkv" is fundamentally different
-  // from "MKV" — it has a VALID language primary subtag ("tur"). Apple's
-  // NSLocale canonicalization keeps "tur" (→ iOS decodes & RENDERS it as Turkish)
-  // while PRESERVING the "-x-mkv" private-use subtag (BCP-47 never normalizes
-  // private use away) → a DISTINCT picker group. So this should satisfy BOTH
-  // render AND group, unlike the bare "MKV".
-  // SAFE rollout: ONLY the perfect-sync embed gets "<iso>-x-mkv" (its own group);
-  // every other entry stays plain "tur" (the always-rendering Turkish group). If
-  // the embed group renders → grouping achieved; if not → the "tur" siblings
-  // still work, zero loss. Omni still ignores label/name, so the in-SRT identity
-  // cue stays as the within-group hint.
-  const langCode3 = isEmbed ? `${baseLang}-x-mkv` : baseLang
+  // ── GROUPING is NOT achievable on Omni — FINAL conclusion (2026-06-03) ──
+  // Every technique was tested live on the user's Omni and failed:
+  //   • bare custom lang ("MKV") → builds a picker group but renders ZERO text
+  //     (served 29,949 real bytes → blank screen).
+  //   • 2-letter custom ("AI") → mis-parses to an "Unknown" group.
+  //   • BCP-47 private-use ("tur-x-mkv") → still no separate working group.
+  // This matches the all-addon research (SubMaker/OpenSubtitles-PRO/a4k/Subsource
+  // all hit the same wall): on Omni/iOS, distinct GROUPING and TEXT-RENDERING are
+  // mutually exclusive. So EVERY entry uses the real ISO code ('tur') and renders
+  // under the single "Turkish" group; the within-group distinguisher is the
+  // 2-second in-SRT identity cue the /cache route injects (Omni ignores
+  // label/name). DO NOT re-introduce custom-lang / BCP-47 groups for Omni.
+  const langCode3 = baseLang
 
   // Sanitize source/suffix/kind for the display name — strict subtitle
   // clients (Omni iOS) truncate display strings at colons. So replace
@@ -3263,7 +3260,7 @@ function buildAddonForConfig(userConfig) {
       // back to imdb-only behavior. No await on the hash promise here
       // because we don't want to delay catalog fetches that don't need
       // the hash.
-      const tryFetch = async (tryLang) => {
+      const tryFetch = async (tryLang, relaxStrict = false) => {
         try {
           const r = await getSubtitle().fetchSubtitle({
             type: parsed.kind, imdbId: resolvedImdbId,
@@ -3281,7 +3278,7 @@ function buildAddonForConfig(userConfig) {
           // Otherwise drop, even if the sub itself is otherwise valid. Trade-off
           // is fewer (possibly zero) results in exchange for guaranteed-sync
           // matches only — SubHero v2's headline feature. Power-user toggle.
-          if (userConfig.releaseMatchStrict && filenameHint && !r.releaseMatched) {
+          if (userConfig.releaseMatchStrict && !relaxStrict && filenameHint && !r.releaseMatched) {
             log('RELEASE_STRICT_DROP',
               `${tryLang} sub from ${r.source} dropped (no release match, strict mode on)`)
             return null
@@ -3329,7 +3326,7 @@ function buildAddonForConfig(userConfig) {
         }
         priorityLangs.forEach(l => triedLangs.add(l))
         log('FETCH_WAVE1', `parallel: [${priorityLangs.join(', ')}] anime=${origin.isAnime} origLang=${origin.origLang}`)
-        const wave1 = await Promise.all(priorityLangs.map(tryFetch))
+        const wave1 = await Promise.all(priorityLangs.map(l => tryFetch(l)))
         // Prefer user's sourceLang if multiple hit (priorityLangs[0]).
         const hit = wave1.find((r, i) => r && priorityLangs[i] === sourceLang)
                 ?? wave1.find(r => r)
@@ -3356,9 +3353,27 @@ function buildAddonForConfig(userConfig) {
         for (let i = 0; i < remaining.length && !enSrt; i += FALLBACK_BATCH_SIZE) {
           const batch = remaining.slice(i, i + FALLBACK_BATCH_SIZE)
           log('FETCH_WAVE_N', `parallel batch ${i / FALLBACK_BATCH_SIZE + 1}: [${batch.join(', ')}]`)
-          const results = await Promise.all(batch.map(tryFetch))
+          const results = await Promise.all(batch.map(l => tryFetch(l)))
           const hit = results.find(r => r)
           if (hit) { enSrt = hit; actualSourceLang = hit.tryLang; break }
+        }
+      }
+
+      // LAST-RESORT relaxation (Agent 8 gap, 2026-06-03): if strict release-match
+      // dropped EVERY source sub, the user would land on a "❌ Altyazı kaynağı yok"
+      // placeholder even though a perfectly usable (just-not-byte-matched) source
+      // existed and was deliberately discarded. Retry the languages we already
+      // tried with strict OFF — the translation is the value and the embed still
+      // gives perfect sync, so we NEVER strand the user at zero. Strict still
+      // filters when a matched sub DOES exist; this only fires on a total miss.
+      if (!enSrt && userConfig.releaseMatchStrict && filenameHint) {
+        log('FETCH_STRICT_RELAX', `${parsed.imdbId}: strict match found nothing — retrying tried langs without strict (sync may drift)`)
+        const relaxLangs = [...triedLangs]
+        for (let i = 0; i < relaxLangs.length && !enSrt; i += FALLBACK_BATCH_SIZE) {
+          const batch = relaxLangs.slice(i, i + FALLBACK_BATCH_SIZE)
+          const results = await Promise.all(batch.map(l => tryFetch(l, true)))
+          const hit = results.find(r => r)
+          if (hit) { enSrt = hit; actualSourceLang = hit.tryLang }
         }
       }
 
