@@ -19,6 +19,11 @@ const PROVIDERS = {
   // resolution. Strong for fresh TV episodes (Addic7ed = TV-subtitle scene
   // standard). Turkish translators upload here often.
   gestdown: require('./gestdown'),
+  // AnimeTosho: keyless anime subtitle provider. Scrapes attached .ass.xz
+  // files from SubsPlease/Erai-raws MKV releases stored on AnimeTosho without
+  // downloading the MKV itself. Covers every episode SubsPlease has posted.
+  // Requires xz-decompress (npm) or system xz binary for decompression.
+  animetosho: require('./animetosho'),
   // PROVIDERS NOT SHIPPED (intentionally removed after Chrome-MCP live test):
   //   - podnapisi: podnapisi.net domain DNS dead, .com is squatter parking.
   //     Wyzie aggregator includes Podnapisi for users who want it.
@@ -35,8 +40,9 @@ const PROVIDERS = {
 // Priority order — proven aggregators first, then individual sources, then niche.
 const PRIORITY_ORDER = [
   'opensubtitles', 'subdl', 'wyzie',
-  'gestdown',   // TV-only addic7ed catalog, strong for fresh episodes
-  'subsource',  // Subscene archive successor
+  'gestdown',     // TV-only addic7ed catalog, strong for fresh episodes
+  'subsource',    // Subscene archive successor
+  'animetosho',   // Keyless anime-specific: SubsPlease/Erai-raws .ass.xz attach
   'jimaku',
 ]
 
@@ -79,6 +85,7 @@ function buildDispatcher(cfg) {
       },
     })
     if (PROVIDERS.gestdown) enabled.push({ id: 'gestdown', module: PROVIDERS.gestdown, state: { enabled: true } })
+    if (PROVIDERS.animetosho) enabled.push({ id: 'animetosho', module: PROVIDERS.animetosho, state: { enabled: true } })
   }
 
   // GLOBAL operator-keyed anime-strong sources — regardless of whether the
@@ -116,6 +123,15 @@ function buildDispatcher(cfg) {
         userAgent: cfg.opensubtitlesUserAgent || '',
       },
     })
+  }
+  // UNIVERSAL KEYLESS ANIME FLOOR — AnimeTosho needs no key and fast-returns
+  // null for non-anime (no AniDB id) + non en/ja, so always include it like the
+  // OS V3 floor rather than only in the no-config branch above. Without this, a
+  // CONFIGURED install (env keys present → non-empty enabled set, so the
+  // enabled.length===0 branch never runs) would never get release-matched
+  // SubsPlease/Erai-raws subs — exactly the operator's anime use case.
+  if (!enabled.some(e => e.id === 'animetosho') && PROVIDERS.animetosho) {
+    enabled.push({ id: 'animetosho', module: PROVIDERS.animetosho, state: { enabled: true } })
   }
   // Keep PRIORITY_ORDER so fetchAny tries proven aggregators first.
   enabled.sort((a, b) => PRIORITY_ORDER.indexOf(a.id) - PRIORITY_ORDER.indexOf(b.id))

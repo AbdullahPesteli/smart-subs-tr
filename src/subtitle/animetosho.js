@@ -1,0 +1,300 @@
+'use strict'
+
+// AnimeTosho — https://animetosho.org
+// Keyless anime subtitle provider. AnimeTosho indexes EVERY release from
+// Nyaa/AniDex and stores the ATTACHED subtitle files from each MKV — so a
+// SubsPlease/Erai-raws/Judas episode has its .ass English track available
+// as a ~20KB XZ-compressed file WITHOUT downloading the MKV.
+//
+// Strategy:
+//   1. Resolve IMDB id → anidbId via anime-id-map (O(1), no network)
+//   2. Query feed.animetosho.org/json?aid={anidbId}&q=[SubsPlease]&limit=100
+//      Filter releases to single-episode MKV matching the requested episode
+//   3. Fetch the release's view page HTML, regex out the _track*.eng.ass.xz URL
+//   4. Download the .xz, decompress via xz-decompress (WASM, no native deps)
+//   5. Convert ASS → SRT via the existing convertAssToSrt
+//
+// Keyless: no API key needed. Skips fast for non-anime or when no anidbId.
+// Only queries for sourceLang en/ja (AnimeTosho indexes English fan-sub tracks).
+
+const { safeFetch } = require('../safe-fetch')
+const { convertAssToSrt } = require('../srt-parser')
+const { resolve: resolveAnimeId } = require('../anime-id-map')
+
+const FEED_BASE = 'https://feed.animetosho.org'
+const VIEW_BASE = 'https://animetosho.org'
+
+// XZ decompression via xz-decompress (pure WASM, no native code).
+// Node 18+ provides the WHATWG ReadableStream (stream/web) needed by this lib.
+// The library is NOT in package.json by default — if absent we fall back to
+// the system xz binary via child_process (present on Render's Debian image and
+// on most developer machines).
+async function decompressXz(buf) {
+  // Try pure-JS WASM path first
+  try {
+    const { XzReadableStream } = require('xz-decompress')
+    const { ReadableStream } = require('stream/web')
+    const inputStream = new ReadableStream({
+      start(controller) { controller.enqueue(buf); controller.close() }
+    })
+    const decompressor = new XzReadableStream(inputStream)
+    const reader = decompressor.getReader()
+    const chunks = []
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      chunks.push(value)
+    }
+    return Buffer.concat(chunks)
+  } catch (wasmErr) {
+    // WASM path failed (module not installed or unsupported runtime).
+    // Fall back to system xz binary via child_process spawn.
+    // Note: execFile with `input` option does NOT reliably pass stdin to xz
+    // on all platforms; we use spawn + stdin.write/end instead.
+    const { spawn } = require('child_process')
+    return await new Promise((resolve, reject) => {
+      const proc = spawn('xz', ['-d', '--stdout'], { stdio: ['pipe', 'pipe', 'pipe'] })
+      const outChunks = []
+      const errChunks = []
+      proc.stdout.on('data', c => outChunks.push(c))
+      proc.stderr.on('data', d => errChunks.push(d))
+      proc.on('close', code => {
+        if (code !== 0) {
+          const stderr = Buffer.concat(errChunks).toString('utf8').slice(0, 200)
+          reject(new Error(`XZ decompression failed (WASM: ${wasmErr.message}; xz exit ${code}: ${stderr})`))
+        } else {
+          resolve(Buffer.concat(outChunks))
+        }
+      })
+      proc.on('error', err => reject(new Error(`XZ spawn failed (WASM: ${wasmErr.message}; ${err.message})`)))
+      proc.stdin.write(buf)
+      proc.stdin.end()
+    })
+  }
+}
+
+// Extract the _track*.eng.ass.xz URL from the AnimeTosho view page HTML.
+// AnimeTosho stores individual language tracks at:
+//   https://animetosho.org/storage/attach/{8hex}/{title}_track{N}.{lang}.ass.xz
+// We prefer English (eng) track; fall back to the first .ass.xz if none.
+function extractXzUrl(html) {
+  // Primary: English ASS track
+  const engMatch = html.match(/https:\/\/[^"<>\s]*_track\d+\.eng\.ass\.xz/i)
+  if (engMatch) return engMatch[0]
+  // Fallback: any ASS XZ track
+  const anyMatch = html.match(/https:\/\/[^"<>\s]*_track\d+\.[a-z]+\.ass\.xz/i)
+  if (anyMatch) return anyMatch[0]
+  return null
+}
+
+// Parse an episode number from a release title. SubsPlease/Erai-raws patterns:
+//   "[SubsPlease] Show - 01 (1080p)"  → 1
+//   "[SubsPlease] Show - 01v2 (1080p)" → 1
+//   "Show S02 - 05 (720p)"            → 5
+function parseTitleEpisode(title) {
+  if (!title) return null
+  // Match "- {number}" pattern (fansub episode separator)
+  const m = title.match(/-\s*(\d{1,4})(?:v\d)?\s*(?:\(|\[)/)
+  return m ? parseInt(m[1], 10) : null
+}
+
+// Check if a release is a single MKV episode (not a batch/pack).
+// Batches have patterns like "(01-25)", "(01~24)", "Batch", "Complete".
+function isSingleEpisode(title) {
+  if (!title) return false
+  if (/batch|complete|\d+-\d+|\d+~\d+/i.test(title)) return false
+  if (/\(\d+-\d+\)/i.test(title)) return false
+  return true
+}
+
+// Cache resolved show names from Cinemeta (imdbId → title)
+const TITLE_CACHE = new Map()
+
+async function getShowTitle(imdbId, timeoutMs) {
+  if (TITLE_CACHE.has(imdbId)) return TITLE_CACHE.get(imdbId)
+  try {
+    const res = await safeFetch(
+      `https://v3-cinemeta.strem.io/meta/series/${encodeURIComponent(imdbId)}.json`,
+      { headers: { 'Accept': 'application/json' } },
+      { provider: 'cinemeta', timeoutMs: Math.min(timeoutMs, 8000), allowAnyPublicHost: true }
+    )
+    if (!res.ok) return null
+    const json = await res.json()
+    const name = json.meta?.name || null
+    if (name) TITLE_CACHE.set(imdbId, name)
+    return name
+  } catch (_) { return null }
+}
+
+// Core subtitle search + fetch.
+async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang }) {
+  // Anime only: skip movies and non-anime types when we have no anidbId.
+  // AnimeTosho covers everything on Nyaa, but our IMDB→AniDB map only has anime.
+  if (!imdbId) return null
+
+  // Only useful for Japanese-sourced (English fansub) or explicit English request
+  const lang = (sourceLang || 'en').toLowerCase()
+  if (lang !== 'en' && lang !== 'ja') return null
+
+  const timeoutMs = state?.providerTimeoutMs || 20_000
+
+  try {
+    // Step 1: Resolve IMDB → AniDB anime ID from local map (zero network cost)
+    const animeEntry = resolveAnimeId('imdb', imdbId)
+    if (!animeEntry?.anidbId) {
+      // Not in the anime map → not an anime we can look up by AniDB ID.
+      // Don't attempt AnimeTosho (it's anime-only).
+      return null
+    }
+    const anidbId = animeEntry.anidbId
+
+    // Derive the episode number to search for.
+    // Anime series on Stremio use absolute episode numbering (e.g. season=1
+    // episode=25 might be ep 25 of the overall run, not season-relative).
+    // We use the passed episode number directly — it should be absolute for
+    // Stremio's Cinemeta anime entries.
+    const epNum = Number(episode)
+    if (!epNum || isNaN(epNum)) return null
+
+    // Step 2: Query AnimeTosho feed for this anime's releases
+    // Prefer SubsPlease (most consistent .ass attach track, Crunchyroll-synced)
+    // then Erai-raws as fallback (multiple language tracks).
+    const PREFERRED_GROUPS = ['[SubsPlease]', '[Erai-raws]']
+    let feedEntry = null
+
+    for (const group of PREFERRED_GROUPS) {
+      const q = encodeURIComponent(`${group}`)
+      const feedUrl = `${FEED_BASE}/json?aid=${anidbId}&q=${q}&limit=100`
+      const feedRes = await safeFetch(feedUrl, {
+        headers: { 'Accept': 'application/json', 'User-Agent': 'SmartSubsTR/1.2.0' }
+      }, { provider: 'animetosho', timeoutMs })
+      if (!feedRes.ok) continue
+      const entries = await feedRes.json()
+      if (!Array.isArray(entries)) continue
+
+      // Filter: single-episode MKV releases matching our target episode
+      const candidates = entries.filter(e => {
+        if (!isSingleEpisode(e.title || '')) return false
+        if (!/\.mkv/i.test(e.title || '')) return false
+        // Prefer 1080p, accept any resolution
+        const epInTitle = parseTitleEpisode(e.title || '')
+        return epInTitle === epNum
+      })
+
+      // Prefer 1080p > 720p > anything else
+      candidates.sort((a, b) => {
+        const score = t => /1080p/i.test(t) ? 2 : /720p/i.test(t) ? 1 : 0
+        return score(b.title || '') - score(a.title || '')
+      })
+
+      if (candidates.length > 0) {
+        feedEntry = candidates[0]
+        break
+      }
+    }
+
+    // If preferred groups found nothing, try a broader search by episode pattern
+    if (!feedEntry) {
+      const feedUrl = `${FEED_BASE}/json?aid=${anidbId}&limit=100`
+      const feedRes = await safeFetch(feedUrl, {
+        headers: { 'Accept': 'application/json', 'User-Agent': 'SmartSubsTR/1.2.0' }
+      }, { provider: 'animetosho', timeoutMs })
+      if (feedRes.ok) {
+        const entries = await feedRes.json()
+        if (Array.isArray(entries)) {
+          const candidates = entries.filter(e => {
+            if (!isSingleEpisode(e.title || '')) return false
+            if (!/\.mkv/i.test(e.title || '')) return false
+            const epInTitle = parseTitleEpisode(e.title || '')
+            return epInTitle === epNum
+          })
+          candidates.sort((a, b) => {
+            const score = t => /1080p/i.test(t) ? 2 : /720p/i.test(t) ? 1 : 0
+            return score(b.title || '') - score(a.title || '')
+          })
+          if (candidates.length > 0) feedEntry = candidates[0]
+        }
+      }
+    }
+
+    if (!feedEntry) {
+      console.log(`[ANIMETOSHO] No episode ${epNum} release found for anidbId=${anidbId} (imdb=${imdbId})`)
+      return null
+    }
+
+    console.log(`[ANIMETOSHO] Found release: ${feedEntry.title?.slice(0, 80)} (id=${feedEntry.id})`)
+
+    // Step 3: Fetch the view page and extract the .xz attach URL
+    const viewUrl = feedEntry.link
+    if (!viewUrl) return null
+
+    const viewRes = await safeFetch(viewUrl, {
+      headers: { 'User-Agent': 'SmartSubsTR/1.2.0' }
+    }, { provider: 'animetosho', timeoutMs, allowAnyPublicHost: true })
+    if (!viewRes.ok) throw new Error(`View page HTTP ${viewRes.status}`)
+    const html = await viewRes.text()
+
+    const xzUrl = extractXzUrl(html)
+    if (!xzUrl) {
+      console.log(`[ANIMETOSHO] No .ass.xz attach found for ${feedEntry.title?.slice(0, 60)}`)
+      return null
+    }
+    console.log(`[ANIMETOSHO] Attach URL: ${xzUrl.slice(-60)}`)
+
+    // Step 4: Download the .xz file (typically 10–50KB)
+    const xzRes = await safeFetch(xzUrl, {
+      headers: { 'User-Agent': 'SmartSubsTR/1.2.0' }
+    }, { provider: 'animetosho', timeoutMs, allowAnyPublicHost: true })
+    if (!xzRes.ok) throw new Error(`XZ download HTTP ${xzRes.status}`)
+    const xzBuf = await xzRes.buffer()
+    console.log(`[ANIMETOSHO] Downloaded ${xzBuf.length} bytes XZ`)
+
+    // Step 5: Decompress and convert
+    const assBuf = await decompressXz(xzBuf)
+    const assText = assBuf.toString('utf8')
+    // convertAssToSrt strips override tags, karaoke, signs-only — idempotent on .srt
+    const srtText = convertAssToSrt(assText)
+
+    return {
+      srtText,
+      language: 'en',
+      source: 'animetosho',
+      meta: {
+        anidbId,
+        toshoId: feedEntry.id,
+        title: feedEntry.title,
+        xzUrl,
+      },
+    }
+  } catch (err) {
+    console.warn(`[ANIMETOSHO] fetch failed: ${err.message}`)
+    return null
+  }
+}
+
+// AnimeTosho is keyless — testKey always returns OK (just a connectivity check)
+async function testKey() {
+  try {
+    const res = await safeFetch(
+      `${FEED_BASE}/json?q=%5BSubsPlease%5D+Jujutsu+Kaisen+-+01&limit=1`,
+      { headers: { 'Accept': 'application/json', 'User-Agent': 'SmartSubsTR/1.2.0' } },
+      { provider: 'animetosho', timeoutMs: 8000 }
+    )
+    if (!res.ok) return { ok: false, message: `AnimeTosho feed HTTP ${res.status}` }
+    const data = await res.json()
+    const count = Array.isArray(data) ? data.length : 0
+    return {
+      ok: true,
+      message: `OK. AnimeTosho feed canlı. Test sorgusu ${count} sonuç döndürdü. Key gerektirmez.`,
+    }
+  } catch (err) {
+    return { ok: false, message: `AnimeTosho bağlantı hatası: ${err.message}` }
+  }
+}
+
+module.exports = {
+  fetchSubtitle,
+  testKey,
+  id: 'animetosho',
+  name: 'AnimeTosho (Anime)',
+}

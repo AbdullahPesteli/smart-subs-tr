@@ -48,6 +48,9 @@ const HOST_ALLOWLISTS = {
   // Gestdown = Addic7ed proxy. Public JSON API at api.gestdown.info.
   // Download files served from the same host (no CDN redirect).
   gestdown: ['api.gestdown.info', 'gestdown.info'],
+  // AnimeTosho: feed API + view pages on animetosho.org; attach files
+  // served from storage.animetosho.org (CDN redirect target).
+  animetosho: ['animetosho.org', 'feed.animetosho.org', 'storage.animetosho.org'],
 }
 
 function hostMatches(host, allowSuffixes) {

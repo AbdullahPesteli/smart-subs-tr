@@ -24,7 +24,7 @@ function test_translation_registry_complete() {
 }
 
 function test_subtitle_registry_complete() {
-  const expected = ['opensubtitles', 'subdl', 'wyzie', 'jimaku']
+  const expected = ['opensubtitles', 'subdl', 'wyzie', 'jimaku', 'gestdown', 'subsource', 'animetosho']
   for (const id of expected) {
     assert.ok(subtitle.PROVIDERS[id], `subtitle.PROVIDERS.${id} missing`)
     assert.strictEqual(typeof subtitle.PROVIDERS[id].fetchSubtitle, 'function', `${id}.fetchSubtitle not a function`)

@@ -29,7 +29,8 @@
     "get-tracks-data": "^0.8.2",
     "iconv-lite": "^0.7.2",
     "matroska-subtitles": "^3.3.2",
-    "node-fetch": "^2.7.0"
+    "node-fetch": "^2.7.0",
+    "xz-decompress": "^0.2.3"
   },
   "devDependencies": {
     "nodemon": "^3.1.14"
