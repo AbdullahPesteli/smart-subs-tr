@@ -199,7 +199,10 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
   // recent dialogue beat without bloating the prompt. Both source and
   // (when available) translation are included.
   // Configurable via cfg.contextTailSize (0 = disabled, 1-10 normal range).
-  const CONTEXT_TAIL = Math.max(0, Math.min(10, cfg.contextTailSize ?? 4))
+  // Default 8 (was 4): document-level MT research shows terminology/pronoun
+  // consistency keeps improving up to ~5-8 prior sentences of context; on
+  // flash-lite the extra input tokens are negligible. (#72)
+  const CONTEXT_TAIL = Math.max(0, Math.min(10, cfg.contextTailSize ?? 8))
   function buildContext(prevSourceLines, prevTranslatedLines) {
     if (CONTEXT_TAIL === 0) return null
     if (!prevSourceLines || prevSourceLines.length === 0) return null

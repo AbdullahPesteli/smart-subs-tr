@@ -390,6 +390,131 @@ function rebuildSrt(blocks) {
   return out.join('\n').replace(/\n+$/, '\n')
 }
 
+// #73 Auto-QC: detect clearly-bad translations that should NOT be cached as final.
+// Returns { bad: boolean, reason: string }.
+//
+// HIGH-PRECISION design — only flag OBVIOUS failures so a legitimate Turkish
+// sub with English proper nouns (character names, brands, show titles) is NEVER
+// flagged. Three checks, each with conservative thresholds:
+//
+// 1. MOSTLY-UNTRANSLATED (English text served as "Turkish")
+//    Condition: BOTH of:
+//      a) >60% of sampled cues have high English-stopword density (≥4 distinct
+//         common English words from a tight list of 14 unambiguous tokens)
+//      b) Near-zero Turkish-specific letters across the whole sample (≤3 total
+//         occurrences of ç/ş/ğ/ı/İ/ö/ü among all sampled cues combined)
+//    Why safe: a real Turkish sub with English names will have dozens of Turkish
+//    letters (Turkish connectives/articles/suffixes appear in every sentence);
+//    it is IMPOSSIBLE to have a genuine Turkish sub with ≤3 Turkish chars. The
+//    ≥4 stopword threshold avoids false-positives from English-named character
+//    dialogue ("Yes, John" etc) — those never produce ≥4 distinct stopwords
+//    per cue in a real TR translation.
+//
+// 2. REPETITION HALLUCINATION
+//    Condition: same non-empty cue text appears >30 consecutive times.
+//    Gemini occasionally enters a loop and emits the same phrase hundreds of
+//    times. Threshold 30 is never reached by a real sub (even repeated refrains
+//    in musical subs).
+//
+// 3. MOSTLY-EMPTY
+//    Condition: >50% of cues are empty after trim.
+//    Catches a silent blank sub that somehow slipped past the explicit empty guard.
+//
+// Only targetLang 'tr' gets the untranslated check (English-stopword list is
+// EN→TR specific). Other languages only get checks 2 & 3.
+function detectBadTranslation(srtText, { targetLang = 'tr' } = {}) {
+  if (typeof srtText !== 'string' || !srtText.trim()) {
+    return { bad: false, reason: 'empty_input' }
+  }
+
+  let blocks
+  try {
+    blocks = parseSrt(srtText)
+  } catch (_) {
+    return { bad: false, reason: 'parse_error' }
+  }
+
+  if (blocks.length === 0) return { bad: false, reason: 'no_blocks' }
+
+  // --- Check 3: Mostly-empty ---
+  const nonEmptyCount = blocks.filter(b => String(b.text || '').trim().length > 0).length
+  if (nonEmptyCount / blocks.length < 0.5) {
+    return { bad: true, reason: `mostly_empty: ${nonEmptyCount}/${blocks.length} cues have content` }
+  }
+
+  // --- Check 2: Repetition hallucination ---
+  // Count the longest run of consecutive identical non-empty cue texts.
+  let maxRun = 1
+  let currentRun = 1
+  let lastText = null
+  for (const b of blocks) {
+    const t = String(b.text || '').trim()
+    if (!t) { currentRun = 0; lastText = null; continue }
+    if (t === lastText) {
+      currentRun++
+      if (currentRun > maxRun) maxRun = currentRun
+    } else {
+      currentRun = 1
+      lastText = t
+    }
+  }
+  if (maxRun > 30) {
+    return { bad: true, reason: `repetition_hallucination: same cue text repeated ${maxRun}x consecutively` }
+  }
+
+  // --- Check 1: Mostly-untranslated (EN→TR only) ---
+  // Only applies when the target lang is Turkish — the stopword list is English-
+  // specific, and we don't want to fire it on other target languages.
+  if (targetLang === 'tr') {
+    // 14 unambiguous English stopwords that will never appear as Turkish words.
+    // Deliberately short list — we require ≥4 DISTINCT ones per cue, so a cue
+    // like "Yes, I am fine" only hits 3 (yes/i/am) and is not flagged. Cues that
+    // are ENTIRELY English hit 5+. Turkish sentences can't accidentally satisfy
+    // this because Turkish has completely different connectives.
+    const EN_STOPS = new Set([
+      'the', 'and', 'you', 'is', 'of', 'to', 'it', 'in',
+      'that', 'was', 'he', 'she', 'they', 'we',
+    ])
+    // Sample up to 200 cues (enough signal, avoids O(n) on huge subs)
+    const sample = blocks.length > 200
+      ? blocks.filter((_, i) => i % Math.ceil(blocks.length / 200) === 0).slice(0, 200)
+      : blocks
+
+    let englishCueCount = 0
+    let turkishCharTotal = 0
+    const TR_LETTERS = /[çşğıİöü]/g
+
+    for (const b of sample) {
+      const text = String(b.text || '').trim().toLowerCase()
+      if (!text) continue
+
+      // Count Turkish-specific letters in this cue
+      const trMatches = text.match(TR_LETTERS)
+      turkishCharTotal += trMatches ? trMatches.length : 0
+
+      // Count distinct English stopwords in this cue
+      const words = text.split(/\W+/).filter(Boolean)
+      const distinctStops = new Set(words.filter(w => EN_STOPS.has(w)))
+      if (distinctStops.size >= 4) englishCueCount++
+    }
+
+    const sampleNonEmpty = sample.filter(b => String(b.text || '').trim().length > 0).length
+    if (sampleNonEmpty > 0) {
+      const englishRatio = englishCueCount / sampleNonEmpty
+      // Require BOTH: >60% of cues look English AND near-zero Turkish chars (≤3
+      // total in the whole sample — a legitimate TR sub can't score this low).
+      if (englishRatio > 0.60 && turkishCharTotal <= 3) {
+        return {
+          bad: true,
+          reason: `mostly_untranslated: ${Math.round(englishRatio * 100)}% of cues appear English, turkishChars=${turkishCharTotal}`,
+        }
+      }
+    }
+  }
+
+  return { bad: false, reason: 'ok' }
+}
+
 module.exports = {
   parseSrt,
   rebuildSrt,
@@ -399,6 +524,7 @@ module.exports = {
   isGarbledSrt,
   convertAssToSrt,
   isAssOrSsa,
+  detectBadTranslation,
   // exposed for tests
   _internal: { normalizeNewlines, stripBom, normalizeTime, BOM, assTimeToSrtTime, srtTimeToMs, msToSrtTime },
 }

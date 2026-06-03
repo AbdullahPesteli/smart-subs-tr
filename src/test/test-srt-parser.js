@@ -1,7 +1,7 @@
 'use strict'
 
 const assert = require('assert')
-const { parseSrt, rebuildSrt } = require('../srt-parser')
+const { parseSrt, rebuildSrt, detectBadTranslation } = require('../srt-parser')
 
 const SAMPLE_SRT = `﻿1
 00:00:01,000 --> 00:00:03,500
@@ -186,6 +186,122 @@ function test_is_garbled_srt() {
   console.log('  ✓ detects codepage-garbled (Arabic/bidi soup), clean TR passes')
 }
 
+// Helper: build a minimal SRT string from an array of cue text strings
+function makeSrt(cues) {
+  return cues.map((text, i) => [
+    String(i + 1),
+    `00:0${Math.floor(i / 10)}:${String(i % 60).padStart(2, '0')},000 --> 00:0${Math.floor(i / 10)}:${String((i % 60) + 1).padStart(2, '0')},000`,
+    text,
+    '',
+  ].join('\n')).join('\n')
+}
+
+function test_detectBadTranslation_real_turkish_sub() {
+  // A proper Turkish sub — Turkish letters everywhere, no English stopwords dominating
+  const turkishCues = [
+    'Merhaba, nasılsın?',
+    'Bugün hava çok güzel.',
+    'Şimdi ne yapacağız?',
+    'İstanbul çok büyük bir şehir.',
+    'Seni görüyorum, ama bilmiyorum neden buraya geldin.',
+    'Ğ harfi Türkçede çok kullanılır.',
+    'Öğretmen öğrencilere soru sordu.',
+    'Üniversitede güzel arkadaşlar edindim.',
+    'Çalışmak önemlidir ama dinlenmek de gereklidir.',
+    'Kış mevsiminde kar yağıyor.',
+    'Film çok güzeldi, beğendim.',
+    'Yarın erken kalkmalıyım.',
+    "Geçen hafta İzmir'e gittim.",
+    'Seninle konuşmak istiyorum.',
+    'Kapıyı açar mısın lütfen?',
+  ]
+  const srt = makeSrt(turkishCues)
+  const result = detectBadTranslation(srt, { targetLang: 'tr' })
+  assert.strictEqual(result.bad, false, `real Turkish sub should NOT be flagged — got: ${result.reason}`)
+  console.log('  ✓ real Turkish sub → bad:false')
+}
+
+function test_detectBadTranslation_turkish_with_english_names() {
+  // Turkish dialogue with English proper nouns / brand names — must NOT be flagged
+  const cues = [
+    'Walter, bunu yapmamalıydın.',
+    'Jesse senin için endişeleniyor.',
+    'Breaking Bad çok iyi bir dizi.',
+    'iPhone aldım geçen ay.',
+    "Netflix'te yeni bir dizi var.",
+    'John bugün gelecek mi?',
+    'Mike nerede şimdi?',
+    'Los Angeles çok büyük bir şehir.',
+    'Hank bu işi çözecek.',
+    'Evet, bunu biliyorum.',
+    'Hayır, gitme oraya.',
+    'Sana söylemiştim zaten.',
+    'Ne düşünüyorsun bu konuda?',
+    'Tamam, anlıyorum.',
+    'Gel buraya lütfen.',
+  ]
+  const srt = makeSrt(cues)
+  const result = detectBadTranslation(srt, { targetLang: 'tr' })
+  assert.strictEqual(result.bad, false, `TR sub with English names should NOT be flagged — got: ${result.reason}`)
+  console.log('  ✓ Turkish sub with English proper nouns → bad:false (no false positive)')
+}
+
+function test_detectBadTranslation_all_english_sub() {
+  // A fully English subtitle served as "Turkish" — should be caught
+  const englishCues = Array.from({ length: 40 }, (_, i) => [
+    'You know that is the truth.',
+    'And I think we all agree to that.',
+    'It is what it is, you know.',
+    'They said it was fine and to go.',
+    'She told him it was in the box.',
+  ][i % 5])
+  const srt = makeSrt(englishCues)
+  const result = detectBadTranslation(srt, { targetLang: 'tr' })
+  assert.strictEqual(result.bad, true, `all-English sub should be flagged as untranslated`)
+  assert.ok(result.reason.includes('untranslated') || result.reason.includes('English'),
+    `reason should mention untranslated: ${result.reason}`)
+  console.log('  ✓ all-English sub → bad:true (mostly_untranslated)')
+}
+
+function test_detectBadTranslation_repetition_hallucination() {
+  // Same cue text repeated >30 times consecutively
+  const repetitiveCues = Array.from({ length: 50 }, () => 'Devam ediyorum, bir dakika.')
+  const srt = makeSrt(repetitiveCues)
+  const result = detectBadTranslation(srt, { targetLang: 'tr' })
+  assert.strictEqual(result.bad, true, `repetition hallucination (50x same cue) should be flagged`)
+  assert.ok(result.reason.includes('repetition'), `reason should mention repetition: ${result.reason}`)
+  console.log('  ✓ 50x repeated cue → bad:true (repetition_hallucination)')
+}
+
+function test_detectBadTranslation_repetition_under_threshold() {
+  // 28 consecutive repeats — just under threshold of 30, must NOT be flagged
+  // (e.g. a song's refrain repeated many times is legitimate)
+  const cues = Array.from({ length: 28 }, () => 'Seni seviyorum.')
+  cues.push('Bu şarkının sonu.')
+  const srt = makeSrt(cues)
+  const result = detectBadTranslation(srt, { targetLang: 'tr' })
+  assert.strictEqual(result.bad, false, `28 repeats should NOT be flagged (threshold is >30) — got: ${result.reason}`)
+  console.log('  ✓ 28x repeated cue (under threshold) → bad:false')
+}
+
+function test_detectBadTranslation_mostly_empty() {
+  // >50% empty cues
+  const cues = Array.from({ length: 20 }, (_, i) => i % 4 === 0 ? 'Merhaba.' : '')
+  const srt = makeSrt(cues)
+  const result = detectBadTranslation(srt, { targetLang: 'tr' })
+  assert.strictEqual(result.bad, true, `mostly-empty sub should be flagged`)
+  assert.ok(result.reason.includes('empty'), `reason should mention empty: ${result.reason}`)
+  console.log('  ✓ mostly-empty cues → bad:true (mostly_empty)')
+}
+
+function test_detectBadTranslation_safe_on_empty_input() {
+  // Edge cases — must not throw
+  assert.strictEqual(detectBadTranslation('').bad, false, 'empty string → bad:false')
+  assert.strictEqual(detectBadTranslation(null).bad, false, 'null → bad:false')
+  assert.strictEqual(detectBadTranslation(undefined).bad, false, 'undefined → bad:false')
+  console.log('  ✓ empty/null/undefined input → bad:false (no throw)')
+}
+
 console.log('Running srt-parser tests...')
 test_parse_basic()
 test_preserves_html_tags()
@@ -202,4 +318,12 @@ test_ass_curly_brace_and_zero_dur()
 test_ass_consecutive_dedup()
 test_strip_ass_override_in_srt()
 test_is_garbled_srt()
+// #73 detectBadTranslation tests
+test_detectBadTranslation_real_turkish_sub()
+test_detectBadTranslation_turkish_with_english_names()
+test_detectBadTranslation_all_english_sub()
+test_detectBadTranslation_repetition_hallucination()
+test_detectBadTranslation_repetition_under_threshold()
+test_detectBadTranslation_mostly_empty()
+test_detectBadTranslation_safe_on_empty_input()
 console.log('All srt-parser tests passed.')

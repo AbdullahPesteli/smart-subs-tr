@@ -1,7 +1,7 @@
 'use strict'
 
 const crypto = require('crypto')
-const { parseSrt, rebuildSrt, repairTimingQC, stripDisplayTags, convertAssToSrt, repairTurkishMojibake, isGarbledSrt } = require('./srt-parser')
+const { parseSrt, rebuildSrt, repairTimingQC, stripDisplayTags, convertAssToSrt, repairTurkishMojibake, isGarbledSrt, detectBadTranslation } = require('./srt-parser')
 const translationDispatcher = require('./translation')
 const subtitleDispatcher = require('./subtitle')
 const streamSourceDispatcher = require('./stream-source')
@@ -1559,6 +1559,19 @@ async function tryExtractFromCandidate(
       log('EMBED_TX_EMPTY', 'translation produced no usable text — not caching empty')
       return { ok: false, reason: 'tx_empty' }
     }
+    // #73 Auto-QC: treat a clearly-bad translation (untranslated, hallucination
+    // loop, mostly-empty) the same as _partialFailure — don't cache as final so
+    // the next request retries. Wrapped in try/catch: detection must never break
+    // subtitle delivery on its own; default is to cache (safe = today's behavior).
+    try {
+      const _badCheck = detectBadTranslation(outSrt, { targetLang })
+      if (_badCheck.bad) {
+        log('EMBED_TX_BAD_QUALITY', `Auto-QC flagged — ${_badCheck.reason} — NOT caching embed as final`)
+        return { ok: false, reason: 'tx_bad_quality', detail: _badCheck.reason }
+      }
+    } catch (_qcErr) {
+      log('EMBED_TX_QC_ERR', `detectBadTranslation threw: ${_qcErr?.message} — proceeding to cache`)
+    }
     // Embedded extraction is its own "source" — store it as such so the
     // EMBED_CACHE_HIT label says "Türkçe (AI · embedded)" without needing
     // the suffix= shim. Track codec too (subrip/ass/etc) for diagnostics.
@@ -1806,6 +1819,16 @@ async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, source
     if (!translatedClean.length || translatedClean.every(b => !String(b.text || '').trim())) {
       log('HYBRID_EMBED_TX_EMPTY', 'translation produced no usable text — not caching empty')
       return { ok: false, reason: 'tx_empty' }
+    }
+    // #73 Auto-QC: don't cache a clearly-bad translation as final.
+    try {
+      const _badCheck = detectBadTranslation(outSrt, { targetLang })
+      if (_badCheck.bad) {
+        log('HYBRID_EMBED_TX_BAD_QUALITY', `Auto-QC flagged — ${_badCheck.reason} — NOT caching hybrid embed as final`)
+        return { ok: false, reason: 'tx_bad_quality', detail: _badCheck.reason }
+      }
+    } catch (_qcErr) {
+      log('HYBRID_EMBED_TX_QC_ERR', `detectBadTranslation threw: ${_qcErr?.message} — proceeding to cache`)
     }
 
     // Step 5: Cache per-imdb + cross-user (so future requests for the
@@ -3577,6 +3600,10 @@ function buildAddonForConfig(userConfig) {
       }
       const _glossaryHeader = _glossary.buildGlossaryHeader(_glossaryTerms)
       if (_glossaryHeader) log('GLOSSARY_INJECT', `${_glossaryTerms.length} terms for ${parsed.imdbId}`)
+      // NOTE: concurrent same-key requests are already de-duped by the
+      // per-config `inflight` Map (see ~line 2940) — the whole handler promise
+      // is shared, so a second request joins instead of re-translating. No extra
+      // translation-level coalescing layer needed here.
       const translatedRaw = await tx.translateBlocks(blocks, (done, total) => {
         if (done === total || done % 5 === 0) log('TRANSLATING', `${done}/${total} batches (src=${actualSourceLang})`)
       }, onPartial, _glossaryHeader)
@@ -3685,6 +3712,37 @@ function buildAddonForConfig(userConfig) {
           kind: 'AI',
           source: labelSource,
         }
+      }
+
+      // #73 Auto-QC: if the "healthy" translation is clearly bad (untranslated,
+      // repetition hallucination, mostly-empty), treat it like _partialFailure —
+      // serve it for THIS request via a 1h temp tag but do NOT write to the
+      // canonical cacheTag so the next request retries.  Wrapped in try/catch so
+      // a detection bug can NEVER withhold a subtitle (fail-open = serve it).
+      try {
+        const _badCheck = detectBadTranslation(outSrt, { targetLang })
+        if (_badCheck.bad) {
+          partialFinalized = true
+          try { await partialSaveChain; await cache.deleteFromCache(canonicalId, targetLang, cacheTag) } catch (_) {}
+          log('AI_TX_BAD_QUALITY',
+            `Auto-QC: ${_badCheck.reason} — NOT caching as final; next request will retry`)
+          try {
+            require('./error-log').recordWarning('translation',
+              `Bad-quality translation for ${canonicalId}: ${_badCheck.reason}`,
+              { canonicalId, reason: _badCheck.reason })
+          } catch (_) {}
+          const tempTag = cacheTag + '_badqc_' + Date.now()
+          await cache.writeToCache(canonicalId, targetLang, outSrt, tempTag,
+            { kind: 'AI', source: labelSource, partial: true, sourceLang: actualSourceLang },
+            { ttlSeconds: 3600 })
+          return {
+            url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, tempTag),
+            kind: 'AI',
+            source: labelSource,
+          }
+        }
+      } catch (_qcErr) {
+        log('AI_TX_QC_ERR', `detectBadTranslation threw: ${_qcErr?.message} — proceeding to cache normally`)
       }
 
       // Healthy translation — cache it for future requests, with provider
@@ -4086,7 +4144,7 @@ function buildAddonForConfig(userConfig) {
 // after the response is sent. AIO Subtitle PRO ergonomics.
 async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, userConfig, log, getSubtitle, getTranslation, cacheTag }) {
   const cache = require('./cache')
-  const { parseSrt, rebuildSrt, repairTimingQC, stripDisplayTags, convertAssToSrt, repairTurkishMojibake, isGarbledSrt } = require('./srt-parser')
+  const { parseSrt, rebuildSrt, repairTimingQC, stripDisplayTags, convertAssToSrt, repairTurkishMojibake, isGarbledSrt, detectBadTranslation } = require('./srt-parser')
   const nextEpisode = parsed.episode + 1
   const nextCanonicalId = `${parsed.imdbId}:${parsed.season}:${nextEpisode}`
   // Already cached? skip silently.
