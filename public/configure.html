@@ -1394,8 +1394,8 @@
           <div class="row grid-2">
             <div>
               <label class="label" style="font-size: 12px;">Embed Max GB</label>
-              <input class="input" type="number" id="embedMaxGB" min="0.5" max="10" step="0.5" value="4">
-              <div class="hint">Bu boyutun üstündeki MKV'leri atla (0.5–10 GB). Default <strong>4GB</strong> — anime BD-1080p HEVC encode'ları (OZR/Tigole-class, 2-3.5GB/episode), modern WEB-DL ve film batch'lerinin tamamını yakalar. UHD REMUX (10-80GB) için yükselt — ama 10dk extraction timeout'una takılabilir. Memory yok sorun, time bottleneck.</div>
+              <input class="input" type="number" id="embedMaxGB" min="0.5" max="50" step="0.5" value="4">
+              <div class="hint">Bu boyutun üstündeki MKV'leri atla (0.5–50 GB). Default <strong>4GB</strong> — anime BD-1080p HEVC encode'ları (OZR/Tigole-class, 2-3.5GB/episode), modern WEB-DL ve film batch'lerinin tamamını yakalar. Senin 6.9GB dosyaların için <strong>7+</strong> yaz. UHD REMUX (10-80GB) için daha da yükselt — ama 10dk extraction timeout'una takılabilir (bellek değil, indirme hızı darboğaz). Aralık dışı bir sayı (örn. 20'yi eskiden) 4'e dönerdi; artık 50'ye kadar kabul.</div>
             </div>
             <div>
               <label class="label" style="font-size: 12px;">Smart-Skip Variants</label>
@@ -3161,12 +3161,12 @@ const emgInput = document.getElementById('embedMaxGB')
 if (emgInput) {
   emgInput.addEventListener('input', e => {
     const v = parseFloat(e.target.value)
-    state.embedMaxGB = (Number.isFinite(v) && v >= 0.5 && v <= 10) ? v : 4
+    state.embedMaxGB = (Number.isFinite(v) && v >= 0.5 && v <= 50) ? v : 4
     saveState()
   })
   emgInput.addEventListener('blur', e => {
     const v = parseFloat(e.target.value)
-    state.embedMaxGB = (Number.isFinite(v) && v >= 0.5 && v <= 10) ? v : 4
+    state.embedMaxGB = (Number.isFinite(v) && v >= 0.5 && v <= 50) ? v : 4
     e.target.value = state.embedMaxGB
     saveState()
   })
@@ -3316,7 +3316,7 @@ function projectStateToBackend() {
     mismatchRetries: state.mismatchRetries,
     smartSkipTranslation: state.smartSkipTranslation !== false,
     smartSkipVariants: Math.max(1, Math.min(10, Number(state.smartSkipVariants) || 5)),
-    embedMaxGB: Math.max(0.5, Math.min(10, Number(state.embedMaxGB) || 4)),
+    embedMaxGB: Math.max(0.5, Math.min(50, Number(state.embedMaxGB) || 4)),
     releaseMatchStrict: !!state.releaseMatchStrict,
     singleBatchMode: !!state.singleBatchMode,
     autoPrewarmNext: state.autoPrewarmNext !== false,

@@ -505,17 +505,19 @@ const EMBED_CACHE_SUFFIX = '_embedded'
 //   - Memory headroom remains huge — Render free tier is 512MB, parser
 //     uses ~50MB even on 60GB files (would just time out long before OOM).
 //
-// User can opt-in to 0.5–10 GB via configure UI (embedMaxGB). 10 GB is
-// the hard ceiling because extraction times start to consistently exceed
-// 10min when bandwidth dips below 25 MB/s.
+// User can opt-in to 0.5–50 GB via configure UI (embedMaxGB). Above ~10 GB
+// extraction often exceeds the 10min timeout when bandwidth dips below
+// 25 MB/s — but that's a timeout (→ visible placeholder), not OOM (the
+// parser streams), so the ceiling is the user's call, not a hard safety limit.
 //
 // Above this, runEmbedExtraction returns { ok:false, reason:'too_large',
 // fileSize } so the caller can surface a visible "MKV too large" entry
 // in the picker instead of silently disappearing.
 const DEFAULT_EMBED_MAX_BYTES = 4 * 1024 * 1024 * 1024  // 4 GB
+const EMBED_MAX_CONFIGURABLE_GB = 50  // ceiling the configure UI accepts
 function getEmbedMaxBytes(userConfig) {
   const gb = Number(userConfig?.embedMaxGB)
-  if (Number.isFinite(gb) && gb >= 0.5 && gb <= 10) {
+  if (Number.isFinite(gb) && gb >= 0.5 && gb <= EMBED_MAX_CONFIGURABLE_GB) {
     return Math.floor(gb * 1024 * 1024 * 1024)
   }
   return DEFAULT_EMBED_MAX_BYTES
@@ -1444,10 +1446,10 @@ async function tryExtractFromCandidate(
       // Situation-aware advice — respond to the ACTUAL gap, not a canned line:
       //   • file still fits under the 10GB hard max → tell them the EXACT cap
       //     to set (smallest 0.5 step that covers it).
-      //   • file beyond 10GB → raising won't help (and would be slow on free
-      //     hosts) → steer to a smaller release instead.
-      // EMBED_MAX_HARD_GB mirrors the configure UI's max=10.
-      const EMBED_MAX_HARD_GB = 10
+      //   • file beyond the ceiling → raising won't help (and would be slow on
+      //     free hosts → likely times out) → steer to a smaller release instead.
+      // EMBED_MAX_HARD_GB mirrors the configure UI's max (EMBED_MAX_CONFIGURABLE_GB).
+      const EMBED_MAX_HARD_GB = EMBED_MAX_CONFIGURABLE_GB
       const fitGb = Math.min(EMBED_MAX_HARD_GB, Math.ceil(fileSize / 1024 / 1024 / 1024 * 2) / 2)
       const advice = fileSize <= EMBED_MAX_HARD_GB * 1024 * 1024 * 1024
         ? `limiti ${fitGb}GB yap`

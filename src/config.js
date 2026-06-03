@@ -91,7 +91,8 @@ const DEFAULTS = Object.freeze({
   // anime BD-1080p HEVC encodes (OZR/Tigole-class, 2-3.5GB/episode) plus
   // most modern WEB-DL/BluRay TV episodes and films. UHD REMUX (10-80GB)
   // is explicitly out of scope — would always exceed extraction timeout.
-  // Range: 0.5 – 10.0 GB. Default: 4 GB.
+  // Range: 0.5 – 50 GB (user-raisable; large files just risk the extraction
+  // timeout, not OOM — the matroska parser streams). Default: 4 GB.
   embedMaxGB: 4,
 
   // Stream-source provider preferences. Dispatcher tries enabled sources
