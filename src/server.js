@@ -1662,18 +1662,19 @@ app.use('/cache', (req, res, next) => {
     if (srt == null || (meta && meta.partial === true)) {
       let aborted = false
       req.on('close', () => { aborted = true })
-      // SHORT hold (4s) — user feedback: the old 45s silent hold meant they
-      // never saw a status while waiting (the real sub just appeared after a
-      // long blank). They explicitly want the status visible FROM THE START.
-      // Already-cached content is served BEFORE this loop (instant). For
-      // not-yet-ready content we now hold only briefly — long enough to catch a
-      // near-ready / prewarmed result in-place — then fall through to the
-      // visible status placeholder so the user immediately sees "⏳ çevriliyor".
-      // Trade-off (KSPlayer caches a cue'd sub and won't auto-refresh): a slow
-      // translation shows the status, and the user re-opens the subtitle once
-      // when it's ready. Env-overridable (LONG_POLL_TIMEOUT_MS) to dial the
-      // info-vs-auto-delivery balance without a redeploy.
-      const LONG_POLL_TIMEOUT_MS = Number(process.env.LONG_POLL_TIMEOUT_MS) || 4000
+      // Hold the response up to LONG_POLL_TIMEOUT_MS so the FULL translation can
+      // land and be delivered on THIS single fetch — KSPlayer/Omni caches a cue'd
+      // subtitle and won't auto-refresh, so holding-until-ready is the only clean
+      // way to make the real sub appear in place (no manual kapat-aç).
+      //
+      // History: a 4s hold was tried to show the status "from the start", but on
+      // Omni that cached either the placeholder or a half-finished PARTIAL and the
+      // real subtitle never replaced it → flickering status + subtitles only for
+      // the first few minutes (user report). Reverted to the longer hold: the
+      // player shows its OWN loading indicator during the wait, then the full
+      // subtitle appears. 45s is safely under KSPlayer's 60s request timeout.
+      // Env-overridable (LONG_POLL_TIMEOUT_MS) without a redeploy.
+      const LONG_POLL_TIMEOUT_MS = Number(process.env.LONG_POLL_TIMEOUT_MS) || 45000
       const POLL_INTERVAL_MS = 500
       const deadline = Date.now() + LONG_POLL_TIMEOUT_MS
       while (Date.now() < deadline && !aborted) {
@@ -1688,10 +1689,15 @@ app.use('/cache', (req, res, next) => {
         console.log(`[LONG_POLL] ${filename}: ${meta && meta.partial ? 'partial' : 'final'} after wait`)
       }
     }
-    if (srt == null) {
-      // Cache miss (or long-poll timed out with no content) → placeholder. The
-      // partial-delivery system may fill the key between requests; a re-open
-      // picks up whatever has landed by then.
+    if (srt == null || (meta && meta.partial === true)) {
+      // Cache miss, OR the long-poll timed out with only a PARTIAL translation
+      // (the first N cues). Do NOT serve the partial — on Omni it gets cached as
+      // the final, so the user sees subtitles for only the first few minutes then
+      // nothing, flickering against the status (user report: "dk 3-4 arası var,
+      // gerisi yok"). Serve the consistent full-timeline status placeholder
+      // instead; the next open (or a kapat-aç once the FULL lands) delivers the
+      // complete subtitle. The partial-delivery system still fills the key in the
+      // background so that re-open is instant.
       res.setHeader('Access-Control-Allow-Origin', '*')
       res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8')
       res.setHeader('Cache-Control', 'no-store')
