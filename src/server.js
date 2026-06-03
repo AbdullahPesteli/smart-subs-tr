@@ -1441,7 +1441,22 @@ async function subtitleHandler(req, res) {
     errorLog.recordWarning('config',
       `Subtitle request rejected — ${err.message}. User should re-install from /configure to refresh token.`,
       { path: req.path })
-    return res.json({ subtitles: [], err: 'token_expired', recover: 'Re-install your addon at /configure to refresh' })
+    // VISIBLE placeholder (not a silent empty tab) + short cache so a refreshed
+    // token self-heals on the next open instead of being frozen for 24h.
+    const base = publicBaseFromReq(req).replace(/\/+$/, '')
+    const cb = Date.now()
+    const cleanId = String(req.params.id || 'x').replace(/[^a-zA-Z0-9]+/g, '_')
+    const phLabel = '🔒 Submarine: Token süresi doldu — configure\'dan yeniden kur'
+    return res.json({
+      subtitles: [{
+        id: `smartsubs-status-token_expired-${cleanId}-${cb}`,
+        url: `${base}/placeholder/token_expired/${cb}.srt`,
+        lang: 'tur', label: phLabel, name: phLabel,
+      }],
+      cacheMaxAge: 60,
+      err: 'token_expired',
+      recover: 'Re-install your addon at /configure to refresh',
+    })
   }
 
   const addon = getAddonForConfig(cfg)
@@ -1519,7 +1534,25 @@ async function subtitleHandler(req, res) {
     errorLog.recordError('subtitle-handler', err, {
       type: req.params.type, id: rawId,
     })
-    res.json({ subtitles: [] })
+    // Never a silent empty tab — surface a visible, 60s-cached placeholder so a
+    // transient handler error self-heals on the next open.
+    try {
+      const base = publicBaseFromReq(req).replace(/\/+$/, '')
+      const cb = Date.now()
+      const cleanId = String(rawId || req.params.id || 'x').replace(/[^a-zA-Z0-9]+/g, '_')
+      const phLabel = 'ℹ️ Submarine: geçici bir hata oldu — birazdan tekrar aç'
+      res.json({
+        subtitles: [{
+          id: `smartsubs-status-error-${cleanId}-${cb}`,
+          url: `${base}/placeholder/no_source/${cb}.srt`,
+          lang: 'tur', label: phLabel, name: phLabel,
+        }],
+        cacheMaxAge: 60,
+        err: 'handler_error',
+      })
+    } catch (_) {
+      res.json({ subtitles: [], cacheMaxAge: 60 })
+    }
   }
 }
 
@@ -1635,8 +1668,17 @@ app.use('/cache', (req, res, next) => {
       const idLabel = isEmbed
         ? '▶ Submarine — senin dosyandan (tam sync)'
         : '▶ Submarine — Türkçe çeviri'
-      const labelCue = `0\n00:00:00,000 --> 00:00:02,000\n${idLabel}\n\n`
-      out = '﻿' + labelCue + body
+      // Renumber every existing cue +1 so the prepended identity label is cue #1
+      // and the sequence stays monotonic (1,2,3…). SRT indices MUST start at 1 —
+      // KSPlayer/Omni (our target) and other strict parsers DROP a "0"-indexed
+      // cue, which would make the identity label silently invisible (audit
+      // 2026-06-03). The regex only rewrites a digits-line immediately followed
+      // by an SRT timecode line (the cue-index position) — never subtitle text.
+      const shifted = body.replace(
+        /(^|\n)(\d+)(\r?\n\d{2}:\d{2}:\d{2}[,.]\d{3}\s*-->)/g,
+        (_m, pre, num, post) => `${pre}${parseInt(num, 10) + 1}${post}`)
+      const labelCue = `1\n00:00:00,000 --> 00:00:02,000\n${idLabel}\n\n`
+      out = '﻿' + labelCue + shifted
     }
     // Diagnosability: log /cache hits so future debugging can answer "did the
     // client actually refetch?" without guessing (we hit this gap repeatedly).
