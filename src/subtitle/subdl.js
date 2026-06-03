@@ -60,7 +60,7 @@ async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang,
     api_key: apiKey,
     imdb_id: imdbId,
     languages: langCode,
-    subs_per_page: '5',
+    subs_per_page: '30',
   })
 
   // Hash-based perfect-sync lookup — SubDL also indexes by OpenSubtitles

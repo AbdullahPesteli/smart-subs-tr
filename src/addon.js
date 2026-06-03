@@ -3643,9 +3643,16 @@ function buildAddonForConfig(userConfig) {
       // later requests. Each variant's SRT is written by the background task
       // below. MERGE with any variants the primary may already carry (e.g. a
       // future native-TR variant set) rather than clobbering it.
-      const _aiVariants = altSourceSubs.slice(0, 2).map((a, i) => ({
-        tag: cacheTag + '_ai_v' + (i + 1), kind: 'AI', source: a.source,
-      }))
+      // ALWAYS reserve two AI sibling slots (not just for wave1 leftovers): the
+      // background task below may fetch MORE same-language sources via
+      // fetchMultiple after the primary is returned, so the slots must exist on
+      // the primary meta even when altSourceSubs is currently empty. The
+      // cache-hit variants branch (~2784 `if (!variantSrt) continue`) skips any
+      // slot whose content was never written, so reserving empty slots is inert.
+      const _aiVariants = [
+        { tag: cacheTag + '_ai_v1', kind: 'AI', source: 'alt' },
+        { tag: cacheTag + '_ai_v2', kind: 'AI', source: 'alt' },
+      ]
       const _primaryMeta = { kind: 'AI', source: labelSource, sourceLang: actualSourceLang }
       if (_aiVariants.length) {
         _primaryMeta.variants = Array.isArray(_primaryMeta.variants)
@@ -3669,13 +3676,66 @@ function buildAddonForConfig(userConfig) {
       // touch the cross-episode glossary (the primary already owns it for this
       // episode) — see glossary concurrency note below.
       if (_aiVariants.length > 0) {
-        const _altJobs = altSourceSubs.slice(0, 2)
         setImmediate(() => {
+          ;(async () => {
+            // Top-up: wave1/fan-out only kept the leftover hits from the langs we
+            // happened to fetch — for English content that is usually ZERO, so we
+            // end up with a lone "AI ÇEVİRİ". Pull MORE distinct same-language
+            // sources from the cross-provider multi-fetch (pools subsource/wyzie
+            // multi-results + 1 each from the rest) so the reserved _ai_v1/_ai_v2
+            // slots actually get filled. This runs ONLY here — background, AI path,
+            // and only when we don't already have 2 alts — so it adds NO latency to
+            // the primary request and only fires when it can actually help. Never
+            // touches the ready-TR/smart-skip path.
+            if (altSourceSubs.length < 2) {
+              try {
+                const _multi = await getSubtitle().fetchMultiple({
+                  type: parsed.kind, imdbId: resolvedImdbId,
+                  season: parsed.season, episode: parsed.episode,
+                  hideSDH: userConfig.hideSDH !== false,
+                  sourceLang: actualSourceLang,
+                  filenameHint, releaseName,
+                  moviehash: hashRes?.hash || null,
+                  moviebytesize: hashRes?.size || null,
+                  tmdbId: originRes?.tmdbId || null,
+                  totalLimit: 3, perProvider: 2,
+                })
+                // Same text-normalized sha1(16) dedup the AI-alternatives block
+                // already uses: seed with the primary enSrt + everything we kept.
+                const _mc = require('crypto')
+                const _mSha = (s) => _mc.createHash('sha1')
+                  .update(String(s || '').replace(/\r\n/g, '\n').trim()).digest('hex').slice(0, 16)
+                const _mSeen = new Set([_mSha(enSrt.srtText)])
+                for (const a of altSourceSubs) if (a?.srtText) _mSeen.add(_mSha(a.srtText))
+                let _added = 0
+                for (const cand of (Array.isArray(_multi) ? _multi : [])) {
+                  if (altSourceSubs.length >= 2) break
+                  if (!cand?.srtText) continue
+                  const h = _mSha(cand.srtText)
+                  if (_mSeen.has(h)) continue
+                  _mSeen.add(h)
+                  // fetchMultiple returns { srtText, language, source, meta } — tag
+                  // with tryLang so the per-alt dispatcher tuning below matches.
+                  altSourceSubs.push({ ...cand, tryLang: actualSourceLang })
+                  _added++
+                }
+                log('AI_ALT_FETCH', `multi-fetch +${_added} distinct alt(s) (now ${altSourceSubs.length})`)
+              } catch (err) {
+                log('AI_ALT_FETCH_FAIL', `${err.message}`)
+              }
+            }
+            await _runAltTranslations(altSourceSubs.slice(0, 2))
+          })().catch(err => log('AI_ALT_FAIL', `bg: ${err.message}`))
+        })
+        // Translate whatever altSourceSubs ends up containing into _ai_v1/_ai_v2.
+        // Each alt is fully isolated in its own try/catch so one bad source can
+        // never reject the detached background task and crash the process.
+        async function _runAltTranslations(_altJobs) {
           log('AI_ALT_START', `${_altJobs.length} alt translation(s) for ${canonicalId}`)
           for (let i = 0; i < _altJobs.length; i++) {
             const alt = _altJobs[i]
             const altTag = cacheTag + '_ai_v' + (i + 1)
-            ;(async () => {
+            await (async () => {
               try {
                 const altBlocks = parseSrt(convertAssToSrt(alt.srtText)).map(b => ({
                   ...b, text: stripDisplayTags(b.text),
@@ -3711,7 +3771,7 @@ function buildAddonForConfig(userConfig) {
               }
             })()
           }
-        })
+        }
       }
       return {
         url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag),
