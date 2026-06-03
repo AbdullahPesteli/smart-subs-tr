@@ -2147,7 +2147,10 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   // under the single "Turkish" group; the within-group distinguisher is the
   // 2-second in-SRT identity cue the /cache route injects (Omni ignores
   // label/name). DO NOT re-introduce custom-lang / BCP-47 groups for Omni.
-  const langCode3 = baseLang
+  // ⚠️ TEMPORARY CONFIRMATION TEST (2026-06-03): embed re-tagged "MKV" so the user
+  // can witness LIVE that Omni shows an "MKV" group but renders ZERO text. REVERT
+  // to `const langCode3 = baseLang` the moment they confirm.
+  const langCode3 = isEmbed ? 'MKV' : baseLang
 
   // Sanitize source/suffix/kind for the display name — strict subtitle
   // clients (Omni iOS) truncate display strings at colons. So replace
