@@ -1662,18 +1662,16 @@ app.use('/cache', (req, res, next) => {
     if (srt == null || (meta && meta.partial === true)) {
       let aborted = false
       req.on('close', () => { aborted = true })
-      // Hold the response up to LONG_POLL_TIMEOUT_MS so the FULL translation can
-      // land and be delivered on THIS single fetch — KSPlayer/Omni caches a cue'd
-      // subtitle and won't auto-refresh, so holding-until-ready is the only clean
-      // way to make the real sub appear in place (no manual kapat-aç).
-      //
-      // History: a 4s hold was tried to show the status "from the start", but on
-      // Omni that cached either the placeholder or a half-finished PARTIAL and the
-      // real subtitle never replaced it → flickering status + subtitles only for
-      // the first few minutes (user report). Reverted to the longer hold: the
-      // player shows its OWN loading indicator during the wait, then the full
-      // subtitle appears. 45s is safely under KSPlayer's 60s request timeout.
-      // Env-overridable (LONG_POLL_TIMEOUT_MS) without a redeploy.
+      // PROGRESSIVE delivery (user explicitly asked for this): hold until the
+      // FIRST content exists — a PARTIAL (first ~2-3 min of translated cues,
+      // ≥PARTIAL_MIN_CUES) OR the FINAL — then serve it immediately so the user
+      // starts watching fast. The partial is served no-store; as playback passes
+      // the loaded cues, KSPlayer re-fetches and gets the GROWING partial (the
+      // background translation keeps extending it) until the full subtitle is in
+      // place. User report: "ilk 2-3 dk verdi, ben izlerken güncelledi" — that's
+      // exactly this loop. 45s is the MAX wait for the first content (first
+      // partials usually land in ~5-10s); safely under KSPlayer's 60s timeout.
+      // Env-overridable (LONG_POLL_TIMEOUT_MS).
       const LONG_POLL_TIMEOUT_MS = Number(process.env.LONG_POLL_TIMEOUT_MS) || 45000
       const POLL_INTERVAL_MS = 500
       const deadline = Date.now() + LONG_POLL_TIMEOUT_MS
@@ -1682,22 +1680,18 @@ app.use('/cache', (req, res, next) => {
         if (aborted) { try { res.end() } catch (_) {} return }
         srt = await cacheMod.readByFilename(filename).catch(() => null)
         meta = srt != null ? await cacheMod.readMetaByFilename(filename).catch(() => null) : null
-        if (srt != null && !(meta && meta.partial === true)) break  // FINAL landed
+        if (srt != null) break  // first content (partial OR final) → serve it now
       }
       if (aborted) { try { res.end() } catch (_) {} return }
       if (srt != null) {
         console.log(`[LONG_POLL] ${filename}: ${meta && meta.partial ? 'partial' : 'final'} after wait`)
       }
     }
-    if (srt == null || (meta && meta.partial === true)) {
-      // Cache miss, OR the long-poll timed out with only a PARTIAL translation
-      // (the first N cues). Do NOT serve the partial — on Omni it gets cached as
-      // the final, so the user sees subtitles for only the first few minutes then
-      // nothing, flickering against the status (user report: "dk 3-4 arası var,
-      // gerisi yok"). Serve the consistent full-timeline status placeholder
-      // instead; the next open (or a kapat-aç once the FULL lands) delivers the
-      // complete subtitle. The partial-delivery system still fills the key in the
-      // background so that re-open is instant.
+    if (srt == null) {
+      // Truly nothing cached yet (not even a partial) after the wait → status
+      // placeholder. A PARTIAL, if present, is served (progressive delivery — see
+      // the loop above): the player picks up the growing partial as it watches,
+      // then the full. Only the no-content-at-all case lands here.
       res.setHeader('Access-Control-Allow-Origin', '*')
       res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8')
       res.setHeader('Cache-Control', 'no-store')
