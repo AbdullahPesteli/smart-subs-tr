@@ -697,13 +697,13 @@ app.get(['/lab', '/subtitle-lab.html'], (req, res) => {
 const PLACEHOLDER_CUES = {
   translating: [
     { time: 0,  dur: 10, text: '⏳ Submarine: altyazı çevriliyor (~1-2 dk)' },
-    { time: 10, dur: 10, text: '✨ Hazır olunca KENDİ gelecek — beklemen yeter' },
-    { time: 20, dur: 10, text: '(istersen menüden altyazıyı tekrar seç)' },
+    { time: 10, dur: 10, text: '🔄 HAZIR OLUNCA: altyazıyı menüden kapat-aç' },
+    { time: 20, dur: 10, text: '(bir kez tekrar seç → gerçek altyazı gelir)' },
   ],
   extracting: [
     { time: 0,  dur: 10, text: '⏳ Submarine: MKV dosyandan altyazı çıkarılıyor (~2-5 dk)' },
-    { time: 10, dur: 10, text: '✨ Hazır olunca "MKV" grubunda görünecek' },
-    { time: 20, dur: 10, text: '(beklemen yeter — kendi gelecek)' },
+    { time: 10, dur: 10, text: '🔄 HAZIR OLUNCA: altyazıyı menüden kapat-aç' },
+    { time: 20, dur: 10, text: '("MKV" grubunu tekrar seç)' },
   ],
   no_source: [
     { time: 0,  dur: 8, text: '❌ Bu bölüm için altyazı kaynağı bulunamadı' },
