@@ -1662,12 +1662,18 @@ app.use('/cache', (req, res, next) => {
     if (srt == null || (meta && meta.partial === true)) {
       let aborted = false
       req.on('close', () => { aborted = true })
-      // 45s: safely under KSPlayer's 60s URLSession DEFAULT request timeout
-      // (verified in KSPlayer source — it sets no custom timeout and waits for
-      // the full body), with ~15s margin for network/edge. This is the window
-      // in which a subtitle can still appear IN PLACE while the video plays,
-      // with no kapat-aç. Env-overridable so CI/self-tests use a short window.
-      const LONG_POLL_TIMEOUT_MS = Number(process.env.LONG_POLL_TIMEOUT_MS) || 45000
+      // SHORT hold (4s) — user feedback: the old 45s silent hold meant they
+      // never saw a status while waiting (the real sub just appeared after a
+      // long blank). They explicitly want the status visible FROM THE START.
+      // Already-cached content is served BEFORE this loop (instant). For
+      // not-yet-ready content we now hold only briefly — long enough to catch a
+      // near-ready / prewarmed result in-place — then fall through to the
+      // visible status placeholder so the user immediately sees "⏳ çevriliyor".
+      // Trade-off (KSPlayer caches a cue'd sub and won't auto-refresh): a slow
+      // translation shows the status, and the user re-opens the subtitle once
+      // when it's ready. Env-overridable (LONG_POLL_TIMEOUT_MS) to dial the
+      // info-vs-auto-delivery balance without a redeploy.
+      const LONG_POLL_TIMEOUT_MS = Number(process.env.LONG_POLL_TIMEOUT_MS) || 4000
       const POLL_INTERVAL_MS = 500
       const deadline = Date.now() + LONG_POLL_TIMEOUT_MS
       while (Date.now() < deadline && !aborted) {
