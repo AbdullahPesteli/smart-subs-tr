@@ -2952,7 +2952,16 @@ function buildAddonForConfig(userConfig) {
         }
         return { subtitles: entries, cacheMaxAge: 86400 }
       } catch (_) {
-        return { subtitles: [] }
+        // A concurrent request JOINED an in-flight translation that then FAILED
+        // (e.g. the source-discovery pass threw no_source that moment — common
+        // for anime where en/ja providers transiently miss an episode). The
+        // original request gets a visible placeholder from the main catch, but
+        // this join path previously returned an EMPTY list → Stremio renders
+        // NOTHING → the user thinks the addon is broken / "blocked" for that
+        // episode (real report: ep 11 looked dead while ep 9 worked). Surface a
+        // placeholder here too, with a short cache so the next open retries.
+        const phKind = (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token) ? 'no_streams' : 'no_source'
+        return { subtitles: [buildPlaceholderEntry({ canonicalId, targetLang, baseUrl, kind: phKind })], cacheMaxAge: 60 }
       }
     }
 
