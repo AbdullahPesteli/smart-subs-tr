@@ -1,0 +1,3 @@
+# Bundled native binary — treat as binary so git never does EOL/text
+# normalization on it (that would corrupt the ELF and make it un-executable).
+bin/alass-linux64 binary

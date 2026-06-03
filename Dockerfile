@@ -8,6 +8,11 @@ RUN npm install --omit=dev && npm cache clean --force
 # Copy app source
 COPY src ./src
 COPY public ./public
+# Bundled native binaries (alass-linux64 → SRT-to-SRT auto-sync). Statically
+# linked ELF, so it runs on Alpine/musl. Re-assert the exec bit defensively in
+# case the build context didn't preserve it.
+COPY bin ./bin
+RUN chmod +x bin/* 2>/dev/null || true
 
 # Cache + data dirs live inside the container; on Render/Railway you'd mount
 # a persistent volume here if you want cache to survive restarts. Without a

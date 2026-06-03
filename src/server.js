@@ -863,6 +863,22 @@ app.get('/api/health', (req, res) => {
   })
 })
 
+// alass sync self-test — proves the bundled Linux binary actually RUNS and
+// corrects a known +5s offset on THIS host (Render). On a dev mac the binary
+// can't exec (wrong platform) → returns a NO-OP verdict (the safe fallback,
+// delivery never breaks). Read-only, no-auth, no-store. Hit this after a deploy
+// to confirm alass works in prod before trusting the translate-time hook.
+app.get('/api/diag/alass', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Access-Control-Allow-Origin', '*')
+  try {
+    const report = await require('./subtitle/alass').selfTest()
+    res.json({ ok: !!report.aligned_ok, ...report })
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message })
+  }
+})
+
 // DEEPER self-test (vs the cheap /api/health liveness probe). Runs the actual
 // dependency checks that — when broken — make the addon silently return NOTHING
 // for the user. These are the exact failure classes we kept discovering only
