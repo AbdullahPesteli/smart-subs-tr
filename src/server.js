@@ -1659,44 +1659,56 @@ app.use('/cache', (req, res, next) => {
     // cross-user cache being ready BEFORE the user picks. "ready" = content
     // present and meta.partial !== true (a partial is an acceptable fallback at
     // timeout — still better than a placeholder).
+    // HYBRID delivery (user pick: fast→silent-complete, slow→visible-status-then-fill).
+    // We pick the wait by what's cached AT ENTRY — fully stateless, survives restarts.
+    // RESEARCH (2026-06-04, 5 agents, KSPlayer Swift + stremio-core Rust source): a
+    // subtitle URL is loaded ONCE per URL and frozen — KSPlayer never re-fetches the
+    // SAME url. But Omni DOES re-query the subtitle LIST a few seconds in (when the
+    // debrid streamingServer reports videoParams/hash → stremio-core fires
+    // subtitles_update → a FRESH subtitle URL → KSPlayer loads it as a new instance).
+    // That re-query is the only in-place swap channel — so:
+    //   • nothing cached yet (srt==null, catalog) → early/first fetch → SHORT grace:
+    //     if the FINAL lands fast, deliver it clean (no status, no flicker); else drop
+    //     to the visible status placeholder so the user sees progress immediately.
+    //   • a partial already exists → translation has been running, i.e. THIS is the
+    //     videoParams re-query → FULL window so it reliably catches the FINAL and
+    //     swaps the placeholder to the COMPLETE sub in ONE clean reload.
+    //   • embeds have no partials → always FULL window (in-place when <45s, the
+    //     established behavior; prewarm/cross-user cache covers slower ones).
+    let usedShortGrace = false
     if (srt == null || (meta && meta.partial === true)) {
       let aborted = false
       req.on('close', () => { aborted = true })
-      // Hold until the FULL translation lands, then serve it COMPLETE on this one
-      // fetch. RESEARCH (2026-06-04, 5 agents, KSPlayer Swift source + stremio-core
-      // Rust source): KSPlayer/Omni loads a subtitle URL ONCE and FREEZES it — it
-      // NEVER re-fetches to pick up a growing partial (re-fetch only fires for a
-      // fresh instance with empty `parts`), and stremio-core never re-queries the
-      // subtitles list mid-playback (cacheMaxAge / no-store are ignored for that).
-      // So "progressive while watching" is IMPOSSIBLE on this player — the only win
-      // is to deliver the whole sub in the single fetch. Translation is fast
-      // (~12-16s for a ~24-min episode, ~350 cues), comfortably inside this window.
-      // If a long movie doesn't finish in time we fall through and serve whatever
-      // PARTIAL has landed (by timeout it's MOST of the file) so the user still
-      // gets most of it and re-opens once for the tail. 45s is safely under
-      // KSPlayer's 60s URLSession timeout. Env-overridable (LONG_POLL_TIMEOUT_MS).
       const LONG_POLL_TIMEOUT_MS = Number(process.env.LONG_POLL_TIMEOUT_MS) || 45000
+      const HYBRID_FIRST_GRACE_MS = Number(process.env.HYBRID_FIRST_GRACE_MS) || 8000
+      const hadPartialAtEntry = (srt != null && meta && meta.partial === true)
+      // Short grace ONLY for a catalog first-fetch (nothing cached, not an embed).
+      usedShortGrace = !isEmbed && !hadPartialAtEntry
+      const graceMs = usedShortGrace ? HYBRID_FIRST_GRACE_MS : LONG_POLL_TIMEOUT_MS
       const POLL_INTERVAL_MS = 500
-      const deadline = Date.now() + LONG_POLL_TIMEOUT_MS
+      const deadline = Date.now() + graceMs
       while (Date.now() < deadline && !aborted) {
         await new Promise(r => setTimeout(r, POLL_INTERVAL_MS))
         if (aborted) { try { res.end() } catch (_) {} return }
         srt = await cacheMod.readByFilename(filename).catch(() => null)
         meta = srt != null ? await cacheMod.readMetaByFilename(filename).catch(() => null) : null
-        if (srt != null && !(meta && meta.partial === true)) break  // wait for the FINAL — a partial can't auto-update on Omni
+        if (srt != null && !(meta && meta.partial === true)) break  // FINAL ready → deliver clean
       }
       if (aborted) { try { res.end() } catch (_) {} return }
       if (srt != null) {
-        console.log(`[LONG_POLL] ${filename}: ${meta && meta.partial ? 'partial' : 'final'} after wait`)
+        console.log(`[LONG_POLL] ${filename}: ${meta && meta.partial ? 'partial' : 'final'} after ${usedShortGrace ? 'short' : 'long'} wait`)
       }
     }
-    if (srt == null) {
-      // Truly nothing cached yet (not even a partial) after the FULL wait → status
-      // placeholder. If a PARTIAL is present (the FINAL didn't make the 45s window
-      // — a long movie), it's served below instead: by timeout it's MOST of the
-      // file, so the user watches almost all of it and re-opens once for the tail.
-      // The player can't auto-grow it (KSPlayer caches once), hence the re-open.
-      // Only the no-content-at-all case lands here.
+    if (srt == null || (meta && meta.partial === true && usedShortGrace)) {
+      // No FINAL yet after the wait → status placeholder. Two cases land here:
+      //   • srt == null: nothing cached at all.
+      //   • a partial exists AND this was a SHORT-grace (catalog first) fetch: we
+      //     deliberately show the STATUS — not the small early partial — so the user
+      //     sees "çeviri sürüyor" fast; the videoParams re-query (FULL window) then
+      //     swaps it to the COMPLETE sub in one clean reload.
+      // A LONG-grace re-query that STILL has only a partial after the full window (a
+      // very long movie) does NOT land here — it falls through below to serve that
+      // large partial (most of the file) + the "gerisi için KAPAT-AÇ" marker.
       res.setHeader('Access-Control-Allow-Origin', '*')
       res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8')
       res.setHeader('Cache-Control', 'no-store')
