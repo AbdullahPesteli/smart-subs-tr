@@ -1662,16 +1662,19 @@ app.use('/cache', (req, res, next) => {
     if (srt == null || (meta && meta.partial === true)) {
       let aborted = false
       req.on('close', () => { aborted = true })
-      // PROGRESSIVE delivery (user explicitly asked for this): hold until the
-      // FIRST content exists — a PARTIAL (first ~2-3 min of translated cues,
-      // ≥PARTIAL_MIN_CUES) OR the FINAL — then serve it immediately so the user
-      // starts watching fast. The partial is served no-store; as playback passes
-      // the loaded cues, KSPlayer re-fetches and gets the GROWING partial (the
-      // background translation keeps extending it) until the full subtitle is in
-      // place. User report: "ilk 2-3 dk verdi, ben izlerken güncelledi" — that's
-      // exactly this loop. 45s is the MAX wait for the first content (first
-      // partials usually land in ~5-10s); safely under KSPlayer's 60s timeout.
-      // Env-overridable (LONG_POLL_TIMEOUT_MS).
+      // Hold until the FULL translation lands, then serve it COMPLETE on this one
+      // fetch. RESEARCH (2026-06-04, 5 agents, KSPlayer Swift source + stremio-core
+      // Rust source): KSPlayer/Omni loads a subtitle URL ONCE and FREEZES it — it
+      // NEVER re-fetches to pick up a growing partial (re-fetch only fires for a
+      // fresh instance with empty `parts`), and stremio-core never re-queries the
+      // subtitles list mid-playback (cacheMaxAge / no-store are ignored for that).
+      // So "progressive while watching" is IMPOSSIBLE on this player — the only win
+      // is to deliver the whole sub in the single fetch. Translation is fast
+      // (~12-16s for a ~24-min episode, ~350 cues), comfortably inside this window.
+      // If a long movie doesn't finish in time we fall through and serve whatever
+      // PARTIAL has landed (by timeout it's MOST of the file) so the user still
+      // gets most of it and re-opens once for the tail. 45s is safely under
+      // KSPlayer's 60s URLSession timeout. Env-overridable (LONG_POLL_TIMEOUT_MS).
       const LONG_POLL_TIMEOUT_MS = Number(process.env.LONG_POLL_TIMEOUT_MS) || 45000
       const POLL_INTERVAL_MS = 500
       const deadline = Date.now() + LONG_POLL_TIMEOUT_MS
@@ -1680,7 +1683,7 @@ app.use('/cache', (req, res, next) => {
         if (aborted) { try { res.end() } catch (_) {} return }
         srt = await cacheMod.readByFilename(filename).catch(() => null)
         meta = srt != null ? await cacheMod.readMetaByFilename(filename).catch(() => null) : null
-        if (srt != null) break  // first content (partial OR final) → serve it now
+        if (srt != null && !(meta && meta.partial === true)) break  // wait for the FINAL — a partial can't auto-update on Omni
       }
       if (aborted) { try { res.end() } catch (_) {} return }
       if (srt != null) {
@@ -1688,10 +1691,12 @@ app.use('/cache', (req, res, next) => {
       }
     }
     if (srt == null) {
-      // Truly nothing cached yet (not even a partial) after the wait → status
-      // placeholder. A PARTIAL, if present, is served (progressive delivery — see
-      // the loop above): the player picks up the growing partial as it watches,
-      // then the full. Only the no-content-at-all case lands here.
+      // Truly nothing cached yet (not even a partial) after the FULL wait → status
+      // placeholder. If a PARTIAL is present (the FINAL didn't make the 45s window
+      // — a long movie), it's served below instead: by timeout it's MOST of the
+      // file, so the user watches almost all of it and re-opens once for the tail.
+      // The player can't auto-grow it (KSPlayer caches once), hence the re-open.
+      // Only the no-content-at-all case lands here.
       res.setHeader('Access-Control-Allow-Origin', '*')
       res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8')
       res.setHeader('Cache-Control', 'no-store')

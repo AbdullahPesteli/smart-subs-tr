@@ -3582,7 +3582,7 @@ function buildAddonForConfig(userConfig) {
         lastPartialCues = prefix.length
         const cleaned = prefix.map(b => ({ ...b, text: stripDisplayTags(b.text) }))
         const li = cleaned.length - 1
-        cleaned[li] = { ...cleaned[li], text: `${cleaned[li].text}\n⏳ çeviri sürüyor — izledikçe gelecek (takılırsa kapat-aç)` }
+        cleaned[li] = { ...cleaned[li], text: `${cleaned[li].text}\n⏳ çeviri buraya kadar geldi — gerisi için altyazıyı menüden KAPAT-AÇ` }
         const partialSrt = repairTurkishMojibake(rebuildSrt(cleaned))
         partialSaveChain = partialSaveChain
           .then(() => partialFinalized ? null : cache.writeToCache(
