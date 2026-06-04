@@ -3415,7 +3415,14 @@ function buildAddonForConfig(userConfig) {
       // is English (where STAGE 1 already covered the realistic case). For a
       // non-English source lang the wide fan-out is the only path that can find
       // the sub, so don't skip it. (Gap 4 refinement.)
-      const skipWideFanout = originRes && originRes.cinemetaResolved === false && sourceLang === 'en'
+      // NEVER skip the fan-out for ANIME (user report: English-mode found nothing
+      // for some anime while manually switching to Japanese found it). Anime is
+      // exactly where the multi-language fallback matters most — the Japanese
+      // providers (Jimaku/AnimeTosho) index episodes the English/IMDB-based ones
+      // miss. The fail-fast only applies to NON-anime titles Cinemeta doesn't know
+      // (genuinely-nonexistent ids), where the ~13s sweep is wasted.
+      const skipWideFanout = originRes && originRes.cinemetaResolved === false
+        && sourceLang === 'en' && !originRes.isAnime
       if (!enSrt && skipWideFanout) {
         log('FETCH_WIDE_SKIP', `${parsed.imdbId}: Cinemeta unknown title — skipping STAGE 2 wide fan-out (fail-fast)`)
       }
