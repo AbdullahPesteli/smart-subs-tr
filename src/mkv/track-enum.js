@@ -14,6 +14,46 @@
 // tracks are skipped — they need OCR which is out of scope for now.
 
 const getTracksData = require('get-tracks-data').default || require('get-tracks-data')
+const http = require('http')
+const https = require('https')
+
+// Follow redirects to the FINAL file URL so the Range request goes straight to
+// the file host. WHY: get-tracks-data uses follow-redirects, which DROPS the
+// Range header on a cross-host 302 (aiostreams.elfhosted.com → RD CDN). The
+// server then ignores the (missing) Range and the enumerate stalls/aborts at the
+// byte cap → "enumerate failed: undefined" (the symptom seen for Spy×Family
+// S1E12). Pre-resolving to the final host means Range is honored directly. A
+// `bytes=0-0` GET is the cheapest way to walk the redirect chain (headers + 1B).
+async function resolveFinalUrl(url, { maxHops = 6, timeoutMs = 8000 } = {}) {
+  let current = url
+  for (let hop = 0; hop < maxHops; hop++) {
+    const next = await new Promise((resolve) => {
+      let client
+      try { client = new URL(current).protocol === 'https:' ? https : http } catch { return resolve(null) }
+      let req
+      try {
+        req = client.request(current, {
+          method: 'GET',
+          headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SubmarineTR/1.0)', Range: 'bytes=0-0' },
+        }, (res) => {
+          const sc = res.statusCode
+          res.resume() // drain so the socket frees
+          if ([301, 302, 303, 307, 308].includes(sc) && res.headers.location) {
+            try { return resolve(new URL(res.headers.location, current).href) } catch { return resolve(null) }
+          }
+          return resolve('__FINAL__') // 200/206/4xx/5xx — stop walking
+        })
+      } catch { return resolve(null) }
+      req.on('error', () => resolve(null))
+      req.setTimeout(timeoutMs, () => { try { req.destroy() } catch (_) {} ; resolve(null) })
+      req.end()
+    })
+    if (next == null) return current        // network error → use what we have
+    if (next === '__FINAL__') return current // reached the file host
+    current = next
+  }
+  return current
+}
 
 // Codec ids that we can extract as SRT directly (text-based).
 // S_TEXT/UTF8 = SRT, S_TEXT/ASS = Advanced SubStation Alpha
@@ -33,7 +73,7 @@ function isTextCodec(codec) {
 // `tracks` is the full track list (audio, video, text).
 // `textTracks` filters to subtitle tracks with text codecs (extractable).
 // `hasTextSubs` boolean shortcut for the addon handler.
-async function enumerateTracks(url, { maxBytes = 30_000_000, timeoutMs = 25_000 } = {}) {
+async function enumerateTracks(url, { maxBytes = 64_000_000, timeoutMs = 35_000 } = {}) {
   if (!url) return { ok: false, message: 'enumerateTracks: url required' }
 
   try {
@@ -60,7 +100,16 @@ async function enumerateTracks(url, { maxBytes = 30_000_000, timeoutMs = 25_000 
       summary: `${tracks.length} tracks (${subs.length} subs: ${textTracks.length} text-codec, ${imageTracks.length} image-codec)`,
     }
   } catch (err) {
-    return { ok: false, message: `enumerate failed: ${err.message}` }
+    // Capture the REAL reason — get-tracks-data sometimes throws an object whose
+    // `.message` is undefined (abort at byte cap / non-Error throw), which used to
+    // surface uselessly as "enumerate failed: undefined". Fall back through code /
+    // name / stringify so the persisted warning is actually diagnosable.
+    let detail
+    if (err && typeof err.message === 'string' && err.message) detail = err.message
+    else if (err && (err.code || err.name)) detail = `${err.name || 'Error'}${err.code ? ' ' + err.code : ''}`
+    else if (typeof err === 'string') detail = err
+    else { try { detail = JSON.stringify(err)?.slice(0, 160) } catch { detail = 'unknown' } }
+    return { ok: false, message: `enumerate failed: ${detail || 'no message (likely byte-cap abort before Tracks)'}`, errCode: err && err.code, errName: err && err.name }
   }
 }
 
@@ -97,4 +146,5 @@ module.exports = {
   pickBestTrack,
   isTextCodec,
   TEXT_CODECS,
+  resolveFinalUrl,
 }

@@ -1720,8 +1720,23 @@ async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, source
     const trackEnum = require('./mkv/track-enum')
     const extract = require('./mkv/subtitle-extract')
 
-    // Step 1: Range-fetch tracks header from the pre-resolved URL
-    const enumRes = await trackEnum.enumerateTracks(directUrl)
+    // Step 0: pre-resolve redirects to the FINAL file host. aiostreams/MediaFusion
+    // playback URLs 302 to the RD CDN; the header-read lib (follow-redirects) drops
+    // the Range header on that cross-host hop → enum aborts at its byte cap →
+    // "enumerate failed: undefined" (the exact Spy×Family S1E12 failure). Resolving
+    // once means every Range request (enum + ffmpeg + streaming) hits the file host
+    // directly with Range honored. Falls back to the original URL on any hiccup.
+    let fetchUrl = directUrl
+    try {
+      const resolved = await trackEnum.resolveFinalUrl(directUrl)
+      if (resolved && /^https?:\/\//.test(resolved) && resolved !== directUrl) {
+        fetchUrl = resolved
+        log('HYBRID_EMBED_RESOLVED', `${dHost} → ${(() => { try { return new URL(fetchUrl).host } catch { return 'final-host' } })()}`)
+      }
+    } catch (_) {}
+
+    // Step 1: Range-fetch tracks header from the resolved final URL
+    const enumRes = await trackEnum.enumerateTracks(fetchUrl)
     if (!enumRes.ok) {
       log('HYBRID_EMBED_ENUM_FAIL', enumRes.message)
       errLog?.recordWarning('hybrid-embed-extract',
@@ -1766,14 +1781,14 @@ async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, source
       const ff = require('./mkv/subtitle-extract-ffmpeg')
       const lang3 = (typeof LANG_ISO3 === 'object' && LANG_ISO3[sourceLang]) ? LANG_ISO3[sourceLang] : sourceLang
       const tFf = Date.now()
-      const ffRes = await ff.extractSubtitleViaFfmpeg(directUrl, { lang: lang3, timeoutMs: 40000 })
+      const ffRes = await ff.extractSubtitleViaFfmpeg(fetchUrl, { lang: lang3, timeoutMs: 40000 })
       if (ffRes?.srtText) {
         ex = { ok: true, srt: ffRes.srtText, cueCount: (ffRes.srtText.match(/-->/g) || []).length, bytesDownloaded: 0, elapsedMs: Date.now() - tFf, via: 'ffmpeg' }
         log('HYBRID_EMBED_FFMPEG_OK', `${ex.cueCount} cues in ${(ex.elapsedMs / 1000).toFixed(1)}s (ffmpeg fast-path, lang=${ffRes.lang || '?'})`)
       }
     } catch (ffErr) { log('HYBRID_EMBED_FFMPEG_ERR', ffErr.message) }
     if (!ex) {
-      ex = await extract.extractSrtFromUrl(directUrl, {
+      ex = await extract.extractSrtFromUrl(fetchUrl, {
         trackNumber: best.id,
         sourceLang,
         maxBytes,
