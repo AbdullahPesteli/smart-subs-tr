@@ -603,6 +603,21 @@ function diagRdTranscodeHandler(req, res) {
       out.step = 'unrestrict'
       const un = await rd.unrestrictLink(token, link)
       out.unrestrict = { keys: Object.keys(un || {}), id: un && un.id, filename: (un && un.filename || '').slice(0, 80), filesize: un && un.filesize, streamable: un && un.streamable, mimeType: un && un.mimeType }
+      // ?extract=1 → PROVE the real embed fast-path end-to-end: ffmpeg Range-extracts
+      // the embedded subtitle straight from the RD-direct URL (un.download), exactly
+      // like runEmbedExtraction does. cues>0 = extraction works; no_text_sub = image
+      // (PGS) subs only. This is the definitive "altyazı çıkarma çalışıyor mu" test.
+      if (req.query.extract && un && un.download) {
+        out.step = 'extract'
+        try {
+          const ff = require('./mkv/subtitle-extract-ffmpeg')
+          const tEx = Date.now()
+          const ffRes = await ff.extractSubtitleViaFfmpeg(un.download, { lang: cfg.sourceLang || 'en', timeoutMs: 35000 })
+          out.subtitleExtract = (ffRes && ffRes.srtText)
+            ? { ok: true, via: 'ffmpeg', cues: (ffRes.srtText.match(/-->/g) || []).length, lang: ffRes.lang, codec: ffRes.codec, sample: ffRes.srtText.replace(/\r/g, '').split('\n').filter(Boolean).slice(2, 5).join(' | ').slice(0, 160), ms: Date.now() - tEx }
+            : { ok: false, reason: 'no_text_sub_or_ffmpeg_fail (image/PGS subs, or no text track)', ms: Date.now() - tEx }
+        } catch (e) { out.subtitleExtractErr = e.message }
+      }
       const id = un && un.id
       if (id == null) { out.error = 'unrestrict_no_id'; out.ms = Date.now() - t0; return res.json(out) }
       out.step = 'transcode'
