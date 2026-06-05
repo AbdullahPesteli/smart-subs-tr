@@ -1499,6 +1499,7 @@ async function tryExtractFromCandidate(
     // exactly like catalog. Falls through to the streaming extractor on any
     // failure (binary missing, image-only, timeout).
     let ex = null
+    let ffNoTextSub = false
     try {
       const ff = require('./mkv/subtitle-extract-ffmpeg')
       const lang3 = (typeof LANG_ISO3 === 'object' && LANG_ISO3[sourceLang]) ? LANG_ISO3[sourceLang] : sourceLang
@@ -1507,8 +1508,20 @@ async function tryExtractFromCandidate(
       if (ffRes?.srtText) {
         ex = { ok: true, srt: ffRes.srtText, cueCount: (ffRes.srtText.match(/-->/g) || []).length, bytesDownloaded: 0, elapsedMs: Date.now() - tFf, via: 'ffmpeg' }
         log('EMBED_FFMPEG_OK', `${ex.cueCount} cues in ${(ex.elapsedMs / 1000).toFixed(1)}s (ffmpeg fast-path, lang=${ffRes.lang || '?'})`)
+      } else if (ffRes?.noTextSub) {
+        ffNoTextSub = true
+        log('EMBED_FFMPEG_NO_TEXT', 'ffmpeg read the file — NO extractable text sub (image/hardcoded). Skipping the futile streaming download.')
       }
     } catch (ffErr) { log('EMBED_FFMPEG_ERR', ffErr.message) }
+    // ffmpeg CONFIRMED there's no extractable text sub → fail fast. Do NOT fall
+    // back to the streaming extractor: it would download 100s of MB hunting a
+    // track that isn't there, time out, and starve the box (the exact loop that
+    // left AI + MKV both empty for the user). Streaming is ONLY worth a shot when
+    // ffmpeg couldn't read the file at all (ffNoTextSub === false && !ex).
+    if (!ex && ffNoTextSub) {
+      log('EMBED_SKIP_STREAMING', `${canonicalId}: no text sub per ffmpeg — fast-fail, no 100MB download`)
+      return { ok: false, reason: 'no_text_sub' }
+    }
     if (!ex) {
       ex = await extract.extractSrtFromUrl(fileUrl, {
         trackNumber: best.id,
@@ -1777,6 +1790,7 @@ async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, source
     // delivery, no kapat-aç. Falls through to the streaming extractor on any
     // failure (binary missing, image-only, timeout).
     let ex = null
+    let ffNoTextSub = false
     try {
       const ff = require('./mkv/subtitle-extract-ffmpeg')
       const lang3 = (typeof LANG_ISO3 === 'object' && LANG_ISO3[sourceLang]) ? LANG_ISO3[sourceLang] : sourceLang
@@ -1785,8 +1799,17 @@ async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, source
       if (ffRes?.srtText) {
         ex = { ok: true, srt: ffRes.srtText, cueCount: (ffRes.srtText.match(/-->/g) || []).length, bytesDownloaded: 0, elapsedMs: Date.now() - tFf, via: 'ffmpeg' }
         log('HYBRID_EMBED_FFMPEG_OK', `${ex.cueCount} cues in ${(ex.elapsedMs / 1000).toFixed(1)}s (ffmpeg fast-path, lang=${ffRes.lang || '?'})`)
+      } else if (ffRes?.noTextSub) {
+        ffNoTextSub = true
+        log('HYBRID_EMBED_FFMPEG_NO_TEXT', 'ffmpeg read the file — no extractable text sub. Skipping the futile streaming download.')
       }
     } catch (ffErr) { log('HYBRID_EMBED_FFMPEG_ERR', ffErr.message) }
+    // Same as the main path: ffmpeg confirmed no text sub → fast-fail, never stream
+    // 100s of MB hunting a track that isn't there (the box-starving loop).
+    if (!ex && ffNoTextSub) {
+      log('HYBRID_EMBED_SKIP_STREAMING', `${canonicalId}: no text sub per ffmpeg — fast-fail`)
+      return { ok: false, reason: 'no_text_sub' }
+    }
     if (!ex) {
       ex = await extract.extractSrtFromUrl(fetchUrl, {
         trackNumber: best.id,

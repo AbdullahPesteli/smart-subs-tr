@@ -84,10 +84,17 @@ async function extractSubtitleViaFfmpeg(url, opts = {}) {
 
   // 1) Probe (reads only the header → fast): list subtitle streams + codecs.
   const probe = await run(bin, ['-hide_banner', ...httpArgs, '-i', url], { timeoutMs: Math.min(timeoutMs, 20000) })
+  // Did ffmpeg actually READ the container? If it listed ANY stream, the probe
+  // succeeded and its verdict on subtitle tracks is AUTHORITATIVE — there is no
+  // extractable text sub, so the caller MUST NOT fall back to the streaming
+  // extractor (it would download 100s of MB hunting a track that isn't there and
+  // time out, starving the box). Only when ffmpeg saw NO streams at all did the
+  // probe itself fail (network/URL) → return null so streaming gets a shot.
+  const probeReadFile = /Stream #\d+:/.test(probe.err || '')
   const subs = parseSubtitleStreams(probe.err)
-  if (subs.length === 0) return null
+  if (subs.length === 0) return probeReadFile ? { noTextSub: true } : null
   const chosen = pickBest(subs, lang)
-  if (!chosen) return null  // image-only tracks → let matroska path/OCR-skip handle it
+  if (!chosen) return { noTextSub: true }  // has subs but all image-only (PGS/VobSub) — OCR territory, not streamable text
 
   // 2) Extract ONLY that subtitle stream, converting to SRT (-c:s srt handles
   //    subrip/ass/ssa/webvtt → srt; image codecs already excluded above).
