@@ -1973,17 +1973,27 @@ function startHybridEmbed(params, directUrl, infoHash, fileIdx) {
 // churn quickly (releases get uploaded over days, not seconds) — we
 // safely cache for 1 hour to avoid hammering torrentio.strem.fun on
 // every request. Bounded at 500 entries to prevent memory bloat.
-const TORRENTIO_CACHE = new Map()  // canonicalId -> { ts, top: {filename, releaseName, infoHash} | null }
+const TORRENTIO_CACHE = new Map()  // canonicalId -> { ts, top: {filename, releaseName, infoHash} | null, rateLimited? }
 const TORRENTIO_TTL_MS = 60 * 60 * 1000
 const TORRENTIO_MAX = 500
+// When ElfHosted (aiostreams/mediafusion) hands back rate-limit PLACEHOLDER streams
+// (count>0 but validCount 0 → dispatcher sets tried[].skipped), re-probing on EVERY
+// request just sustains the throttle (the exact loop that left the user stream-less
+// for hours). Cache a SHORT negative so we back off and let ElfHosted recover, instead
+// of hammering it. GENUINE no-streams (no markers) is NOT cached — config/library can
+// change, so those re-probe normally. Env-tunable.
+const STREAM_PROBE_BACKOFF_MS = Number(process.env.STREAM_PROBE_BACKOFF_MS) || 90_000
 
 async function probeReleaseHint(parsed, userConfig, log) {
   const key = parsed.kind === 'series'
     ? `${parsed.imdbId}:${parsed.season}:${parsed.episode}`
     : parsed.imdbId
   const cached = TORRENTIO_CACHE.get(key)
-  if (cached && Date.now() - cached.ts < TORRENTIO_TTL_MS) {
-    return cached.top
+  if (cached) {
+    // Positive hits live the full hour; rate-limit backoff entries expire fast so a
+    // recovered ElfHosted gets re-probed soon (and we stop re-hammering meanwhile).
+    const ttl = cached.rateLimited ? STREAM_PROBE_BACKOFF_MS : (cached.top ? TORRENTIO_TTL_MS : 0)
+    if (Date.now() - cached.ts < ttl) return cached.top
   }
   try {
     const t0 = Date.now()
@@ -2021,6 +2031,12 @@ async function probeReleaseHint(parsed, userConfig, log) {
     // already-cached-as-empty episodes until 1h TTL expired.
     if (summary) {
       TORRENTIO_CACHE.set(key, { ts: Date.now(), top: summary })
+    } else if ((res.tried || []).some(t => t && t.skipped)) {
+      // No usable stream AND ≥1 source returned rate-limit placeholders → short
+      // backoff so we stop re-hammering ElfHosted on every request (which is what
+      // sustained the throttle). Recovers automatically after STREAM_PROBE_BACKOFF_MS.
+      TORRENTIO_CACHE.set(key, { ts: Date.now(), top: null, rateLimited: true })
+      log('STREAM_RL_BACKOFF', `${parsed.imdbId} — sources rate-limited, backing off ${Math.round(STREAM_PROBE_BACKOFF_MS / 1000)}s`)
     }
     const dt = Date.now() - t0
     if (summary) {
