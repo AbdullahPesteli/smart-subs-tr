@@ -1061,6 +1061,38 @@ app.get('/api/diag/ffmpeg', async (req, res) => {
   res.json(out)
 })
 
+// Tesseract self-test — proves LOCAL PGS-subtitle OCR runs on the REAL free-tier
+// CPU. OCRs a bundled real Blu-ray subtitle image (bin/ocr-test.png) and reports
+// version + recognized text + ms, so we know the actual per-image speed on
+// Render's 0.1 CPU (the one number the local Mac test couldn't give).
+app.get('/api/diag/tesseract', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Access-Control-Allow-Origin', '*')
+  const out = { ok: false }
+  try {
+    const { spawnSync } = require('child_process')
+    const path = require('path')
+    const img = path.join(__dirname, '..', 'bin', 'ocr-test.png')
+    const v = spawnSync('tesseract', ['--version'], { encoding: 'utf8', timeout: 8000 })
+    out.version = ((v.stdout || '') + (v.stderr || '')).split('\n')[0]
+    out.installed = !v.error && /tesseract/i.test(out.version || '')
+    if (out.installed) {
+      const t0 = Date.now()
+      const r = spawnSync('tesseract', [img, 'stdout'], { encoding: 'utf8', timeout: 25000 })
+      out.ms = Date.now() - t0
+      out.text = (r.stdout || '').trim().replace(/\s+/g, ' ').slice(0, 220)
+      out.ok = !r.error && out.text.length > 0
+      if (r.error) out.runError = String(r.error.message)
+    } else {
+      out.error = v.error ? String(v.error.message) : 'tesseract not found'
+    }
+  } catch (e) { out.error = e.message }
+  out.summary = out.ok
+    ? `✅ Tesseract ÇALIŞIYOR (${out.version}) — ${out.ms}ms/görüntü gerçek-CPU — "${(out.text || '').slice(0, 70)}"`
+    : `❌ ${out.error || out.runError || 'çalışmadı'}`
+  res.json(out)
+})
+
 // DEEPER self-test (vs the cheap /api/health liveness probe). Runs the actual
 // dependency checks that — when broken — make the addon silently return NOTHING
 // for the user. These are the exact failure classes we kept discovering only

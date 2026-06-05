@@ -12,6 +12,13 @@ WORKDIR /app
 RUN apk add --no-cache ffmpeg
 ENV FFMPEG_PATH=/usr/bin/ffmpeg
 
+# Tesseract — local OCR for PGS (Blu-ray image) subtitles. RAM-light (fits the
+# 512MB tier where PaddleOCR/surya OOM), Alpine-packaged, no API. Used for the
+# rare "PGS-only movie with no external text sub" residual. /api/diag/tesseract
+# proves it runs + measures speed on the real free-tier CPU. data-eng = English
+# (the realistic PGS case — anime carries text subs, so PGS ≈ English movies).
+RUN apk add --no-cache tesseract-ocr tesseract-ocr-data-eng
+
 # Install deps first for better layer caching
 COPY package*.json ./
 RUN npm install --omit=dev && npm cache clean --force
