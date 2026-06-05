@@ -1078,7 +1078,7 @@ app.get('/api/diag/tesseract', (req, res) => {
     out.installed = !v.error && /tesseract/i.test(out.version || '')
     if (out.installed) {
       const t0 = Date.now()
-      const r = spawnSync('tesseract', [img, 'stdout'], { encoding: 'utf8', timeout: 25000 })
+      const r = spawnSync('tesseract', [img, 'stdout', '--psm', '6'], { encoding: 'utf8', timeout: 25000 })
       out.ms = Date.now() - t0
       out.text = (r.stdout || '').trim().replace(/\s+/g, ' ').slice(0, 220)
       out.ok = !r.error && out.text.length > 0
