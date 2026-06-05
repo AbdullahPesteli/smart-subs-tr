@@ -187,6 +187,20 @@ app.get('/:cfg/diag', async (req, res) => {
     subtitleProviders: sub
       ? Object.entries(sub).filter(([_, v]) => v?.enabled).map(([id]) => id)
       : [],
+    // OpenSubtitles impl — moviehash (perfect-sync fingerprint lookup) ONLY works
+    // with an API key (searchViaApiKey). Without a key the V3 proxy is used, which
+    // is imdb-based and IGNORES moviehash. Surface it so we know if the fingerprint
+    // path is actually active.
+    opensubtitles: (() => {
+      const key = cfg.opensubtitlesKey || cfg._providers?.subtitle?.opensubtitles?.apiKey || ''
+      const hasKey = !!String(key).trim()
+      return {
+        hasApiKey: hasKey,
+        impl: hasKey ? 'apikey' : 'v3',
+        moviehashActive: hasKey,
+        note: hasKey ? 'moviehash AKTİF — birebir perfect-sync arama çalışır' : 'V3 proxy — moviehash KULLANILMIYOR (key ekle → aktif olur)',
+      }
+    })(),
     realDebrid: {
       enabled: !!cfg.realDebrid?.enabled,
       hasToken: !!cfg.realDebrid?.token,
