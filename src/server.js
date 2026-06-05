@@ -516,6 +516,58 @@ function diagProbeHandler(req, res) {
 app.get('/:cfg/diag/probe/:type/:id', diagProbeHandler)
 app.get('/:cfg/diag/probe/:type/:id.json', diagProbeHandler)
 
+// LEAN embed-extraction harness — for cheap stress-testing the FAST ffmpeg path
+// across many titles WITHOUT translation/caching cost. Flow: stream probe → pick a
+// playable URL → resolveFinalUrl (follow the aiostreams→RD redirect) → ffmpeg
+// Range-extract ONLY the subtitle bytes. Reports cues + timing so we can see, per
+// title, whether the fast path fires and how fast (a few seconds = index-seek
+// worked; never the multi-GB download). Stages let us tell apart the failure
+// classes: no streams (coverage), no playable URL (not RD-resolved), ffmpeg-failed.
+function diagEmbedHandler(req, res) {
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+  ;(async () => {
+    const t0 = Date.now()
+    let cfg
+    try { cfg = await resolveConfigFromPath(req.params.cfg) }
+    catch (err) { return res.status(400).json({ ok: false, error: `config: ${err.message}` }) }
+    const rawId = decodeURIComponent(req.params.id || '').replace(/\.json$/, '')
+    const parsed = require('./addon').parseStremioId(rawId)
+    if (!parsed) return res.status(400).json({ ok: false, error: `unparseable: ${rawId}` })
+    const sourceLang = cfg.sourceLang || 'en'
+    let stream = null, streamErr = null
+    try {
+      const dispatcher = require('./stream-source').buildDispatcher(cfg)
+      const sp = await dispatcher.probeStreams({ type: parsed.kind, imdbId: parsed.imdbId, season: parsed.season, episode: parsed.episode })
+      stream = sp.streams?.[0] || null
+      if (!stream) streamErr = `no_streams: ${(sp.tried || []).map(t => `${t.source}=${t.reason || (t.validCount + 'ok')}`).join(',')}`
+    } catch (e) { streamErr = e.message }
+    if (!stream) return res.json({ ok: false, id: rawId, stage: 'stream', reason: streamErr, ms: Date.now() - t0 })
+    const playUrl = stream.directUrl || stream.url || null
+    if (!playUrl) return res.json({ ok: false, id: rawId, stage: 'url', reason: 'no_playable_url', streamKeys: Object.keys(stream), filename: (stream.filename || '').slice(0, 80), ms: Date.now() - t0 })
+    const trackEnum = require('./mkv/track-enum')
+    let fetchUrl = playUrl
+    try { const rr = await trackEnum.resolveFinalUrl(playUrl); if (rr && /^https?:/.test(rr)) fetchUrl = rr } catch (_) {}
+    const finalHost = (() => { try { return new URL(fetchUrl).host } catch { return null } })()
+    const tFf = Date.now()
+    let ffRes = null, ffErr = null
+    try { ffRes = await require('./mkv/subtitle-extract-ffmpeg').extractSubtitleViaFfmpeg(fetchUrl, { lang: sourceLang, timeoutMs: 35000 }) }
+    catch (e) { ffErr = e.message }
+    const ok = !!(ffRes && ffRes.srtText)
+    return res.json({
+      ok, id: rawId,
+      filename: (stream.filename || '').slice(0, 80), quality: stream.quality, finalHost,
+      ffmpeg: ok
+        ? { via: 'ffmpeg', cues: (ffRes.srtText.match(/-->/g) || []).length, lang: ffRes.lang, codec: ffRes.codec, srtKB: Math.round(ffRes.srtText.length / 1024) }
+        : { ok: false, error: ffErr },
+      ffMs: Date.now() - tFf,
+      totalMs: Date.now() - t0,
+    })
+  })().catch(err => { try { res.status(500).json({ ok: false, error: err.message }) } catch (_) {} })
+}
+app.get('/:cfg/diag/embed/:type/:id', diagEmbedHandler)
+app.get('/:cfg/diag/embed/:type/:id.json', diagEmbedHandler)
+
 // Raw RD API debug — when our addon reports totalCount=0 but user
 // clearly has torrents in their RD web UI, this endpoint surfaces the
 // RAW response from Real-Debrid's /torrents endpoint so we can see:
