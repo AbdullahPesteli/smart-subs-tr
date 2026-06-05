@@ -894,6 +894,36 @@ app.get('/api/diag/alass', async (req, res) => {
   }
 })
 
+// Is the FAST embed path's ffmpeg actually runnable? The bundled `ffmpeg-static`
+// npm binary is glibc-linked and silently fails to exec on Alpine/musl — when it
+// does, ffmpegBin() hands back a non-runnable path and EVERY embed falls back to
+// the slow full-file download. This endpoint runs the chosen binary and reports
+// exactly which one was picked + whether it works, so we can confirm the fix
+// (apk ffmpeg + FFMPEG_PATH) instead of guessing.
+app.get('/api/diag/ffmpeg', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Access-Control-Allow-Origin', '*')
+  const out = { ok: false }
+  try {
+    const { spawnSync } = require('child_process')
+    const bin = require('./mkv/subtitle-extract-ffmpeg').ffmpegBin()
+    out.binUsed = bin
+    out.envFFMPEG_PATH = process.env.FFMPEG_PATH || null
+    out.ffmpegStaticPath = (() => { try { return require('ffmpeg-static') || null } catch { return null } })()
+    const r = spawnSync(bin, ['-hide_banner', '-version'], { timeout: 8000, encoding: 'utf8' })
+    out.spawnError = r.error ? String(r.error.message || r.error) : null
+    out.exitCode = r.status
+    out.version = (r.stdout || '').split('\n')[0] || null
+    out.ok = !r.error && r.status === 0 && /ffmpeg version/i.test(r.stdout || '')
+    out.summary = out.ok
+      ? `✅ ffmpeg ÇALIŞIYOR (${bin}) — ${out.version} — hızlı embed yolu aktif`
+      : `❌ ffmpeg ÇALIŞMIYOR (${bin}) — ${out.spawnError || 'exit ' + out.exitCode} — embed 1GB streaming'e düşüyor`
+  } catch (e) {
+    out.error = e.message
+  }
+  res.json(out)
+})
+
 // DEEPER self-test (vs the cheap /api/health liveness probe). Runs the actual
 // dependency checks that — when broken — make the addon silently return NOTHING
 // for the user. These are the exact failure classes we kept discovering only

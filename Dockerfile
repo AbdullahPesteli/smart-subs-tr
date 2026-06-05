@@ -1,6 +1,17 @@
 FROM node:20-alpine
 WORKDIR /app
 
+# ffmpeg — powers the FAST embed-subtitle path: ffmpeg reads the MKV SeekHead/Cues
+# index and HTTP-Range-fetches ONLY the chosen subtitle stream's bytes (a few
+# hundred KB) instead of streaming the whole multi-GB file. WITHOUT this, the
+# `ffmpeg-static` npm binary (glibc-linked) silently fails to exec on Alpine/musl,
+# so ffmpegBin() handed back a non-runnable path, the fast path returned null, and
+# EVERY embed fell back to the slow full-file download (1GB+, 10-min timeouts that
+# starved the free-tier event loop). Install the native musl ffmpeg and point the
+# code straight at it via FFMPEG_PATH (checked first in ffmpegBin()).
+RUN apk add --no-cache ffmpeg
+ENV FFMPEG_PATH=/usr/bin/ffmpeg
+
 # Install deps first for better layer caching
 COPY package*.json ./
 RUN npm install --omit=dev && npm cache clean --force
