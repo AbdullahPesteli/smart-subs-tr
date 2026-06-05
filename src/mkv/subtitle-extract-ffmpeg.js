@@ -92,7 +92,15 @@ async function extractSubtitleViaFfmpeg(url, opts = {}) {
   // probe itself fail (network/URL) → return null so streaming gets a shot.
   const probeReadFile = /Stream #\d+:/.test(probe.err || '')
   const subs = parseSubtitleStreams(probe.err)
-  if (subs.length === 0) return probeReadFile ? { noTextSub: true } : null
+  if (subs.length === 0) {
+    if (probeReadFile) return { noTextSub: true }  // read the container, zero subtitle streams
+    // Probe could NOT read the container at all. Distinguish a missing/broken
+    // binary (a full streaming fallback is still worth a shot) from
+    // ffmpeg-ran-but-URL-unreadable (slow/Range-hostile host, or probe timeout)
+    // so the caller can BOUND the fallback hard instead of streaming 100s of MB.
+    const ffmpegMissing = /enoent|spawn|not found|no such file|cannot run|command not found/i.test(probe.err || '')
+    return { unreadable: true, ffmpegMissing, probeErr: String(probe.err || '').slice(-300) }
+  }
   const chosen = pickBest(subs, lang)
   if (!chosen) return { noTextSub: true }  // has subs but all image-only (PGS/VobSub) — OCR territory, not streamable text
 
@@ -108,7 +116,10 @@ async function extractSubtitleViaFfmpeg(url, opts = {}) {
   if (ex.code === 0 && /\d\d:\d\d:\d\d[,.]\d{3}\s*-->/.test(text)) {
     return { srtText: text, lang: chosen.lang || lang || null, codec: chosen.codec, ordinal: chosen.ordinal }
   }
-  return null
+  // Probe saw a text track, but the extract step yielded no valid SRT (e.g. the
+  // subtitle blocks sit past ffmpeg's reach with no seek index). ffmpeg RAN, so
+  // the caller should BOUND the streaming fallback, not grant it the full cap.
+  return { unreadable: true, ffmpegMissing: false, probeErr: String(ex.err || '').slice(-300) }
 }
 
 module.exports = { extractSubtitleViaFfmpeg, ffmpegBin, parseSubtitleStreams, pickBest }

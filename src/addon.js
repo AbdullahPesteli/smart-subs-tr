@@ -523,6 +523,16 @@ function getEmbedMaxBytes(userConfig) {
   return DEFAULT_EMBED_MAX_BYTES
 }
 
+// When the ffmpeg fast-path RAN but couldn't reach the subtitle bytes (hostile
+// mux: track at EOF / no seek index — the Bilibili 4K rip case), the streaming
+// extractor reads the file LINEARLY and would pull 100s of MB before failing
+// (proven live: 250-483 MB, re-run on every Omni list re-query). Bound that
+// fallback HARD: a small budget still rescues small/seekable files, but a large
+// hostile file fails FAST and cleanly instead of starving the 0.1-CPU box. Only
+// a genuinely MISSING ffmpeg binary earns the full user cap.
+const FFMPEG_FALLBACK_MAX_BYTES = 64 * 1024 * 1024   // 64 MB
+const FFMPEG_FALLBACK_TIMEOUT_MS = 25 * 1000          // 25 s
+
 // Map embed-extraction failure reasons to user-visible placeholder kinds.
 // 'visible' means the user will see a labeled skip entry in the picker
 // instead of a forever-pending "extracting" live URL.
@@ -804,7 +814,10 @@ const EMBED_FAIL_RETRY_MS = {
   rd_503: 15 * 60 * 1000,                       // 15min
   network: 30 * 60 * 1000,                      // 30min
   extract_threw: 6 * 60 * 60 * 1000,            // 6h (likely genuine bug)
+  extract_failed: 6 * 60 * 60 * 1000,           // 6h (ffmpeg missing → streaming extractor failed)
+  sub_unreachable: 12 * 60 * 60 * 1000,         // 12h (sub bytes not cheaply reachable — hostile mux / no seek index)
   // Encode-permanent
+  no_text_sub: 7 * 24 * 60 * 60 * 1000,         // 7d (ffmpeg read the file: no extractable text track)
   no_text_subs: 7 * 24 * 60 * 60 * 1000,        // 7d
   too_large: 30 * 24 * 60 * 60 * 1000,          // 30d
   // RD library-state-dependent
@@ -1500,6 +1513,8 @@ async function tryExtractFromCandidate(
     // failure (binary missing, image-only, timeout).
     let ex = null
     let ffNoTextSub = false
+    let ffMissing = false
+    let ffProbeErr = ''
     try {
       const ff = require('./mkv/subtitle-extract-ffmpeg')
       const lang3 = (typeof LANG_ISO3 === 'object' && LANG_ISO3[sourceLang]) ? LANG_ISO3[sourceLang] : sourceLang
@@ -1511,8 +1526,12 @@ async function tryExtractFromCandidate(
       } else if (ffRes?.noTextSub) {
         ffNoTextSub = true
         log('EMBED_FFMPEG_NO_TEXT', 'ffmpeg read the file — NO extractable text sub (image/hardcoded). Skipping the futile streaming download.')
+      } else if (ffRes?.unreadable) {
+        ffMissing = !!ffRes.ffmpegMissing
+        ffProbeErr = ffRes.probeErr || ''
+        log('EMBED_FFMPEG_UNREADABLE', `ffmpeg could not reach the sub bytes (binaryMissing=${ffMissing}) — streaming fallback ${ffMissing ? 'FULL cap' : 'BOUNDED 64MB/25s'}. probe: ${ffProbeErr.slice(-160)}`)
       }
-    } catch (ffErr) { log('EMBED_FFMPEG_ERR', ffErr.message) }
+    } catch (ffErr) { log('EMBED_FFMPEG_ERR', ffErr.message); ffMissing = /enoent|spawn|not found|command not found/i.test(ffErr.message || '') }
     // ffmpeg CONFIRMED there's no extractable text sub → fail fast. Do NOT fall
     // back to the streaming extractor: it would download 100s of MB hunting a
     // track that isn't there, time out, and starve the box (the exact loop that
@@ -1522,11 +1541,16 @@ async function tryExtractFromCandidate(
       log('EMBED_SKIP_STREAMING', `${canonicalId}: no text sub per ffmpeg — fast-fail, no 100MB download`)
       return { ok: false, reason: 'no_text_sub' }
     }
+    let cappedFallback = false
     if (!ex) {
+      // ffmpeg fast-path yielded nothing. BOUND the streaming fallback unless the
+      // ffmpeg binary is genuinely missing (then it is our only option → full cap).
+      cappedFallback = !ffMissing
       ex = await extract.extractSrtFromUrl(fileUrl, {
         trackNumber: best.id,
         sourceLang,
-        maxBytes,  // ← propagate user-configurable cap (was DEFAULT_MAX_BYTES=3GB)
+        maxBytes: cappedFallback ? Math.min(maxBytes, FFMPEG_FALLBACK_MAX_BYTES) : maxBytes,
+        ...(cappedFallback ? { timeoutMs: FFMPEG_FALLBACK_TIMEOUT_MS } : {}),
         onProgress: (b) => {
           // Log every ~50MB to keep noise down
           if (Math.floor(b / (50 * 1024 * 1024)) > Math.floor((b - 1024 * 1024) / (50 * 1024 * 1024))) {
@@ -1536,11 +1560,16 @@ async function tryExtractFromCandidate(
       })
     }
     if (!ex.ok) {
-      log('EMBED_EXTRACT_FAIL', ex.message)
+      // A bounded-fallback failure is an infra/layout limit (sub bytes not cheaply
+      // reachable), NOT the user's configured cap → classify as sub_unreachable so
+      // we never wrongly tell them to "raise the cap" and the marker uses the 12h
+      // hostile-mux TTL instead of a 1h generic retry.
+      const reason = cappedFallback ? 'sub_unreachable' : 'extract_failed'
+      log('EMBED_EXTRACT_FAIL', `[${reason}] ${ex.message}`)
       errLog?.recordWarning('embed-extract',
-        `Extraction failed for ${canonicalId}: ${ex.message}`,
-        { canonicalId })
-      return { ok: false, reason: 'extract_failed', detail: ex.message }
+        `Extraction failed for ${canonicalId} [${reason}]: ${ex.message}${ffProbeErr ? ` | ffmpeg-probe: ${ffProbeErr.slice(-160)}` : ''}`,
+        { canonicalId, reason })
+      return { ok: false, reason, detail: ex.message }
     }
     log('EMBED_EXTRACT_OK', `${ex.cueCount} cues, ${(ex.bytesDownloaded / 1024 / 1024).toFixed(0)} MB, ${(ex.elapsedMs / 1000).toFixed(1)}s`)
 
@@ -1689,7 +1718,37 @@ async function tryExtractFromCandidate(
 //
 // Returns same shape as runEmbedExtraction so cache-hit logic works
 // uniformly.
-async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation }, canonicalId, directUrl, infoHash, fileIdx) {
+// Reasons that are TRANSIENT (retry will likely succeed) — do NOT persist a
+// fail-marker for these, or we'd suppress a perfectly recoverable extraction.
+const HYBRID_NO_MARKER_REASONS = new Set(['low_memory', 'tx_partial', 'tx_empty', 'tx_bad_quality'])
+
+// Marker-GUARDED wrapper around the hybrid embed extraction. Without it the
+// hybrid path re-ran the FULL extraction (including a streaming download) on
+// EVERY Omni subtitle-list re-query — the live-caught 00:16→00:27 repeat where a
+// hostile file pulled 250 MB, then 483 MB minutes apart. We (1) skip instantly
+// when a non-expired fail-marker exists, and (2) persist a marker on a genuine
+// failure so repeats are suppressed until the reason's TTL. writeEmbedFailMarker
+// never clobbers an existing successful .srt, so this is safe.
+async function runHybridEmbedExtraction(ctx, canonicalId, directUrl, infoHash, fileIdx) {
+  if (!directUrl || !/^https?:\/\//.test(directUrl)) return null
+  const { targetLang, cacheTag, log } = ctx
+  const embeddedTag = cacheTag + EMBED_CACHE_SUFFIX
+  try {
+    const fm = await readEmbedFailMarker(canonicalId, targetLang, embeddedTag)
+    if (fm && !fm.expired) {
+      log?.('HYBRID_EMBED_FAIL_CACHED', `${canonicalId}: prior '${fm.reason || 'fail'}' still within TTL — skip, NO re-download (AI/catalog path serves instead)`)
+      return { ok: false, reason: fm.reason || 'cached_fail', cachedFail: true }
+    }
+  } catch (_) {}
+  const result = await runHybridEmbedExtractionInner(ctx, canonicalId, directUrl, infoHash, fileIdx)
+  if (result && result.ok === false && result.reason && !result.fromCache && !result.fromHashCache
+      && !result.cachedFail && !HYBRID_NO_MARKER_REASONS.has(result.reason)) {
+    try { await writeEmbedFailMarker(canonicalId, targetLang, embeddedTag, result.reason, result.detail) } catch (_) {}
+  }
+  return result
+}
+
+async function runHybridEmbedExtractionInner({ parsed, userConfig, targetLang, sourceLang, cacheTag, log, getTranslation }, canonicalId, directUrl, infoHash, fileIdx) {
   if (!directUrl || !/^https?:\/\//.test(directUrl)) return null
 
   const embeddedTag = cacheTag + EMBED_CACHE_SUFFIX
@@ -1791,6 +1850,8 @@ async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, source
     // failure (binary missing, image-only, timeout).
     let ex = null
     let ffNoTextSub = false
+    let ffMissing = false
+    let ffProbeErr = ''
     try {
       const ff = require('./mkv/subtitle-extract-ffmpeg')
       const lang3 = (typeof LANG_ISO3 === 'object' && LANG_ISO3[sourceLang]) ? LANG_ISO3[sourceLang] : sourceLang
@@ -1802,19 +1863,28 @@ async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, source
       } else if (ffRes?.noTextSub) {
         ffNoTextSub = true
         log('HYBRID_EMBED_FFMPEG_NO_TEXT', 'ffmpeg read the file — no extractable text sub. Skipping the futile streaming download.')
+      } else if (ffRes?.unreadable) {
+        ffMissing = !!ffRes.ffmpegMissing
+        ffProbeErr = ffRes.probeErr || ''
+        log('HYBRID_EMBED_FFMPEG_UNREADABLE', `ffmpeg could not reach the sub bytes (binaryMissing=${ffMissing}) — streaming fallback ${ffMissing ? 'FULL cap' : 'BOUNDED 64MB/25s'}. probe: ${ffProbeErr.slice(-160)}`)
       }
-    } catch (ffErr) { log('HYBRID_EMBED_FFMPEG_ERR', ffErr.message) }
+    } catch (ffErr) { log('HYBRID_EMBED_FFMPEG_ERR', ffErr.message); ffMissing = /enoent|spawn|not found|command not found/i.test(ffErr.message || '') }
     // Same as the main path: ffmpeg confirmed no text sub → fast-fail, never stream
     // 100s of MB hunting a track that isn't there (the box-starving loop).
     if (!ex && ffNoTextSub) {
       log('HYBRID_EMBED_SKIP_STREAMING', `${canonicalId}: no text sub per ffmpeg — fast-fail`)
       return { ok: false, reason: 'no_text_sub' }
     }
+    let cappedFallback = false
     if (!ex) {
+      // BOUND the streaming fallback unless ffmpeg is genuinely missing. This is
+      // the fix for the 250-483 MB box-starving downloads the user caught live.
+      cappedFallback = !ffMissing
       ex = await extract.extractSrtFromUrl(fetchUrl, {
         trackNumber: best.id,
         sourceLang,
-        maxBytes,
+        maxBytes: cappedFallback ? Math.min(maxBytes, FFMPEG_FALLBACK_MAX_BYTES) : maxBytes,
+        ...(cappedFallback ? { timeoutMs: FFMPEG_FALLBACK_TIMEOUT_MS } : {}),
         onProgress: (b) => {
           if (Math.floor(b / (50 * 1024 * 1024)) > Math.floor((b - 1024 * 1024) / (50 * 1024 * 1024))) {
             log('HYBRID_EMBED_PROGRESS', `${(b / 1024 / 1024).toFixed(0)} MB`)
@@ -1823,16 +1893,20 @@ async function runHybridEmbedExtraction({ parsed, userConfig, targetLang, source
       })
     }
     if (!ex.ok) {
-      log('HYBRID_EMBED_EXTRACT_FAIL', ex.message)
+      // When we deliberately BOUNDED the fallback (ffmpeg ran but couldn't reach
+      // the sub bytes), a "file too large" is OUR 64MB guard, not the user's cap →
+      // sub_unreachable (silent, 12h TTL). Only an UNbounded run hitting the real
+      // user cap is a genuine "raise the cap" case.
+      const hitSizeCap = /file too large/i.test(ex.message)
+      const reason = cappedFallback ? 'sub_unreachable' : (hitSizeCap ? 'too_large' : 'extract_failed')
+      log('HYBRID_EMBED_EXTRACT_FAIL', `[${reason}] ${ex.message}`)
       errLog?.recordWarning('hybrid-embed-extract',
-        `${canonicalId}: subtitle extraction FAILED from ${dHost} — ${ex.message}`,
-        { canonicalId, reason: /file too large/i.test(ex.message) ? 'too_large' : 'extract_failed', host: dHost })
-      // If the failure is a size-cap rejection, surface visibly so user
-      // knows to raise the cap. Otherwise infra error — silently fail.
-      if (/file too large/i.test(ex.message)) {
+        `${canonicalId}: subtitle extraction FAILED from ${dHost} [${reason}] — ${ex.message}${ffProbeErr ? ` | ffmpeg-probe: ${ffProbeErr.slice(-160)}` : ''}`,
+        { canonicalId, reason, host: dHost })
+      if (reason === 'too_large') {
         return { ok: false, reason: 'too_large', detail: ex.message }
       }
-      return { ok: false, reason: 'extract_failed', detail: ex.message }
+      return { ok: false, reason, detail: ex.message }
     }
     log('HYBRID_EMBED_EXTRACT_OK', `${ex.cueCount} cues, ${(ex.bytesDownloaded / 1024 / 1024).toFixed(0)} MB, ${(ex.elapsedMs / 1000).toFixed(1)}s`)
 
