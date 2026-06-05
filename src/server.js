@@ -568,6 +568,76 @@ function diagEmbedHandler(req, res) {
 app.get('/:cfg/diag/embed/:type/:id', diagEmbedHandler)
 app.get('/:cfg/diag/embed/:type/:id.json', diagEmbedHandler)
 
+// RD SERVER-SIDE TRANSCODE PROBE — the make-or-break test for ASR feasibility.
+// Q: can Real-Debrid give us a small AUDIO-ONLY stream server-side (HLS audio
+// rendition) so we transcribe WITHOUT downloading the multi-GB movie? Flow: pick
+// a downloaded torrent → unrestrict a link → /streaming/transcode/{id} +
+// /streaming/mediaInfos/{id} → inspect the HLS master for EXT-X-MEDIA TYPE=AUDIO
+// (separate audio segments). Dumps raw shapes so we learn the real API empirically.
+// ?q=<filename substring> to target a specific title; else the largest downloaded.
+function diagRdTranscodeHandler(req, res) {
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+  ;(async () => {
+    const t0 = Date.now()
+    let cfg
+    try { cfg = await resolveConfigFromPath(req.params.cfg) }
+    catch (e) { return res.status(400).json({ ok: false, error: 'config: ' + e.message }) }
+    const token = cfg.realDebrid && cfg.realDebrid.token
+    if (!token) return res.json({ ok: false, error: 'no_rd_token' })
+    const rd = require('./debrid/realdebrid')
+    const out = { ok: false, step: 'start' }
+    try {
+      const q = (req.query.q || '').toString().toLowerCase()
+      out.step = 'list'
+      const torrents = await rd.listAllTorrents(token)
+      const dl = torrents.filter(t => t.status === 'downloaded' && Array.isArray(t.links) && t.links.length > 0)
+      const pick = (q ? dl.find(t => (t.filename || '').toLowerCase().includes(q)) : null)
+        || dl.slice().sort((a, b) => (b.bytes || 0) - (a.bytes || 0))[0]
+      if (!pick) return res.json({ ok: false, error: 'no_downloaded_torrent', total: torrents.length, ms: Date.now() - t0 })
+      out.torrent = { filename: (pick.filename || '').slice(0, 90), gb: +(((pick.bytes || 0) / 1e9)).toFixed(2), links: pick.links.length }
+      out.step = 'info'
+      const info = await rd.getTorrentInfo(token, pick.id)
+      const link = (info.links || [])[0]
+      if (!link) { out.error = 'no_links'; out.ms = Date.now() - t0; return res.json(out) }
+      out.step = 'unrestrict'
+      const un = await rd.unrestrictLink(token, link)
+      out.unrestrict = { keys: Object.keys(un || {}), id: un && un.id, filename: (un && un.filename || '').slice(0, 80), filesize: un && un.filesize, streamable: un && un.streamable, mimeType: un && un.mimeType }
+      const id = un && un.id
+      if (id == null) { out.error = 'unrestrict_no_id'; out.ms = Date.now() - t0; return res.json(out) }
+      out.step = 'transcode'
+      try { out.transcode = await rd._rdRequest(token, `/streaming/transcode/${encodeURIComponent(id)}`) }
+      catch (e) { out.transcodeErr = e.message }
+      out.step = 'mediaInfos'
+      try { const mi = await rd._rdRequest(token, `/streaming/mediaInfos/${encodeURIComponent(id)}`); out.mediaInfos = { keys: Object.keys(mi || {}), audio: mi && (mi.details ? mi.details.audio : mi.audio) } }
+      catch (e) { out.mediaInfosErr = e.message }
+      // Find an HLS master url in the transcode response (shape unknown → handle a few)
+      let masterUrl = null
+      const tc = out.transcode
+      if (tc) {
+        const a = tc.apple
+        if (typeof a === 'string') masterUrl = a
+        else if (Array.isArray(a) && a[0]) masterUrl = (a[0] && a[0].url) || a[0]
+        else if (a && typeof a === 'object') masterUrl = Object.values(a)[0]
+      }
+      out.masterUrl = masterUrl ? String(masterUrl).slice(0, 140) : null
+      if (masterUrl) {
+        out.step = 'hls'
+        const m3u = await fetch(String(masterUrl)).then(r => r.text()).catch(() => null)
+        if (m3u) {
+          out.hlsHasAudioRendition = /EXT-X-MEDIA:TYPE=AUDIO/i.test(m3u)
+          out.hlsLines = m3u.split('\n').filter(l => /EXT-X-MEDIA|EXT-X-STREAM-INF/i.test(l)).slice(0, 12)
+        }
+      }
+      out.ok = true
+    } catch (e) { out.error = `${out.step}: ${e.message}` }
+    out.ms = Date.now() - t0
+    res.json(out)
+  })().catch(e => { try { res.status(500).json({ ok: false, error: e.message }) } catch (_) {} })
+}
+app.get('/:cfg/diag/rd-transcode', diagRdTranscodeHandler)
+app.get('/:cfg/diag/rd-transcode.json', diagRdTranscodeHandler)
+
 // Raw RD API debug — when our addon reports totalCount=0 but user
 // clearly has torrents in their RD web UI, this endpoint surfaces the
 // RAW response from Real-Debrid's /torrents endpoint so we can see:
