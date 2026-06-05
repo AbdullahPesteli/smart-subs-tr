@@ -31,7 +31,15 @@ const { URL } = require('url')
 const { SubtitleParser } = require('matroska-subtitles')
 
 const DEFAULT_MAX_BYTES = 3 * 1024 * 1024 * 1024  // 3GB
-const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000  // 10 min
+// Streaming-extract timeout. WAS 10 min — but a 10-min stream-parse of a too-big
+// file (e.g. a 4K Bilibili rip whose subtitle cues are interleaved to the end)
+// pins the single-process free-tier event loop for the WHOLE 10 min, which
+// STARVES delivery of subtitles that are ALREADY cached (the user's "AI üretmedi"
+// was really "cached AI sub couldn't be delivered while a 1GB embed download hogged
+// the server"). Files that need >2.5 min were already failing at 10 min anyway, so
+// capping lower only makes them fail FASTER (≈4× less event-loop pressure + less RD
+// bandwidth) without losing a success. Env-overridable for tuning.
+const DEFAULT_TIMEOUT_MS = Number(process.env.EMBED_STREAM_TIMEOUT_MS) || 150_000  // 2.5 min
 
 // Format a milliseconds timestamp as SRT timecode (HH:MM:SS,mmm).
 function formatTimecode(ms) {
