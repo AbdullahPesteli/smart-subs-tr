@@ -471,51 +471,57 @@ async function resolveRdDirectUrl(parsed, userConfig, infoHash, fileIdx, log) {
   }
 }
 
-// === Off-box heavy-file extraction dispatch ===
-// When the free-tier box can't extract a heavy MKV (100+ stream fansub →
-// ffmpeg seek-probe timeout), fire a GitHub Actions worker that does it on a
-// 2-core runner and POSTs the raw sub back to /api/embed/ingest. The next open
-// then translates + caches it. Needs GH_DISPATCH_TOKEN (fine-grained PAT with
-// Actions:write) — silently no-ops when unset, so nothing breaks without it.
+// === Off-box heavy-file extraction: ENQUEUE (+ optional instant dispatch) ===
+// When the free-tier box can't extract a heavy MKV (100+ stream fansub → ffmpeg
+// seek-probe timeout), hand the job to a GitHub Actions worker (2-core) that
+// downloads + mkvextract's it and POSTs the raw sub to /api/embed/ingest; the
+// next open then translates + caches it.
+//
+// We ENQUEUE the job to Upstash (resolving a fresh, Range-friendly RD CDN URL —
+// NEVER the RD token). The worker drains this queue on a schedule (and can be
+// kicked manually via `gh workflow run`), so NO GitHub PAT is required. If
+// GH_DISPATCH_TOKEN *is* set, we ALSO fire an instant repository_dispatch for a
+// faster turnaround. Either way it's fire-and-forget + fully fail-safe.
 const WORKER_GH_REPO = process.env.GH_REPO || 'AbdullahPesteli/smart-subs-tr'
-const WORKER_REDISPATCH_MS = 6 * 60 * 60 * 1000   // don't re-fire the same file within 6h
+const WORKER_REDISPATCH_MS = 6 * 60 * 60 * 1000   // don't re-queue the same file within 6h
+const EMBED_QUEUE_KEY = 'embed:queue'
 const _workerDispatchedAt = new Map()             // infohash → ts (in-memory dedup)
 async function maybeDispatchWorker({ parsed, userConfig, log }, canonicalId, infoHash, fileIdx, sourceLang, cacheTag) {
-  const token = process.env.GH_DISPATCH_TOKEN
-  if (!token || !infoHash) return
+  if (!infoHash) return
   const key = String(infoHash).toLowerCase()
   const last = _workerDispatchedAt.get(key)
   if (last && Date.now() - last < WORKER_REDISPATCH_MS) return
   // Already have a worker-extracted raw sub for this file? Nothing to do.
   try { if (await cache.readFromHashCache(infoHash, fileIdx, sourceLang, 'rawworker')) return } catch (_) {}
+  let cdnUrl = null
+  try { cdnUrl = await resolveRdDirectUrl(parsed, userConfig, infoHash, fileIdx, log) } catch (_) {}
+  if (!cdnUrl) { log?.('WORKER_DISPATCH_SKIP', 'no RD CDN url to hand the worker'); return }
+  const payload = { cdnUrl, canonicalId, cacheTag, fileIdx: fileIdx ?? 0, lang: sourceLang || 'eng', infohash: key, ts: Date.now() }
+  // 1) ENQUEUE (no PAT needed) — the scheduled/manual worker drains this.
   try {
-    // Hand the worker a fresh, Range-friendly RD CDN URL — NOT the RD token.
-    const cdnUrl = await resolveRdDirectUrl(parsed, userConfig, infoHash, fileIdx, log)
-    if (!cdnUrl) { log?.('WORKER_DISPATCH_SKIP', 'no RD CDN url to hand the worker'); return }
-    const res = await fetch(`https://api.github.com/repos/${WORKER_GH_REPO}/dispatches`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${token}`,
-        accept: 'application/vnd.github+json',
-        'content-type': 'application/json',
-        'user-agent': 'submarine-tr',
-        'x-github-api-version': '2022-11-28',
-      },
-      body: JSON.stringify({
-        event_type: 'mkv-extract',
-        client_payload: { cdnUrl, canonicalId, cacheTag, fileIdx: fileIdx ?? 0, lang: sourceLang || 'eng', infohash: key },
-      }),
-    })
-    if (res.ok || res.status === 204) {
+    const u = require('./store/upstash')
+    if (u.isConfigured()) {
+      await u.command(['HSET', EMBED_QUEUE_KEY, key, JSON.stringify(payload)])
+      await u.command(['EXPIRE', EMBED_QUEUE_KEY, String(24 * 3600)])
       _workerDispatchedAt.set(key, Date.now())
-      bumpMetric('worker_dispatched')
-      log?.('WORKER_DISPATCHED', `${canonicalId}: off-box extraction worker triggered — MKV sub in a few min`)
-      try { require('./error-log').recordInfo('embed-worker', `Dispatched off-box worker for ${canonicalId} (${key.slice(0, 8)}…) — heavy file, MKV sub arrives shortly`, { canonicalId, infoHash: key }) } catch (_) {}
-    } else {
-      const t = await res.text().catch(() => '')
-      log?.('WORKER_DISPATCH_FAIL', `HTTP ${res.status} ${t.slice(0, 120)}`)
+      bumpMetric('worker_enqueued')
+      log?.('WORKER_ENQUEUED', `${canonicalId}: queued for off-box MKV extraction`)
+      try { require('./error-log').recordInfo('embed-worker', `Queued ${canonicalId} (${key.slice(0, 8)}…) for off-box MKV extraction — worker will deliver the sub shortly`, { canonicalId, infoHash: key }) } catch (_) {}
     }
-  } catch (e) { log?.('WORKER_DISPATCH_ERR', e.message) }
+  } catch (e) { log?.('WORKER_ENQUEUE_ERR', e.message) }
+  // 2) Optional INSTANT dispatch when a PAT is configured (faster than the poll).
+  const token = process.env.GH_DISPATCH_TOKEN
+  if (token) {
+    try {
+      const res = await fetch(`https://api.github.com/repos/${WORKER_GH_REPO}/dispatches`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'content-type': 'application/json', 'user-agent': 'submarine-tr', 'x-github-api-version': '2022-11-28' },
+        body: JSON.stringify({ event_type: 'mkv-extract', client_payload: payload }),
+      })
+      if (res.ok || res.status === 204) { bumpMetric('worker_dispatched'); log?.('WORKER_DISPATCHED', `${canonicalId}: instant dispatch (PAT present)`) }
+      else { log?.('WORKER_DISPATCH_FAIL', `HTTP ${res.status}`) }
+    } catch (e) { log?.('WORKER_DISPATCH_ERR', e.message) }
+  }
 }
 
 // Status-placeholder subtitle entry. Used so Stremio always shows

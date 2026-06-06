@@ -1,121 +1,88 @@
 name: mkv-extract
 
-# Heavy-file embedded-subtitle extraction worker.
+# Heavy-file embedded-subtitle extraction worker (QUEUE DRAIN model).
 #
-# WHY: some MKVs (100+ stream anime fansub rips behind a slow proxy) can't be
-# probed/extracted on the Render free tier (0.1 CPU, ffmpeg seek-probe times out
-# — proven live on Spy×Family S1E12: 105 streams). This 2-core runner has fast
-# network + CPU, so mkvextract chews through them in minutes. The result is the
-# RAW embedded subtitle, POSTed back to the server, which translates + caches it
-# under the embed tag — so the user's next open serves a real MKV Turkish sub.
+# WHY: some MKVs (100+ stream anime fansub rips) can't be probed/extracted on the
+# Render free tier (0.1 CPU, ffmpeg seek-probe times out — proven on Spy×Family
+# S1E12: 105 streams). This 2-core runner has fast network + CPU, so mkvextract
+# chews through them in minutes.
 #
-# Triggered by the server (repository_dispatch type=mkv-extract) when it detects
-# a heavy-file embed failure, OR manually (workflow_dispatch) for testing.
+# The server ENQUEUES jobs (GET /api/embed/queue returns them, each with a fresh
+# Range-friendly RD CDN URL — NEVER the RD token). This worker DRAINS the queue:
+# download → mkvextract the best text sub → POST it to /api/embed/ingest, which
+# stashes it so the user's next open translates + caches it.
 #
-# Credentials (NEVER includes the RD token — the server resolves the time-limited
-# RD CDN URL and passes it in the payload):
-#   secrets.EMBED_WORKER_SECRET  — shared auth for the ingest POST (also on Render)
-#   secrets.INGEST_URL           — server base URL (defaults to the prod URL)
+# Triggers (any of them just drains the queue — single code path):
+#   • schedule   — every ~15 min, no GitHub PAT required (the worker pulls work)
+#   • dispatch   — `gh workflow run mkv-extract` (manual kick)
+#   • repository_dispatch — instant, only if the server has a GH_DISPATCH_TOKEN
+#
+# Only secret needed on GitHub: EMBED_WORKER_SECRET (already set). INGEST_URL
+# optional (defaults to prod).
 
 on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch: {}
   repository_dispatch:
     types: [mkv-extract]
-  workflow_dispatch:
-    inputs:
-      cdnUrl:      { description: 'RD CDN direct URL (time-limited)', required: true }
-      canonicalId: { description: 'e.g. tt13706018:1:12',            required: true }
-      cacheTag:    { description: 'embed cache tag base',            required: true }
-      fileIdx:     { description: 'file index in torrent',           required: false, default: '0' }
-      lang:        { description: 'wanted sub language (ISO-639)',   required: false, default: 'eng' }
-      infohash:    { description: 'torrent infohash',                required: false, default: '' }
 
 permissions:
   contents: read
 
-jobs:
-  extract:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - name: Collect inputs (dispatch payload OR manual inputs)
-        id: in
-        run: |
-          set -euo pipefail
-          CDN='${{ github.event.client_payload.cdnUrl || github.event.inputs.cdnUrl }}'
-          CID='${{ github.event.client_payload.canonicalId || github.event.inputs.canonicalId }}'
-          TAG='${{ github.event.client_payload.cacheTag || github.event.inputs.cacheTag }}'
-          IDX='${{ github.event.client_payload.fileIdx || github.event.inputs.fileIdx }}'
-          LNG='${{ github.event.client_payload.lang || github.event.inputs.lang }}'
-          IH='${{ github.event.client_payload.infohash || github.event.inputs.infohash }}'
-          [ -z "$CDN" ] && { echo "::error::no cdnUrl"; exit 1; }
-          [ -z "$CID" ] && { echo "::error::no canonicalId"; exit 1; }
-          # Never print the full signed URL (least-exposure); only its host.
-          echo "host=$(echo "$CDN" | sed -E 's#https?://([^/]+)/.*#\1#')" >> "$GITHUB_OUTPUT"
-          { echo "cdn<<EOF"; echo "$CDN"; echo "EOF"; } >> "$GITHUB_OUTPUT"
-          echo "cid=$CID"   >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG"   >> "$GITHUB_OUTPUT"
-          echo "idx=${IDX:-0}" >> "$GITHUB_OUTPUT"
-          echo "lng=${LNG:-eng}" >> "$GITHUB_OUTPUT"
-          echo "ih=$IH"     >> "$GITHUB_OUTPUT"
-          echo "Extracting $CID (idx=${IDX:-0}, lang=${LNG:-eng}) from host $(echo "$CDN" | sed -E 's#https?://([^/]+)/.*#\1#')"
+concurrency:
+  group: mkv-extract
+  cancel-in-progress: false
 
-      - name: Install mkvtoolnix
+jobs:
+  drain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: Install mkvtoolnix + jq
         run: sudo apt-get update -qq && sudo apt-get install -y -qq mkvtoolnix jq
 
-      - name: Download MKV (header+body via Range-friendly CDN)
-        run: |
-          set -euo pipefail
-          curl -fL --retry 4 --retry-delay 3 --connect-timeout 20 \
-            -A 'Mozilla/5.0 (compatible; SubmarineTR-Worker/1.0)' \
-            -o video.mkv '${{ steps.in.outputs.cdn }}'
-          ls -lh video.mkv
-
-      - name: Pick best TEXT subtitle track + extract
-        id: ex
-        run: |
-          set -euo pipefail
-          mkvmerge -J video.mkv > info.json
-          WANT='${{ steps.in.outputs.lng }}'
-          # Text subtitle codecs only (SubRip/UTF8, ASS/SSA, WebVTT) — never PGS/VobSub.
-          # Prefer exact language, then 3-letter prefix, then any text track.
-          TID=$(jq -r --arg want "$WANT" '
-            [ .tracks[]
-              | select(.type=="subtitles")
-              | select((.codec|ascii_downcase) | test("srt|subrip|utf8|ass|ssa|substation|vtt|webvtt"))
-            ] as $subs
-            | ( [ $subs[] | select((.properties.language//"")==$want) ][0]
-              // [ $subs[] | select(((.properties.language//"")|.[0:2])==($want[0:2])) ][0]
-              // $subs[0] )
-            | .id // empty' info.json)
-          if [ -z "$TID" ]; then echo "::warning::no text subtitle track"; echo "found=0" >> "$GITHUB_OUTPUT"; exit 0; fi
-          CODEC=$(jq -r --argjson id "$TID" '.tracks[] | select(.id==$id) | .codec' info.json)
-          echo "track $TID codec=$CODEC"
-          mkvextract tracks video.mkv "$TID:sub.out"
-          if [ ! -s sub.out ]; then echo "::warning::empty extract"; echo "found=0" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo "found=1" >> "$GITHUB_OUTPUT"
-          echo "codec=$CODEC" >> "$GITHUB_OUTPUT"
-          wc -c sub.out
-
-      - name: POST raw subtitle to the server ingest endpoint
-        if: steps.ex.outputs.found == '1'
+      - name: Drain the extraction queue
         env:
           INGEST_URL: ${{ secrets.INGEST_URL || 'https://smart-subs-tr.onrender.com' }}
           EMBED_WORKER_SECRET: ${{ secrets.EMBED_WORKER_SECRET }}
         run: |
-          set -euo pipefail
-          jq -n \
-            --arg cid '${{ steps.in.outputs.cid }}' \
-            --arg tag '${{ steps.in.outputs.tag }}' \
-            --arg idx '${{ steps.in.outputs.idx }}' \
-            --arg lng '${{ steps.in.outputs.lng }}' \
-            --arg ih  '${{ steps.in.outputs.ih }}' \
-            --arg codec '${{ steps.ex.outputs.codec }}' \
-            --rawfile srt sub.out \
-            '{canonicalId:$cid, cacheTag:$tag, fileIdx:($idx|tonumber? // 0), lang:$lng, infohash:$ih, codec:$codec, srt:$srt}' \
-            > payload.json
-          code=$(curl -s -o resp.txt -w '%{http_code}' -X POST "$INGEST_URL/api/embed/ingest" \
-            -H "content-type: application/json" \
-            -H "x-worker-secret: $EMBED_WORKER_SECRET" \
-            --data @payload.json)
-          echo "ingest HTTP $code"; cat resp.txt
-          [ "$code" = "200" ] || { echo "::error::ingest failed ($code)"; exit 1; }
+          set -uo pipefail
+          if [ -z "${EMBED_WORKER_SECRET:-}" ]; then echo "::error::EMBED_WORKER_SECRET not set on GitHub"; exit 1; fi
+          Q=$(curl -fsS --max-time 30 -H "x-worker-secret: $EMBED_WORKER_SECRET" "$INGEST_URL/api/embed/queue" || echo '{"items":[]}')
+          N=$(echo "$Q" | jq -r '.items | length' 2>/dev/null || echo 0)
+          echo "queue items: ${N:-0}"
+          if [ -z "$N" ] || [ "$N" = "0" ]; then echo "nothing to do"; exit 0; fi
+          echo "$Q" | jq -c '.items[]' | while read -r item; do
+            CDN=$(echo "$item" | jq -r '.cdnUrl'); CID=$(echo "$item" | jq -r '.canonicalId')
+            TAG=$(echo "$item" | jq -r '.cacheTag'); IDX=$(echo "$item" | jq -r '.fileIdx // 0')
+            LNG=$(echo "$item" | jq -r '.lang // "eng"'); IH=$(echo "$item" | jq -r '.infohash')
+            echo "::group::extract $CID ($IH)"
+            rm -f video.mkv sub.out info.json payload.json
+            if ! curl -fL --retry 3 --retry-delay 3 --connect-timeout 20 \
+                 -A 'Mozilla/5.0 (compatible; SubmarineTR-Worker/1.0)' -o video.mkv "$CDN"; then
+              echo "download failed — skip (CDN URL may have expired)"; echo "::endgroup::"; continue
+            fi
+            ls -lh video.mkv || true
+            if ! mkvmerge -J video.mkv > info.json 2>/dev/null; then echo "mkvmerge failed"; echo "::endgroup::"; continue; fi
+            TID=$(jq -r --arg want "$LNG" '
+              [ .tracks[] | select(.type=="subtitles")
+                | select((.codec|ascii_downcase)|test("srt|subrip|utf8|ass|ssa|substation|vtt|webvtt")) ] as $s
+              | ( [ $s[] | select((.properties.language//"")==$want) ][0]
+                // [ $s[] | select(((.properties.language//"")|.[0:2])==($want[0:2])) ][0]
+                // $s[0] ) | .id // empty' info.json)
+            if [ -z "$TID" ]; then echo "no text subtitle track"; echo "::endgroup::"; continue; fi
+            CODEC=$(jq -r --argjson id "$TID" '.tracks[] | select(.id==$id) | .codec' info.json)
+            if ! mkvextract tracks video.mkv "$TID:sub.out" || [ ! -s sub.out ]; then
+              echo "mkvextract failed/empty"; echo "::endgroup::"; continue
+            fi
+            echo "extracted track $TID ($CODEC), $(wc -c < sub.out) bytes"
+            jq -n --arg cid "$CID" --arg tag "$TAG" --arg idx "$IDX" --arg lng "$LNG" \
+                  --arg ih "$IH" --arg codec "$CODEC" --rawfile srt sub.out \
+              '{canonicalId:$cid, cacheTag:$tag, fileIdx:($idx|tonumber? // 0), lang:$lng, infohash:$ih, codec:$codec, srt:$srt}' > payload.json
+            code=$(curl -s -o resp.txt -w '%{http_code}' -X POST "$INGEST_URL/api/embed/ingest" \
+              -H "content-type: application/json" -H "x-worker-secret: $EMBED_WORKER_SECRET" --data @payload.json)
+            echo "ingest HTTP $code: $(cat resp.txt 2>/dev/null | head -c 200)"
+            echo "::endgroup::"
+          done
+          echo "drain complete"

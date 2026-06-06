@@ -1084,6 +1084,8 @@ app.post('/api/embed/ingest', express.json({ limit: '8mb' }), async (req, res) =
     const idx = Number.isFinite(Number(fileIdx)) ? Number(fileIdx) : null
     await cache.writeToHashCache(infohash, idx, String(lang || 'eng'), srt, 'rawworker',
       { via: 'gh-worker', codec: codec || null, canonicalId: canonicalId || null, bytes: srt.length })
+    // Dequeue this infohash — the worker is done with it.
+    try { const u = require('./store/upstash'); if (u.isConfigured()) await u.command(['HDEL', 'embed:queue', String(infohash).toLowerCase()]) } catch (_) {}
     try { errorLog.bump('embed_worker_ingest') } catch (_) {}
     errorLog.recordInfo('embed-worker',
       `Worker raw sub ingested for ${canonicalId || infohash.slice(0, 8)} (${(srt.length / 1024).toFixed(0)}KB, ${codec || '?'}) — next open translates + caches it`,
@@ -1091,6 +1093,30 @@ app.post('/api/embed/ingest', express.json({ limit: '8mb' }), async (req, res) =
     res.json({ ok: true, stored: true, bytes: srt.length })
   } catch (err) {
     errorLog.recordError('embed-worker', err, { canonicalId, infohash })
+    res.status(500).json({ ok: false, error: err.message })
+  }
+})
+
+// === Heavy-file worker → pending extraction QUEUE ===
+// The scheduled GitHub Actions worker drains this: each item carries a fresh,
+// Range-friendly RD CDN URL (NOT the RD token) the server resolved at enqueue
+// time. No GitHub PAT needed — the worker pulls work instead of being pushed.
+// Auth: the shared worker secret. Read-only (HGETALL); ingest does the HDEL.
+app.get('/api/embed/queue', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  const secret = process.env.EMBED_WORKER_SECRET
+  if (!secret) return res.status(503).json({ ok: false, error: 'queue not configured (EMBED_WORKER_SECRET unset)' })
+  if (req.get('x-worker-secret') !== secret) return res.status(403).json({ ok: false, error: 'forbidden' })
+  try {
+    const u = require('./store/upstash')
+    if (!u.isConfigured()) return res.json({ ok: true, items: [] })
+    const raw = await u.command(['HGETALL', 'embed:queue'])
+    const items = []
+    const push = (v) => { try { items.push(JSON.parse(v)) } catch (_) {} }
+    if (Array.isArray(raw)) { for (let i = 1; i < raw.length; i += 2) push(raw[i]) }
+    else if (raw && typeof raw === 'object') { for (const k of Object.keys(raw)) push(raw[k]) }
+    res.json({ ok: true, count: items.length, items })
+  } catch (err) {
     res.status(500).json({ ok: false, error: err.message })
   }
 })
