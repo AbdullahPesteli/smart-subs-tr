@@ -412,6 +412,69 @@ async function resolveRdHash(parsed, userConfig, log) {
   }
 }
 
+// Resolve the Real-Debrid DIRECT CDN URL for a torrent the user is playing.
+//
+// WHY: the aiostreams/MediaFusion playback URL is a PROXY — proven live to stall
+// ffmpeg's Range-seek probe (30s, zero output) on a 40+ stream anime MKV, while a
+// plain linear GET still trickled bytes. RD's own CDN link IS Range-friendly, so
+// ffmpeg can read the header + Cues + scattered sub blocks cheaply. We reuse the
+// SAME torrent-match + fileIdx→link mapping resolveRdHash uses (so the file picked
+// matches the rest of the pipeline), and GUARD with an exact-infohash check so a
+// different release in the user's library can never desync the subtitle timing.
+//
+// Returns the RD `.download` URL, or null (caller falls back to the proxy URL).
+async function resolveRdDirectUrl(parsed, userConfig, infoHash, log) {
+  const token = userConfig?.realDebrid?.token
+  if (!token) return null
+  try {
+    const matcher = require('./debrid/torrent-matcher')
+    const rd = require('./debrid/realdebrid')
+    const extraTitleNorms = await rdMatchTitleNorms(parsed)
+    const found = await matcher.findTorrentForImdb(token, {
+      imdbId: parsed.imdbId, season: parsed.season, episode: parsed.episode,
+      kind: parsed.kind, extraTitleNorms,
+    })
+    if (!found?.torrent?.hash) { log('RD_DIRECT_NO_MATCH', `${parsed.imdbId}`); return null }
+    // GUARD: only use RD-direct when the matched torrent IS the exact file being
+    // played. A different release would extract a sub with different timing.
+    if (infoHash && found.torrent.hash.toLowerCase() !== String(infoHash).toLowerCase()) {
+      log('RD_DIRECT_HASH_MISMATCH', `matched ${found.torrent.hash.slice(0, 8)}… ≠ playing ${String(infoHash).slice(0, 8)}… — skip`)
+      return null
+    }
+    let info = await rd.getTorrentInfo(token, found.torrent.id)
+    if (!Array.isArray(info.links) || info.links.length === 0) {
+      try { await rd.selectFiles(token, found.torrent.id, 'all') } catch (_) {}
+      info = await rd.getTorrentInfo(token, found.torrent.id)
+    }
+    if (!Array.isArray(info.links) || info.links.length === 0) { log('RD_DIRECT_NO_LINKS', `status=${info.status}`); return null }
+    // fileIdx → link, mirroring resolveRdHash (path-sorted selected files).
+    const selected = (info.files || []).filter(f => f.selected)
+    const pathSorted = selected.slice().sort((a, b) => String(a.path).localeCompare(String(b.path)))
+    let linkIdx = 0
+    if (found.matchedFileIdx != null && found.matchedFileIdx >= 0 && Array.isArray(found.torrent.files)) {
+      const targetFile = found.torrent.files[found.matchedFileIdx]
+      const i = targetFile ? pathSorted.findIndex(f => f.id === targetFile.id) : -1
+      if (i >= 0) linkIdx = i
+    } else {
+      const vids = selected.filter(f => /\.(mkv|mp4|avi|m4v|webm)$/i.test(f.path)).sort((a, b) => (b.bytes || 0) - (a.bytes || 0))
+      const i = vids[0] ? pathSorted.findIndex(f => f.id === vids[0].id) : -1
+      if (i >= 0) linkIdx = i
+    }
+    const debridLink = info.links[linkIdx] || info.links[0]
+    const unr = await rd.unrestrictLink(token, debridLink)
+    if (!unr?.download) { log('RD_DIRECT_UNRESTRICT_FAIL', `${parsed.imdbId}`); return null }
+    // Sanity: must be a sizable video (guards a wrong fileIdx → tiny/non-video file).
+    if (unr.filename && !/\.(mkv|mp4|avi|m4v|webm)$/i.test(unr.filename)) {
+      log('RD_DIRECT_NOT_VIDEO', `${unr.filename}`); return null
+    }
+    log('RD_DIRECT_OK', `${unr.filename || '?'} → RD CDN (Range-friendly)`)
+    return unr.download
+  } catch (err) {
+    log('RD_DIRECT_ERR', err.message)
+    return null
+  }
+}
+
 // Status-placeholder subtitle entry. Used so Stremio always shows
 // SOMETHING in the picker — even when we have no real subtitle to
 // offer — so the user knows whether the addon is still working, has
@@ -846,8 +909,9 @@ function classifyFailureReason(reason, errorMsg) {
 // stale "this file failed" markers written by the OLD extractor don't keep
 // suppressing a file the NEW extractor could now handle. Success caches are
 // untouched — only fail-markers carry/check this. v2: bounded fallback + ffmpeg
-// probe-size limits for 40+ stream anime MKVs.
-const EMBED_FAIL_MARKER_VERSION = 2
+// probe-size limits for 40+ stream anime MKVs. v3: RD-direct CDN URL (bypass the
+// proxy that stalls ffmpeg's seek).
+const EMBED_FAIL_MARKER_VERSION = 3
 
 // Write a fail-marker sidecar for an embed-tag so the next coverage
 // check knows to skip it until its TTL expires.
@@ -1855,6 +1919,16 @@ async function runHybridEmbedExtractionInner({ parsed, userConfig, targetLang, s
       return { ok: false, reason: 'low_memory' }
     }
     log('HYBRID_EMBED_EXTRACT_START', `track ${best.id} ${best.codec} lang=${best.lang}`)
+    // Prefer RD's own Range-friendly CDN URL over the aiostreams proxy for the
+    // actual byte-fetching: the proxy stalls ffmpeg's seek probe (proven live —
+    // 30s, zero output). resolveRdDirectUrl guards on the EXACT infohash, so we
+    // never switch releases; on any miss we keep the (redirect-resolved) proxy
+    // URL → strict improvement, never a regression.
+    let ffUrl = fetchUrl
+    if (infoHash) {
+      const rdDirect = await resolveRdDirectUrl(parsed, userConfig, infoHash, log)
+      if (rdDirect) { ffUrl = rdDirect; log('HYBRID_EMBED_RD_DIRECT', 'ffmpeg + stream will use RD CDN (Range-friendly), not the proxy') }
+    }
     // ⚡ FAST PATH (ffmpeg) — identical to the primary embed path: Range-fetch
     // ONLY the subtitle stream's scattered bytes (~5-25s vs the streaming
     // path's ~120s) so the result fits the long-poll window → in-place
@@ -1868,7 +1942,7 @@ async function runHybridEmbedExtractionInner({ parsed, userConfig, targetLang, s
       const ff = require('./mkv/subtitle-extract-ffmpeg')
       const lang3 = (typeof LANG_ISO3 === 'object' && LANG_ISO3[sourceLang]) ? LANG_ISO3[sourceLang] : sourceLang
       const tFf = Date.now()
-      const ffRes = await ff.extractSubtitleViaFfmpeg(fetchUrl, { lang: lang3, timeoutMs: 50000 })
+      const ffRes = await ff.extractSubtitleViaFfmpeg(ffUrl, { lang: lang3, timeoutMs: 50000 })
       if (ffRes?.srtText) {
         ex = { ok: true, srt: ffRes.srtText, cueCount: (ffRes.srtText.match(/-->/g) || []).length, bytesDownloaded: 0, elapsedMs: Date.now() - tFf, via: 'ffmpeg' }
         log('HYBRID_EMBED_FFMPEG_OK', `${ex.cueCount} cues in ${(ex.elapsedMs / 1000).toFixed(1)}s (ffmpeg fast-path, lang=${ffRes.lang || '?'})`)
@@ -1892,7 +1966,7 @@ async function runHybridEmbedExtractionInner({ parsed, userConfig, targetLang, s
       // BOUND the streaming fallback unless ffmpeg is genuinely missing. This is
       // the fix for the 250-483 MB box-starving downloads the user caught live.
       cappedFallback = !ffMissing
-      ex = await extract.extractSrtFromUrl(fetchUrl, {
+      ex = await extract.extractSrtFromUrl(ffUrl, {
         trackNumber: best.id,
         sourceLang,
         maxBytes: cappedFallback ? Math.min(maxBytes, FFMPEG_FALLBACK_MAX_BYTES) : maxBytes,
