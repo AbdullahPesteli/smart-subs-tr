@@ -412,65 +412,61 @@ async function resolveRdHash(parsed, userConfig, log) {
   }
 }
 
-// Resolve the Real-Debrid DIRECT CDN URL for a torrent the user is playing.
+// Resolve the Real-Debrid DIRECT CDN URL for the EXACT file the user is playing.
 //
 // WHY: the aiostreams/MediaFusion playback URL is a PROXY — proven live to stall
-// ffmpeg's Range-seek probe (30s, zero output) on a 40+ stream anime MKV, while a
-// plain linear GET still trickled bytes. RD's own CDN link IS Range-friendly, so
-// ffmpeg can read the header + Cues + scattered sub blocks cheaply. We reuse the
-// SAME torrent-match + fileIdx→link mapping resolveRdHash uses (so the file picked
-// matches the rest of the pipeline), and GUARD with an exact-infohash check so a
-// different release in the user's library can never desync the subtitle timing.
+// ffmpeg's Range-seek probe (30s, zero output), while RD's own CDN link IS
+// Range-friendly (the main path reading via RD got all the way to "stream 102").
+//
+// We look the torrent up by EXACT infohash (the file is unrestricted through the
+// user's own RD, so it IS in their library). NOT an imdb re-match — that picks a
+// sibling release whose hash differs and whose subtitle timing would desync. The
+// outcome is recorded to the diag ring so the proxy-vs-CDN decision is visible.
 //
 // Returns the RD `.download` URL, or null (caller falls back to the proxy URL).
-async function resolveRdDirectUrl(parsed, userConfig, infoHash, log) {
+async function resolveRdDirectUrl(parsed, userConfig, infoHash, fileIdx, log) {
   const token = userConfig?.realDebrid?.token
-  if (!token) return null
+  if (!token || !infoHash) return null
+  const errLog = (() => { try { return require('./error-log') } catch { return null } })()
+  const want = String(infoHash).toLowerCase()
+  const note = (reason, msg) => { try { errLog?.recordInfo('rd-direct', msg, { infoHash: want, reason }) } catch (_) {} }
   try {
-    const matcher = require('./debrid/torrent-matcher')
     const rd = require('./debrid/realdebrid')
-    const extraTitleNorms = await rdMatchTitleNorms(parsed)
-    const found = await matcher.findTorrentForImdb(token, {
-      imdbId: parsed.imdbId, season: parsed.season, episode: parsed.episode,
-      kind: parsed.kind, extraTitleNorms,
-    })
-    if (!found?.torrent?.hash) { log('RD_DIRECT_NO_MATCH', `${parsed.imdbId}`); return null }
-    // GUARD: only use RD-direct when the matched torrent IS the exact file being
-    // played. A different release would extract a sub with different timing.
-    if (infoHash && found.torrent.hash.toLowerCase() !== String(infoHash).toLowerCase()) {
-      log('RD_DIRECT_HASH_MISMATCH', `matched ${found.torrent.hash.slice(0, 8)}… ≠ playing ${String(infoHash).slice(0, 8)}… — skip`)
+    const torrents = await rd.listAllTorrents(token).catch(() => null)
+    if (!Array.isArray(torrents)) { note('list_failed', 'RD-direct: could not list RD torrents → proxy fallback'); return null }
+    const t = torrents.find(x => String(x.hash || '').toLowerCase() === want)
+    if (!t?.id) {
+      log('RD_DIRECT_NOT_IN_LIBRARY', `${want.slice(0, 8)}… absent (${torrents.length} torrents)`)
+      note('not_in_library', `RD-direct: infohash ${want.slice(0, 8)}… NOT in RD library (${torrents.length} torrents) → proxy fallback`)
       return null
     }
-    let info = await rd.getTorrentInfo(token, found.torrent.id)
+    let info = await rd.getTorrentInfo(token, t.id)
     if (!Array.isArray(info.links) || info.links.length === 0) {
-      try { await rd.selectFiles(token, found.torrent.id, 'all') } catch (_) {}
-      info = await rd.getTorrentInfo(token, found.torrent.id)
+      try { await rd.selectFiles(token, t.id, 'all') } catch (_) {}
+      info = await rd.getTorrentInfo(token, t.id)
     }
-    if (!Array.isArray(info.links) || info.links.length === 0) { log('RD_DIRECT_NO_LINKS', `status=${info.status}`); return null }
-    // fileIdx → link, mirroring resolveRdHash (path-sorted selected files).
+    if (!Array.isArray(info.links) || info.links.length === 0) { note('no_links', `RD-direct: torrent present but no links (status=${info.status})`); return null }
+    // Map fileIdx → link. RD links[] aligns with SELECTED files in path-sorted
+    // order. Clamp; if that index isn't a video, fall back to the largest video.
     const selected = (info.files || []).filter(f => f.selected)
     const pathSorted = selected.slice().sort((a, b) => String(a.path).localeCompare(String(b.path)))
-    let linkIdx = 0
-    if (found.matchedFileIdx != null && found.matchedFileIdx >= 0 && Array.isArray(found.torrent.files)) {
-      const targetFile = found.torrent.files[found.matchedFileIdx]
-      const i = targetFile ? pathSorted.findIndex(f => f.id === targetFile.id) : -1
-      if (i >= 0) linkIdx = i
-    } else {
+    let linkIdx = (fileIdx != null && fileIdx >= 0 && fileIdx < info.links.length) ? fileIdx : 0
+    const at = pathSorted[linkIdx]
+    if (!at || !/\.(mkv|mp4|avi|m4v|webm)$/i.test(at.path || '')) {
       const vids = selected.filter(f => /\.(mkv|mp4|avi|m4v|webm)$/i.test(f.path)).sort((a, b) => (b.bytes || 0) - (a.bytes || 0))
       const i = vids[0] ? pathSorted.findIndex(f => f.id === vids[0].id) : -1
       if (i >= 0) linkIdx = i
     }
     const debridLink = info.links[linkIdx] || info.links[0]
     const unr = await rd.unrestrictLink(token, debridLink)
-    if (!unr?.download) { log('RD_DIRECT_UNRESTRICT_FAIL', `${parsed.imdbId}`); return null }
-    // Sanity: must be a sizable video (guards a wrong fileIdx → tiny/non-video file).
-    if (unr.filename && !/\.(mkv|mp4|avi|m4v|webm)$/i.test(unr.filename)) {
-      log('RD_DIRECT_NOT_VIDEO', `${unr.filename}`); return null
-    }
-    log('RD_DIRECT_OK', `${unr.filename || '?'} → RD CDN (Range-friendly)`)
+    if (!unr?.download) { note('unrestrict_fail', 'RD-direct: unrestrict returned no download URL'); return null }
+    if (unr.filename && !/\.(mkv|mp4|avi|m4v|webm)$/i.test(unr.filename)) { note('not_video', `RD-direct: picked non-video ${unr.filename} → skip`); return null }
+    const host = (() => { try { return new URL(unr.download).host } catch { return 'rd-cdn' } })()
+    log('RD_DIRECT_OK', `${unr.filename || '?'} → ${host}`)
+    note('ok', `RD-direct OK: ${unr.filename || '?'} → ${host} (Range-friendly, bypassing the proxy)`)
     return unr.download
   } catch (err) {
-    log('RD_DIRECT_ERR', err.message)
+    note('error', `RD-direct error: ${err.message}`)
     return null
   }
 }
@@ -911,8 +907,9 @@ function classifyFailureReason(reason, errorMsg) {
 // untouched — only fail-markers carry/check this. v2: bounded fallback + ffmpeg
 // probe-size limits for 40+ stream anime MKVs. v3: RD-direct CDN URL (bypass the
 // proxy that stalls ffmpeg's seek). v4: -analyzeduration 0 (skip per-attachment
-// codec analysis on 100+ font-stream fansub MKVs).
-const EMBED_FAIL_MARKER_VERSION = 4
+// codec analysis on 100+ font-stream fansub MKVs). v5: RD-direct by EXACT
+// infohash (was imdb-match → hash-mismatch → proxy) + diag-ring outcome logging.
+const EMBED_FAIL_MARKER_VERSION = 5
 
 // Write a fail-marker sidecar for an embed-tag so the next coverage
 // check knows to skip it until its TTL expires.
@@ -1927,7 +1924,7 @@ async function runHybridEmbedExtractionInner({ parsed, userConfig, targetLang, s
     // URL → strict improvement, never a regression.
     let ffUrl = fetchUrl
     if (infoHash) {
-      const rdDirect = await resolveRdDirectUrl(parsed, userConfig, infoHash, log)
+      const rdDirect = await resolveRdDirectUrl(parsed, userConfig, infoHash, fileIdx, log)
       if (rdDirect) { ffUrl = rdDirect; log('HYBRID_EMBED_RD_DIRECT', 'ffmpeg + stream will use RD CDN (Range-friendly), not the proxy') }
     }
     // ⚡ FAST PATH (ffmpeg) — identical to the primary embed path: Range-fetch
