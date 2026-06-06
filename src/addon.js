@@ -1865,15 +1865,26 @@ const HYBRID_NO_MARKER_REASONS = new Set(['low_memory', 'tx_partial', 'tx_empty'
 // never clobbers an existing successful .srt, so this is safe.
 async function runHybridEmbedExtraction(ctx, canonicalId, directUrl, infoHash, fileIdx) {
   if (!directUrl || !/^https?:\/\//.test(directUrl)) return null
-  const { targetLang, cacheTag, log } = ctx
+  const { targetLang, sourceLang, cacheTag, log } = ctx
   const embeddedTag = cacheTag + EMBED_CACHE_SUFFIX
-  try {
-    const fm = await readEmbedFailMarker(canonicalId, targetLang, embeddedTag)
-    if (fm && !fm.expired) {
-      log?.('HYBRID_EMBED_FAIL_CACHED', `${canonicalId}: prior '${fm.reason || 'fail'}' still within TTL — skip, NO re-download (AI/catalog path serves instead)`)
-      return { ok: false, reason: fm.reason || 'cached_fail', cachedFail: true }
-    }
-  } catch (_) {}
+  // If the off-box worker already delivered a raw sub for this file, ALWAYS run
+  // the inner (it consumes the raw sub → translate → cache) — even past a
+  // fail-marker the box wrote when IT couldn't extract. Otherwise the marker
+  // would block the very result the worker produced.
+  let workerReady = false
+  try { workerReady = !!(infoHash && await cache.readFromHashCache(infoHash, fileIdx, sourceLang, 'rawworker')) } catch (_) {}
+  if (!workerReady) {
+    try {
+      const fm = await readEmbedFailMarker(canonicalId, targetLang, embeddedTag)
+      if (fm && !fm.expired) {
+        log?.('HYBRID_EMBED_FAIL_CACHED', `${canonicalId}: prior '${fm.reason || 'fail'}' within TTL — skip local re-try; nudging off-box worker`)
+        // The box can't extract this, but the off-box worker can — make sure the
+        // job is queued even though we skip the futile local re-attempt.
+        setImmediate(() => { maybeDispatchWorker(ctx, canonicalId, infoHash, fileIdx, sourceLang, cacheTag).catch(() => {}) })
+        return { ok: false, reason: fm.reason || 'cached_fail', cachedFail: true }
+      }
+    } catch (_) {}
+  }
   const result = await runHybridEmbedExtractionInner(ctx, canonicalId, directUrl, infoHash, fileIdx)
   if (result && result.ok === false && result.reason && !result.fromCache && !result.fromHashCache
       && !result.cachedFail && !HYBRID_NO_MARKER_REASONS.has(result.reason)) {
