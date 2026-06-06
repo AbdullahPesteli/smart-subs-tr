@@ -115,6 +115,33 @@ function recordInfo(source, message, context) {
   return record({ source, severity: 'info', message, context })
 }
 
+// === Outcome metrics (real success-rate, not failure-only guessing) ===
+// Lightweight named counters for delivery outcomes (embed / AI / alass), so
+// /api/metrics can report an actual success RATE. Persisted to Upstash via
+// HINCRBY so counts survive Render's deploys + free-tier spin-downs; degrades to
+// in-memory-only when Upstash isn't configured. Fire-and-forget — never blocks.
+const METRICS_KEY = 'metrics:counters'
+const _metrics = Object.create(null)
+function bump(metric, n = 1) {
+  if (!metric || typeof metric !== 'string' || !Number.isFinite(n)) return
+  _metrics[metric] = (_metrics[metric] || 0) + n
+  const u = upstashStore()
+  if (u) { try { u.command(['HINCRBY', METRICS_KEY, metric, String(n)]).catch(() => {}) } catch (_) {} }
+}
+async function getMetrics() {
+  const u = upstashStore()
+  if (u) {
+    try {
+      const raw = await u.command(['HGETALL', METRICS_KEY])
+      const obj = {}
+      if (Array.isArray(raw)) { for (let i = 0; i < raw.length; i += 2) obj[raw[i]] = Number(raw[i + 1]) || 0 }
+      else if (raw && typeof raw === 'object') { for (const k of Object.keys(raw)) obj[k] = Number(raw[k]) || 0 }
+      if (Object.keys(obj).length) return obj
+    } catch (_) {}
+  }
+  return { ..._metrics }
+}
+
 // Return entries newest-first so the UI can render directly without
 // reversing.
 function list() {
@@ -143,6 +170,8 @@ module.exports = {
   recordError,
   recordWarning,
   recordInfo,
+  bump,
+  getMetrics,
   list,
   listWarnings,
   listPersisted,

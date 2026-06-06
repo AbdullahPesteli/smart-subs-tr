@@ -1029,6 +1029,34 @@ app.get('/api/health', (req, res) => {
   })
 })
 
+// Outcome metrics — the REAL embed/AI success rate. Counters are persisted to
+// Upstash (HINCRBY) so they accumulate across Render restarts/spin-downs. The
+// embed denominator is extraction ATTEMPTS (the coverage path tries several
+// encodes per open), so embed_success_rate is per-attempt, not per-episode.
+// Read-only, no-auth, no-store — safe to hit from anywhere / a cron.
+app.get('/api/metrics', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Access-Control-Allow-Origin', '*')
+  let m = {}
+  try { m = await errorLog.getMetrics() } catch (_) {}
+  const n = (k) => Number(m[k] || 0)
+  const embedOk = n('embed_ok'), embedFail = n('embed_fail')
+  const embedTotal = embedOk + embedFail
+  const pct = (a, b) => (b > 0 ? Math.round((a / b) * 1000) / 10 : null)
+  res.json({
+    ok: true,
+    counters: m,
+    derived: {
+      embed_attempts: embedTotal,
+      embed_success_rate_pct: pct(embedOk, embedTotal),
+      ai_deliveries: n('ai_ok'),
+      ai_bad_quality_rejected: n('ai_bad_quality'),
+      alass_drift_corrections: n('alass_aligned'),
+    },
+    note: 'embed_* = per-ATTEMPT (several encodes tried per open); ai_ok = AI translations cached; alass_aligned = drift-corrections applied. Counters started at this deploy.',
+  })
+})
+
 // alass sync self-test — proves the bundled Linux binary actually RUNS and
 // corrects a known +5s offset on THIS host (Render). On a dev mac the binary
 // can't exec (wrong platform) → returns a NO-OP verdict (the safe fallback,

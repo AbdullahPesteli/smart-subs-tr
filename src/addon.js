@@ -592,6 +592,10 @@ function getEmbedMaxBytes(userConfig) {
 const FFMPEG_FALLBACK_MAX_BYTES = 64 * 1024 * 1024   // 64 MB
 const FFMPEG_FALLBACK_TIMEOUT_MS = 25 * 1000          // 25 s
 
+// Outcome metric counter — fire-and-forget, never throws. Feeds /api/metrics so
+// we can read a REAL embed/AI success rate instead of guessing from failures.
+const bumpMetric = (m, n = 1) => { try { require('./error-log').bump(m, n) } catch (_) {} }
+
 // Map embed-extraction failure reasons to user-visible placeholder kinds.
 // 'visible' means the user will see a labeled skip entry in the picker
 // instead of a forever-pending "extracting" live URL.
@@ -672,6 +676,7 @@ async function alignToEmbedIfCached(srt, canonicalId, targetLang, cacheTag, logF
     const aligned = await require('./subtitle/alass').alignWithAlass(srt, embedSrt)
     if (aligned !== srt && typeof logFn === 'function') {
       logFn('ALASS_ALIGNED', `AI sub timing aligned to embed (${canonicalId}, ${cacheTag})`)
+      bumpMetric('alass_aligned')
     }
     return aligned
   } catch (_) { return srt }
@@ -1643,9 +1648,11 @@ async function tryExtractFromCandidate(
       errLog?.recordWarning('embed-extract',
         `Extraction failed for ${canonicalId} [${reason}]: ${ex.message}${ffProbeErr ? ` | ffmpeg-probe: ${ffProbeErr.slice(-160)}` : ''}`,
         { canonicalId, reason })
+      bumpMetric('embed_fail'); bumpMetric(`embed_fail_${reason}`)
       return { ok: false, reason, detail: ex.message }
     }
     log('EMBED_EXTRACT_OK', `${ex.cueCount} cues, ${(ex.bytesDownloaded / 1024 / 1024).toFixed(0)} MB, ${(ex.elapsedMs / 1000).toFixed(1)}s`)
+    bumpMetric('embed_ok')
 
     // 7. Parse → translate → cache (with EMBED_CACHE_SUFFIX tag)
     // Strip display tags BEFORE translation — MKV ASS tracks especially
@@ -1990,9 +1997,11 @@ async function runHybridEmbedExtractionInner({ parsed, userConfig, targetLang, s
       if (reason === 'too_large') {
         return { ok: false, reason: 'too_large', detail: ex.message }
       }
+      bumpMetric('embed_fail'); bumpMetric(`embed_fail_${reason}`)
       return { ok: false, reason, detail: ex.message }
     }
     log('HYBRID_EMBED_EXTRACT_OK', `${ex.cueCount} cues, ${(ex.bytesDownloaded / 1024 / 1024).toFixed(0)} MB, ${(ex.elapsedMs / 1000).toFixed(1)}s`)
+    bumpMetric('embed_ok')
 
     // Step 4: Strip tags, translate, rebuild SRT
     const blocks = parseSrt(convertAssToSrt(ex.srt)).map(b => ({
@@ -4008,6 +4017,7 @@ function buildAddonForConfig(userConfig) {
       partialSaveChain = partialSaveChain.then(() => cache.writeToCache(canonicalId, targetLang, outSrt, cacheTag, _primaryMeta))
       await partialSaveChain
       log('CACHE_WRITE', cache.getCachePath(canonicalId, targetLang, cacheTag))
+      bumpMetric('ai_ok')
 
       // AI translation alternatives — background translation of the alt sources.
       // Fire-and-forget AFTER the primary is cached + returned, mirroring the
