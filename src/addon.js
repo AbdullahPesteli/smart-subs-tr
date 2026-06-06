@@ -910,8 +910,9 @@ function classifyFailureReason(reason, errorMsg) {
 // suppressing a file the NEW extractor could now handle. Success caches are
 // untouched — only fail-markers carry/check this. v2: bounded fallback + ffmpeg
 // probe-size limits for 40+ stream anime MKVs. v3: RD-direct CDN URL (bypass the
-// proxy that stalls ffmpeg's seek).
-const EMBED_FAIL_MARKER_VERSION = 3
+// proxy that stalls ffmpeg's seek). v4: -analyzeduration 0 (skip per-attachment
+// codec analysis on 100+ font-stream fansub MKVs).
+const EMBED_FAIL_MARKER_VERSION = 4
 
 // Write a fail-marker sidecar for an embed-tag so the next coverage
 // check knows to skip it until its TTL expires.

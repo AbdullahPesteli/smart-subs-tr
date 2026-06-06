@@ -90,7 +90,15 @@ async function extractSubtitleViaFfmpeg(url, opts = {}) {
   // the Tracks header (first ~MB), so a few MB enumerates the sub track — we never
   // need to analyze the video/font packets. This lets the probe FINISH instead of
   // timing out, so the real extraction gets a chance to run.
-  const probeLimits = ['-probesize', '5M', '-analyzeduration', '5M']
+  // -analyzeduration 0: do NOT spend time finding codec parameters for every
+  // stream. Proven live: a 100+ stream fansub MKV ("codec parameters for stream
+  // 102 (Attachment)") makes ffmpeg burn the whole probe budget analyzing font
+  // attachments. The subtitle track's codec + language come from the MKV Tracks
+  // HEADER (CodecID/Language), which ffmpeg reads regardless — so we still get a
+  // correct stream list, just without the multi-second per-attachment analysis.
+  // -probesize 3M: read just enough to pass the early Tracks element (the sub is
+  // declared there, before the bulky Attachments/fonts).
+  const probeLimits = ['-probesize', '3M', '-analyzeduration', '0']
   // 1) Probe (reads ~header only → fast): list subtitle streams + codecs.
   const probe = await run(bin, ['-hide_banner', ...probeLimits, ...httpArgs, '-i', url], { timeoutMs: Math.min(timeoutMs, 30000) })
   // Did ffmpeg actually READ the container? If it listed ANY stream, the probe
