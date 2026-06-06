@@ -31,7 +31,13 @@ app.set('etag', false)
 // Trust exactly one hop; do not blindly trust an arbitrary number of
 // hops (which would let clients spoof X-Forwarded-For). Audit: ln-621.
 app.set('trust proxy', 1)
-app.use(express.json({ limit: '256kb' }))
+// Global JSON body parser. 256kb is plenty for config/admin POSTs. The MKV
+// worker ingest carries a raw subtitle track (a heavy .ass can be 100s of KB),
+// so that ONE path is skipped here and parsed by its own larger parser below.
+app.use((req, res, next) => {
+  if (req.path === '/api/embed/ingest') return next()
+  return express.json({ limit: '256kb' })(req, res, next)
+})
 
 // --- CORS (Stremio requires *) ---
 app.use((req, res, next) => {
@@ -1055,6 +1061,38 @@ app.get('/api/metrics', async (req, res) => {
     },
     note: 'embed_* = per-ATTEMPT (several encodes tried per open); ai_ok = AI translations cached; alass_aligned = drift-corrections applied. Counters started at this deploy.',
   })
+})
+
+// === Heavy-file MKV worker → ingest the RAW extracted subtitle ===
+// The GitHub Actions worker (.github/workflows/mkv-extract.yml) does the off-box
+// extraction the free-tier box can't (100+ stream fansub MKVs — proven: ffmpeg
+// seek-probe times out on Spy×Family's 105 streams). It POSTs the raw track here;
+// we stash it keyed by infohash (hash-cache, 'rawworker' tag) so the next normal
+// embed request translates + caches it (translation needs the user's cfg, which
+// only the request flow carries). Auth: a shared secret (also a GH Actions
+// secret). Own 8mb parser — a heavy .ass dialogue track can exceed the 256kb cap.
+app.post('/api/embed/ingest', express.json({ limit: '8mb' }), async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  const secret = process.env.EMBED_WORKER_SECRET
+  if (!secret) return res.status(503).json({ ok: false, error: 'ingest not configured (EMBED_WORKER_SECRET unset)' })
+  if (req.get('x-worker-secret') !== secret) return res.status(403).json({ ok: false, error: 'forbidden' })
+  const { canonicalId, infohash, fileIdx, lang, srt, codec } = req.body || {}
+  if (!infohash || typeof infohash !== 'string') return res.status(400).json({ ok: false, error: 'infohash required' })
+  if (!srt || typeof srt !== 'string' || !/-->|Dialogue:/.test(srt)) return res.status(400).json({ ok: false, error: 'valid srt/ass body required' })
+  try {
+    const cache = require('./cache')
+    const idx = Number.isFinite(Number(fileIdx)) ? Number(fileIdx) : null
+    await cache.writeToHashCache(infohash, idx, String(lang || 'eng'), srt, 'rawworker',
+      { via: 'gh-worker', codec: codec || null, canonicalId: canonicalId || null, bytes: srt.length })
+    try { errorLog.bump('embed_worker_ingest') } catch (_) {}
+    errorLog.recordInfo('embed-worker',
+      `Worker raw sub ingested for ${canonicalId || infohash.slice(0, 8)} (${(srt.length / 1024).toFixed(0)}KB, ${codec || '?'}) — next open translates + caches it`,
+      { canonicalId, infohash, fileIdx: idx, bytes: srt.length })
+    res.json({ ok: true, stored: true, bytes: srt.length })
+  } catch (err) {
+    errorLog.recordError('embed-worker', err, { canonicalId, infohash })
+    res.status(500).json({ ok: false, error: err.message })
+  }
 })
 
 // alass sync self-test — proves the bundled Linux binary actually RUNS and

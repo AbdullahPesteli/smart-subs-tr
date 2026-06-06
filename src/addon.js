@@ -471,6 +471,53 @@ async function resolveRdDirectUrl(parsed, userConfig, infoHash, fileIdx, log) {
   }
 }
 
+// === Off-box heavy-file extraction dispatch ===
+// When the free-tier box can't extract a heavy MKV (100+ stream fansub →
+// ffmpeg seek-probe timeout), fire a GitHub Actions worker that does it on a
+// 2-core runner and POSTs the raw sub back to /api/embed/ingest. The next open
+// then translates + caches it. Needs GH_DISPATCH_TOKEN (fine-grained PAT with
+// Actions:write) — silently no-ops when unset, so nothing breaks without it.
+const WORKER_GH_REPO = process.env.GH_REPO || 'AbdullahPesteli/smart-subs-tr'
+const WORKER_REDISPATCH_MS = 6 * 60 * 60 * 1000   // don't re-fire the same file within 6h
+const _workerDispatchedAt = new Map()             // infohash → ts (in-memory dedup)
+async function maybeDispatchWorker({ parsed, userConfig, log }, canonicalId, infoHash, fileIdx, sourceLang, cacheTag) {
+  const token = process.env.GH_DISPATCH_TOKEN
+  if (!token || !infoHash) return
+  const key = String(infoHash).toLowerCase()
+  const last = _workerDispatchedAt.get(key)
+  if (last && Date.now() - last < WORKER_REDISPATCH_MS) return
+  // Already have a worker-extracted raw sub for this file? Nothing to do.
+  try { if (await cache.readFromHashCache(infoHash, fileIdx, sourceLang, 'rawworker')) return } catch (_) {}
+  try {
+    // Hand the worker a fresh, Range-friendly RD CDN URL — NOT the RD token.
+    const cdnUrl = await resolveRdDirectUrl(parsed, userConfig, infoHash, fileIdx, log)
+    if (!cdnUrl) { log?.('WORKER_DISPATCH_SKIP', 'no RD CDN url to hand the worker'); return }
+    const res = await fetch(`https://api.github.com/repos/${WORKER_GH_REPO}/dispatches`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/vnd.github+json',
+        'content-type': 'application/json',
+        'user-agent': 'submarine-tr',
+        'x-github-api-version': '2022-11-28',
+      },
+      body: JSON.stringify({
+        event_type: 'mkv-extract',
+        client_payload: { cdnUrl, canonicalId, cacheTag, fileIdx: fileIdx ?? 0, lang: sourceLang || 'eng', infohash: key },
+      }),
+    })
+    if (res.ok || res.status === 204) {
+      _workerDispatchedAt.set(key, Date.now())
+      bumpMetric('worker_dispatched')
+      log?.('WORKER_DISPATCHED', `${canonicalId}: off-box extraction worker triggered — MKV sub in a few min`)
+      try { require('./error-log').recordInfo('embed-worker', `Dispatched off-box worker for ${canonicalId} (${key.slice(0, 8)}…) — heavy file, MKV sub arrives shortly`, { canonicalId, infoHash: key }) } catch (_) {}
+    } else {
+      const t = await res.text().catch(() => '')
+      log?.('WORKER_DISPATCH_FAIL', `HTTP ${res.status} ${t.slice(0, 120)}`)
+    }
+  } catch (e) { log?.('WORKER_DISPATCH_ERR', e.message) }
+}
+
 // Status-placeholder subtitle entry. Used so Stremio always shows
 // SOMETHING in the picker — even when we have no real subtitle to
 // offer — so the user knows whether the addon is still working, has
@@ -1943,11 +1990,26 @@ async function runHybridEmbedExtractionInner({ parsed, userConfig, targetLang, s
     let ffNoTextSub = false
     let ffMissing = false
     let ffProbeErr = ''
+    // Off-box worker (GitHub Actions, .github/workflows/mkv-extract.yml) already
+    // extracted this heavy file? Use that raw track exactly like a successful
+    // local extract — skip ffmpeg + the streaming fallback, go straight to
+    // translate + cache. This is the path that finally delivers MKV subs for the
+    // 100+ stream files the free-tier box can't probe.
+    if (infoHash) {
+      try {
+        const rawSrt = await cache.readFromHashCache(infoHash, fileIdx, sourceLang, 'rawworker')
+        if (rawSrt && /-->|Dialogue:/.test(rawSrt)) {
+          ex = { ok: true, srt: rawSrt, cueCount: (rawSrt.match(/-->/g) || []).length, bytesDownloaded: 0, elapsedMs: 0, via: 'worker' }
+          log('HYBRID_EMBED_WORKER_HIT', `${canonicalId}: using off-box worker raw sub (${ex.cueCount} cues) — translating + caching`)
+          bumpMetric('embed_worker_hit')
+        }
+      } catch (_) {}
+    }
     try {
       const ff = require('./mkv/subtitle-extract-ffmpeg')
       const lang3 = (typeof LANG_ISO3 === 'object' && LANG_ISO3[sourceLang]) ? LANG_ISO3[sourceLang] : sourceLang
       const tFf = Date.now()
-      const ffRes = await ff.extractSubtitleViaFfmpeg(ffUrl, { lang: lang3, timeoutMs: 50000 })
+      const ffRes = ex ? null : await ff.extractSubtitleViaFfmpeg(ffUrl, { lang: lang3, timeoutMs: 50000 })
       if (ffRes?.srtText) {
         ex = { ok: true, srt: ffRes.srtText, cueCount: (ffRes.srtText.match(/-->/g) || []).length, bytesDownloaded: 0, elapsedMs: Date.now() - tFf, via: 'ffmpeg' }
         log('HYBRID_EMBED_FFMPEG_OK', `${ex.cueCount} cues in ${(ex.elapsedMs / 1000).toFixed(1)}s (ffmpeg fast-path, lang=${ffRes.lang || '?'})`)
@@ -1994,6 +2056,12 @@ async function runHybridEmbedExtractionInner({ parsed, userConfig, targetLang, s
       errLog?.recordWarning('hybrid-embed-extract',
         `${canonicalId}: subtitle extraction FAILED from ${dHost} [${reason}] — ${ex.message}${ffProbeErr ? ` | ffmpeg-probe: ${ffProbeErr.slice(-160)}` : ''}`,
         { canonicalId, reason, host: dHost })
+      // Heavy file the free-tier box can't extract → fire the off-box GitHub
+      // Actions worker (fire-and-forget; no-op without GH_DISPATCH_TOKEN). It
+      // mkvextracts on a 2-core runner + POSTs the raw sub to /api/embed/ingest;
+      // the next open translates + caches it. THIS is what delivers MKV subs for
+      // the 100+ stream files (Spy×Family etc.).
+      setImmediate(() => { maybeDispatchWorker({ parsed, userConfig, log }, canonicalId, infoHash, fileIdx, sourceLang, cacheTag).catch(() => {}) })
       if (reason === 'too_large') {
         return { ok: false, reason: 'too_large', detail: ex.message }
       }
