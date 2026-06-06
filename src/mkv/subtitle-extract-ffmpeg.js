@@ -82,8 +82,17 @@ async function extractSubtitleViaFfmpeg(url, opts = {}) {
     httpArgs.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5')
   }
 
-  // 1) Probe (reads only the header → fast): list subtitle streams + codecs.
-  const probe = await run(bin, ['-hide_banner', ...httpArgs, '-i', url], { timeoutMs: Math.min(timeoutMs, 20000) })
+  // -probesize / -analyzeduration cap how much ffmpeg reads to ENUMERATE streams.
+  // Anime fansub MKVs ship 40+ streams (multi-audio + dozens of font ATTACHMENTS);
+  // ffmpeg's default deep per-stream analysis, over a slow Range link, blows past
+  // the timeout (proven live: probe "[timeout]" + "codec parameters for stream 42
+  // (Attachment)" on a 42-stream Bilibili rip). The subtitle CodecID is declared in
+  // the Tracks header (first ~MB), so a few MB enumerates the sub track — we never
+  // need to analyze the video/font packets. This lets the probe FINISH instead of
+  // timing out, so the real extraction gets a chance to run.
+  const probeLimits = ['-probesize', '5M', '-analyzeduration', '5M']
+  // 1) Probe (reads ~header only → fast): list subtitle streams + codecs.
+  const probe = await run(bin, ['-hide_banner', ...probeLimits, ...httpArgs, '-i', url], { timeoutMs: Math.min(timeoutMs, 30000) })
   // Did ffmpeg actually READ the container? If it listed ANY stream, the probe
   // succeeded and its verdict on subtitle tracks is AUTHORITATIVE — there is no
   // extractable text sub, so the caller MUST NOT fall back to the streaming
@@ -108,7 +117,7 @@ async function extractSubtitleViaFfmpeg(url, opts = {}) {
   //    subrip/ass/ssa/webvtt → srt; image codecs already excluded above).
   const ex = await run(bin, [
     '-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
-    ...httpArgs, '-i', url,
+    ...probeLimits, ...httpArgs, '-i', url,
     '-map', `0:s:${chosen.ordinal}`, '-c:s', 'srt', '-f', 'srt', '-',
   ], { timeoutMs })
 

@@ -842,6 +842,13 @@ function classifyFailureReason(reason, errorMsg) {
   return '_default'
 }
 
+// Bump when the extraction LOGIC changes (e.g. ffmpeg probe flags/timeouts), so
+// stale "this file failed" markers written by the OLD extractor don't keep
+// suppressing a file the NEW extractor could now handle. Success caches are
+// untouched — only fail-markers carry/check this. v2: bounded fallback + ffmpeg
+// probe-size limits for 40+ stream anime MKVs.
+const EMBED_FAIL_MARKER_VERSION = 2
+
 // Write a fail-marker sidecar for an embed-tag so the next coverage
 // check knows to skip it until its TTL expires.
 //
@@ -878,6 +885,7 @@ async function writeEmbedFailMarker(canonicalId, targetLang, embedTag, reason, e
       failedAt: Date.now(),
       retryAfter: Date.now() + ttl,
       retryTtlMs: ttl,
+      failMarkerVersion: EMBED_FAIL_MARKER_VERSION,
     })
   } catch (_) { /* best-effort */ }
 }
@@ -885,6 +893,10 @@ async function writeEmbedFailMarker(canonicalId, targetLang, embedTag, reason, e
 async function readEmbedFailMarker(canonicalId, targetLang, embedTag) {
   const meta = await cache.readMetadata(canonicalId, targetLang, embedTag).catch(() => null)
   if (!meta?.embedFailed) return null
+  // Marker written by an OLDER extractor version → ignore it, give the improved
+  // extractor a fresh shot (without waiting out the TTL). Success caches never
+  // carry embedFailed, so they're unaffected.
+  if ((meta.failMarkerVersion || 1) !== EMBED_FAIL_MARKER_VERSION) return null
   return {
     reason: meta.failedReason,
     detail: meta.failedDetail,
@@ -1519,7 +1531,7 @@ async function tryExtractFromCandidate(
       const ff = require('./mkv/subtitle-extract-ffmpeg')
       const lang3 = (typeof LANG_ISO3 === 'object' && LANG_ISO3[sourceLang]) ? LANG_ISO3[sourceLang] : sourceLang
       const tFf = Date.now()
-      const ffRes = await ff.extractSubtitleViaFfmpeg(fileUrl, { lang: lang3, timeoutMs: 40000 })
+      const ffRes = await ff.extractSubtitleViaFfmpeg(fileUrl, { lang: lang3, timeoutMs: 50000 })
       if (ffRes?.srtText) {
         ex = { ok: true, srt: ffRes.srtText, cueCount: (ffRes.srtText.match(/-->/g) || []).length, bytesDownloaded: 0, elapsedMs: Date.now() - tFf, via: 'ffmpeg' }
         log('EMBED_FFMPEG_OK', `${ex.cueCount} cues in ${(ex.elapsedMs / 1000).toFixed(1)}s (ffmpeg fast-path, lang=${ffRes.lang || '?'})`)
@@ -1856,7 +1868,7 @@ async function runHybridEmbedExtractionInner({ parsed, userConfig, targetLang, s
       const ff = require('./mkv/subtitle-extract-ffmpeg')
       const lang3 = (typeof LANG_ISO3 === 'object' && LANG_ISO3[sourceLang]) ? LANG_ISO3[sourceLang] : sourceLang
       const tFf = Date.now()
-      const ffRes = await ff.extractSubtitleViaFfmpeg(fetchUrl, { lang: lang3, timeoutMs: 40000 })
+      const ffRes = await ff.extractSubtitleViaFfmpeg(fetchUrl, { lang: lang3, timeoutMs: 50000 })
       if (ffRes?.srtText) {
         ex = { ok: true, srt: ffRes.srtText, cueCount: (ffRes.srtText.match(/-->/g) || []).length, bytesDownloaded: 0, elapsedMs: Date.now() - tFf, via: 'ffmpeg' }
         log('HYBRID_EMBED_FFMPEG_OK', `${ex.cueCount} cues in ${(ex.elapsedMs / 1000).toFixed(1)}s (ffmpeg fast-path, lang=${ffRes.lang || '?'})`)
