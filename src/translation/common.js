@@ -170,6 +170,20 @@ ANIME RULES:
 - Keep attack, technique and special-term names consistent across the whole episode; reuse glossary terms exactly.`
   }
 
+  // Japanese-source anti-literal rule (#73 quality). The #1 complaint on anime
+  // is "devrik/absürt" Turkish — because Japanese is structurally so far from
+  // Turkish that a literal, word-order-preserving render reads as broken. This
+  // fires for ANY Japanese source (not gated on honorifics) since it's about
+  // translation quality, not honorific handling.
+  if (cfg.sourceLang === 'ja' || cfg.isAnime) {
+    system += `
+
+JAPANESE SOURCE — READ CAREFULLY (this is the #1 quality issue):
+- Japanese is SOV, routinely OMITS the subject and object, and leans heavily on context. Translating word-by-word or keeping the Japanese word order produces broken, unnatural Turkish ("devrik cümle") — this is the single biggest complaint. Avoid it at all costs.
+- For EACH line: first understand the FULL meaning (use the surrounding lines as context), infer any dropped subject/object, THEN write the line the way a native Turkish speaker — or a polished Turkish fansub — would actually say it.
+- Naturalness and watchability beat literal fidelity to Japanese structure. If a literal rendering sounds odd in Turkish, rephrase it so it flows. Never output a stiff or inverted sentence just because that mirrors the Japanese.`
+  }
+
   // RTL target hint (Aslı's finding #4) — preserve directional marks, don't
   // mirror or reorder Latin proper nouns inside RTL text.
   if (isRTL(targetLang)) {

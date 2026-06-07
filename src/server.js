@@ -1121,6 +1121,37 @@ app.get('/api/embed/queue', async (req, res) => {
   }
 })
 
+// === Diag: live translation-quality test ===
+// Run real lines through Gemini with the CURRENT system instruction (or an
+// override) so we can SEE + compare quality (e.g. JP→TR devrik) before/after a
+// prompt change — instead of guessing. Auth: worker secret. Uses the server's
+// GEMINI_API_KEY. Never caches; purely for inspection.
+app.post('/api/diag/translate', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  const secret = process.env.EMBED_WORKER_SECRET
+  if (!secret || req.get('x-worker-secret') !== secret) return res.status(403).json({ ok: false, error: 'forbidden' })
+  const apiKey = process.env.GEMINI_API_KEY
+  if (!apiKey) return res.status(503).json({ ok: false, error: 'GEMINI_API_KEY unset' })
+  const { lines, sourceLang = 'ja', targetLang = 'tr', model = 'gemini-3.1-flash-lite', systemOverride } = req.body || {}
+  if (!Array.isArray(lines) || lines.length === 0) return res.status(400).json({ ok: false, error: 'lines[] required' })
+  try {
+    const { buildSystemInstruction } = require('./translation/common')
+    const system = (typeof systemOverride === 'string' && systemOverride)
+      ? systemOverride
+      : buildSystemInstruction({ sourceLang, targetLang, isAnime: sourceLang === 'ja' })
+    const { GoogleGenerativeAI } = require('@google/generative-ai')
+    const genAI = new GoogleGenerativeAI(apiKey)
+    const m = genAI.getGenerativeModel({ model, systemInstruction: system, generationConfig: { temperature: 0.3, topP: 0.95, maxOutputTokens: 4096 } })
+    const numbered = lines.map((l, i) => `[${i + 1}] ${l}`).join('\n')
+    const prompt = `Translate the following subtitle lines. Return ONLY the translated lines with the same [N] indices, one per line.\n\n${numbered}`
+    const t0 = Date.now()
+    const result = await m.generateContent(prompt)
+    res.json({ ok: true, model, sourceLang, targetLang, elapsedMs: Date.now() - t0, systemLen: system.length, output: result.response.text() })
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message })
+  }
+})
+
 // alass sync self-test — proves the bundled Linux binary actually RUNS and
 // corrects a known +5s offset on THIS host (Render). On a dev mac the binary
 // can't exec (wrong platform) → returns a NO-OP verdict (the safe fallback,
