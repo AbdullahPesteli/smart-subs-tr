@@ -1152,6 +1152,39 @@ app.post('/api/diag/translate', async (req, res) => {
   }
 })
 
+// === Diag: read a cached subtitle (inspect the ACTUAL delivered translation) ===
+// Lets us look directly at what the user watched — e.g. confirm the JP→TR devrik
+// in a specific episode's cached AI sub. Read-only, no Gemini key needed. Auth:
+// worker secret. ?id=tt..:s:e &lang=tr [&full=1 for whole srt of the AI entry].
+app.get('/api/diag/cache', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  const secret = process.env.EMBED_WORKER_SECRET
+  if (!secret || req.get('x-worker-secret') !== secret) return res.status(403).json({ ok: false, error: 'forbidden' })
+  const id = String(req.query.id || ''), lang = String(req.query.lang || 'tr')
+  if (!id) return res.status(400).json({ ok: false, error: 'id required (e.g. tt13706018:1:12)' })
+  try {
+    const u = require('./store/upstash')
+    if (!u.isConfigured()) return res.json({ ok: true, entries: [] })
+    const PREFIX = 'srtcache:'
+    const slug = id.replace(/:/g, '_').replace(/[^a-zA-Z0-9_-]/g, '')
+    const keys = await u.scanAll({ match: `${PREFIX}${slug}_${lang}*.srt`, count: 200, maxKeys: 50 })
+    const entries = []
+    for (const k of (keys || [])) {
+      const file = k.slice(PREFIX.length)
+      const raw = await u.getRaw(k).catch(() => null)
+      if (!raw) continue
+      const cues = (raw.match(/-->/g) || []).length
+      const isEmbed = /_embedded/.test(file)
+      // Return the head (or full) of the AI entry so we can read the actual TR.
+      const wantBody = (req.query.full ? true : !isEmbed)
+      entries.push({ file, cues, embedded: isEmbed, bytes: raw.length, content: wantBody ? raw.slice(0, req.query.full ? 20000 : 2500) : null })
+    }
+    res.json({ ok: true, count: entries.length, entries })
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message })
+  }
+})
+
 // alass sync self-test — proves the bundled Linux binary actually RUNS and
 // corrects a known +5s offset on THIS host (Render). On a dev mac the binary
 // can't exec (wrong platform) → returns a NO-OP verdict (the safe fallback,
