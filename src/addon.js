@@ -967,7 +967,9 @@ function classifyFailureReason(reason, errorMsg) {
 // proxy that stalls ffmpeg's seek). v4: -analyzeduration 0 (skip per-attachment
 // codec analysis on 100+ font-stream fansub MKVs). v5: RD-direct by EXACT
 // infohash (was imdb-match → hash-mismatch → proxy) + diag-ring outcome logging.
-const EMBED_FAIL_MARKER_VERSION = 5
+// v6: AnimeTosho btih zero-download path (pre-extracted embedded subs) — old
+// sub_unreachable markers must not suppress it.
+const EMBED_FAIL_MARKER_VERSION = 6
 
 // Write a fail-marker sidecar for an embed-tag so the next coverage
 // check knows to skip it until its TTL expires.
@@ -1647,11 +1649,26 @@ async function tryExtractFromCandidate(
     let ffNoTextSub = false
     let ffMissing = false
     let ffProbeErr = ''
+    // ⚡⚡ ZERO-DOWNLOAD PATH (AnimeTosho btih): the release's embedded subs are
+    // already server-side-extracted on AnimeTosho for every Nyaa-indexed anime.
+    // One ~10KB fetch by the EXACT infohash beats everything below it (ffmpeg
+    // Range tricks, 100MB streaming, the off-box worker) — and the result is
+    // perfectly synced by construction. Misses cheaply for non-anime.
+    if (infoHash) {
+      try {
+        const at = await require('./subtitle/animetosho').fetchRawByInfoHash({ infoHash, timeoutMs: 20000 })
+        if (at?.assText) {
+          ex = { ok: true, srt: at.assText, cueCount: (at.assText.match(/Dialogue:/g) || []).length, bytesDownloaded: 0, elapsedMs: 0, via: 'animetosho' }
+          log('EMBED_ANIMETOSHO_HIT', `${canonicalId}: pre-extracted ${at.lang} sub via btih (${at.title ? at.title.slice(0, 60) : '?'}) — perfect-sync, no MKV download`)
+          bumpMetric('embed_animetosho_hit')
+        }
+      } catch (atErr) { log('EMBED_ANIMETOSHO_ERR', atErr.message) }
+    }
     try {
       const ff = require('./mkv/subtitle-extract-ffmpeg')
       const lang3 = (typeof LANG_ISO3 === 'object' && LANG_ISO3[sourceLang]) ? LANG_ISO3[sourceLang] : sourceLang
       const tFf = Date.now()
-      const ffRes = await ff.extractSubtitleViaFfmpeg(fileUrl, { lang: lang3, timeoutMs: 50000 })
+      const ffRes = ex ? null : await ff.extractSubtitleViaFfmpeg(fileUrl, { lang: lang3, timeoutMs: 50000 })
       if (ffRes?.srtText) {
         ex = { ok: true, srt: ffRes.srtText, cueCount: (ffRes.srtText.match(/-->/g) || []).length, bytesDownloaded: 0, elapsedMs: Date.now() - tFf, via: 'ffmpeg' }
         log('EMBED_FFMPEG_OK', `${ex.cueCount} cues in ${(ex.elapsedMs / 1000).toFixed(1)}s (ffmpeg fast-path, lang=${ffRes.lang || '?'})`)
@@ -2021,6 +2038,21 @@ async function runHybridEmbedExtractionInner({ parsed, userConfig, targetLang, s
           bumpMetric('embed_worker_hit')
         }
       } catch (_) {}
+    }
+    // ⚡⚡ ZERO-DOWNLOAD PATH (AnimeTosho btih) — same as the main path: the
+    // release's embedded subs are pre-extracted on AnimeTosho; a ~10KB fetch by
+    // the EXACT playing infohash beats ffmpeg/streaming/worker and is perfectly
+    // synced by construction. This is what cracks the 105-stream B-Global file.
+    if (!ex && infoHash) {
+      try {
+        const at = await require('./subtitle/animetosho').fetchRawByInfoHash({ infoHash, timeoutMs: 20000 })
+        if (at?.assText) {
+          ex = { ok: true, srt: at.assText, cueCount: (at.assText.match(/Dialogue:/g) || []).length, bytesDownloaded: 0, elapsedMs: 0, via: 'animetosho' }
+          log('HYBRID_EMBED_ANIMETOSHO_HIT', `${canonicalId}: pre-extracted ${at.lang} sub via btih (${at.title ? at.title.slice(0, 60) : '?'}) — perfect-sync, no MKV download`)
+          bumpMetric('embed_animetosho_hit')
+          try { errLog?.recordInfo('embed-animetosho', `${canonicalId}: embedded sub fetched pre-extracted from AnimeTosho by infohash — perfectly synced, ~10KB instead of the MKV`, { canonicalId, infoHash, title: at.title }) } catch (_) {}
+        }
+      } catch (atErr) { log('HYBRID_EMBED_ANIMETOSHO_ERR', atErr.message) }
     }
     try {
       const ff = require('./mkv/subtitle-extract-ffmpeg')

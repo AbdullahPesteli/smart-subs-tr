@@ -272,6 +272,58 @@ async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang 
   }
 }
 
+// === btih-first lookup — the zero-download embedded-sub path ===
+// When we know the EXACT torrent the user is playing (infohash from the stream
+// probe), skip ALL fuzzy matching: AnimeTosho indexes every Nyaa release and
+// server-side-extracts each MKV's embedded subtitle tracks. One ~10KB download
+// gets the file's OWN subtitle — perfectly synced by construction (same mux),
+// official-quality (B-Global/CR rips) — no MKV download, no ffmpeg, no off-box
+// worker. Proven live on the 105-stream B-Global Spy×Family file that defeated
+// ffmpeg: btih → view _.n{nyaa_id} → _track3.eng.ass.xz (10KB, 440 dialogues).
+async function fetchRawByInfoHash({ infoHash, timeoutMs = 20_000 }) {
+  const hash = String(infoHash || '').toLowerCase()
+  if (!/^[0-9a-f]{40}$/.test(hash)) return null
+  try {
+    const res = await safeFetch(`${FEED_BASE}/json?show=torrent&btih=${hash}`, {
+      headers: { Accept: 'application/json', 'User-Agent': 'SmartSubsTR/1.2.0' },
+    }, { provider: 'animetosho', timeoutMs })
+    if (!res.ok) return null
+    const t = await res.json().catch(() => null)
+    if (!t || t.deleted) return null
+    // Fast-skip when AnimeTosho extracted no subtitle attachments for this release.
+    const files = Array.isArray(t.files) ? t.files : []
+    const hasSubs = files.some(f => {
+      let att = f?.attachments
+      if (typeof att === 'string') { try { att = JSON.parse(att) } catch (_) { att = null } }
+      return Array.isArray(att) && att.some(a => a?.type === 'subtitle')
+    })
+    if (!hasSubs) return null
+    // The view URL routes on the numeric suffix; the slug part is cosmetic
+    // (verified live: /view/_.n1545920 returns the full page).
+    const viewUrl = t.tosho_id ? `${VIEW_BASE}/view/_.${t.tosho_id}`
+      : t.nyaa_id ? `${VIEW_BASE}/view/_.n${t.nyaa_id}`
+        : null
+    if (!viewUrl) return null
+    const viewRes = await safeFetch(viewUrl, {
+      headers: { 'User-Agent': 'SmartSubsTR/1.2.0' },
+    }, { provider: 'animetosho', timeoutMs, allowAnyPublicHost: true })
+    if (!viewRes.ok) return null
+    const xzUrl = extractXzUrl(await viewRes.text())
+    if (!xzUrl) return null
+    const xzRes = await safeFetch(xzUrl, {
+      headers: { 'User-Agent': 'SmartSubsTR/1.2.0' },
+    }, { provider: 'animetosho', timeoutMs, allowAnyPublicHost: true })
+    if (!xzRes.ok) return null
+    const assText = (await decompressXz(await xzRes.buffer())).toString('utf8')
+    if (!/Dialogue:|-->/m.test(assText)) return null
+    const langM = xzUrl.match(/_track\d+\.([a-z]{2,3})\.ass\.xz/i)
+    return { assText, srtText: convertAssToSrt(assText), lang: langM ? langM[1] : 'eng', title: t.title || null, xzUrl }
+  } catch (err) {
+    console.warn(`[ANIMETOSHO] btih fetch failed: ${err.message}`)
+    return null
+  }
+}
+
 // AnimeTosho is keyless — testKey always returns OK (just a connectivity check)
 async function testKey() {
   try {
@@ -294,6 +346,7 @@ async function testKey() {
 
 module.exports = {
   fetchSubtitle,
+  fetchRawByInfoHash,
   testKey,
   id: 'animetosho',
   name: 'AnimeTosho (Anime)',
