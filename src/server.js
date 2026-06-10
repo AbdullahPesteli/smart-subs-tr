@@ -1168,6 +1168,21 @@ app.get('/api/diag/cache', async (req, res) => {
     const PREFIX = 'srtcache:'
     const slug = id.replace(/:/g, '_').replace(/[^a-zA-Z0-9_-]/g, '')
     const keys = await u.scanAll({ match: `${PREFIX}${slug}_${lang}*.srt`, count: 200, maxKeys: 50 })
+    // ?bust=1 → delete the NON-embedded (AI) entries + their meta, so the next
+    // open re-translates with the CURRENT prompt/model. Embed entries are kept
+    // (they're extraction artifacts, not affected by prompt changes). This is
+    // how a prompt-quality fix reaches an already-watched episode.
+    if (req.query.bust) {
+      const busted = []
+      for (const k of (keys || [])) {
+        const file = k.slice(PREFIX.length)
+        if (/_embedded/.test(file)) continue
+        await u.command(['DEL', k, k + ':meta']).catch(() => {})
+        busted.push(file)
+      }
+      errorLog.recordInfo('diag-cache', `Busted ${busted.length} AI cache entr${busted.length === 1 ? 'y' : 'ies'} for ${id} — next open re-translates with the current prompt`, { id, busted })
+      return res.json({ ok: true, busted })
+    }
     const entries = []
     for (const k of (keys || [])) {
       const file = k.slice(PREFIX.length)

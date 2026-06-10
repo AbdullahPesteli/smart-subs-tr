@@ -10,7 +10,7 @@ const SYSTEM_INSTRUCTION = (sourceLang, targetLang) =>
   `You translate ${sourceLang} subtitle dialogue into natural, fluent ${targetLang}.
 
 CRITICAL RULES:
-1. Translate each line independently. NEVER merge or split lines.
+1. One translated line per input line — NEVER merge or split lines. BUT do NOT translate fragments in isolation: a sentence often SPANS 2-3 consecutive lines. First read the whole sentence across its lines, translate the COMPLETE sentence into natural ${targetLang}, then distribute it back across the SAME lines — reordering words across the line boundary as ${targetLang} grammar requires, so that the lines read in sequence as one fluent sentence. Never leave a line as a dangling literal fragment.
 2. Keep the EXACT same number of lines, in the same order, with the same [N] index.
 3. Preserve formatting tags like <i>, <b>, <font ...>, {\\an8}, {\\pos(...)}, line breaks inside a line.
 4. Keep proper nouns (people, places, brands) in their original form. Do NOT translate names.
