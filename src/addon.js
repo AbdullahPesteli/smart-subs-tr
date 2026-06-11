@@ -486,16 +486,27 @@ const WORKER_GH_REPO = process.env.GH_REPO || 'AbdullahPesteli/smart-subs-tr'
 const WORKER_REDISPATCH_MS = 6 * 60 * 60 * 1000   // don't re-queue the same file within 6h
 const EMBED_QUEUE_KEY = 'embed:queue'
 const _workerDispatchedAt = new Map()             // infohash → ts (in-memory dedup)
-async function maybeDispatchWorker({ parsed, userConfig, log }, canonicalId, infoHash, fileIdx, sourceLang, cacheTag) {
-  if (!infoHash) return
+async function maybeDispatchWorker({ parsed, userConfig, log }, canonicalId, infoHash, fileIdx, sourceLang, cacheTag, opts) {
+  // Every early return is made OBSERVABLE (metric + info breadcrumb) — the whole
+  // reason the 23:30 "queue stayed empty" incident took an evidence-by-absence
+  // diagnosis is that these skips were silent. Now the next time the queue looks
+  // empty, /api/metrics names the reason in one glance.
+  const skip = (why, msg) => {
+    bumpMetric(`worker_dispatch_skip_${why}`)
+    log?.('WORKER_DISPATCH_SKIP', `${canonicalId}: ${msg}`)
+    try { require('./error-log').recordInfo('worker-dispatch', `Skipped off-box dispatch for ${canonicalId}: ${msg}`, { canonicalId, reason: why }) } catch (_) {}
+  }
+  if (!infoHash) { skip('no_infohash', 'no infohash on this candidate (probe hint nullable) — cannot key the worker job'); return }
   const key = String(infoHash).toLowerCase()
   const last = _workerDispatchedAt.get(key)
-  if (last && Date.now() - last < WORKER_REDISPATCH_MS) return
+  if (last && Date.now() - last < WORKER_REDISPATCH_MS) { skip('dedup_6h', 'already dispatched within the 6h window'); return }
   // Already have a worker-extracted raw sub for this file? Nothing to do.
-  try { if (await cache.readFromHashCache(infoHash, fileIdx, sourceLang, 'rawworker')) return } catch (_) {}
-  let cdnUrl = null
-  try { cdnUrl = await resolveRdDirectUrl(parsed, userConfig, infoHash, fileIdx, log) } catch (_) {}
-  if (!cdnUrl) { log?.('WORKER_DISPATCH_SKIP', 'no RD CDN url to hand the worker'); return }
+  try { if (await cache.readFromHashCache(infoHash, fileIdx, sourceLang, 'rawworker')) { skip('rawworker_present', 'worker already delivered a raw sub for this file'); return } } catch (_) {}
+  // Prefer a caller-supplied fresh CDN URL (main-path failure already has one) —
+  // saves a listAllTorrents round-trip on the keep-warm box.
+  let cdnUrl = opts?.knownCdnUrl || null
+  if (!cdnUrl) { try { cdnUrl = await resolveRdDirectUrl(parsed, userConfig, infoHash, fileIdx, log) } catch (_) {} }
+  if (!cdnUrl) { skip('no_cdn_url', 'no RD CDN url to hand the worker'); return }
   const payload = { cdnUrl, canonicalId, cacheTag, fileIdx: fileIdx ?? 0, lang: sourceLang || 'eng', infohash: key, ts: Date.now() }
   // 1) ENQUEUE (no PAT needed) — the scheduled/manual worker drains this.
   try {
@@ -1142,7 +1153,12 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
         const failInfo = await readEmbedFailMarker(canonicalId, targetLang, tc.embeddedTag)
         if (failInfo && !failInfo.expired) {
           const minsLeft = Math.round((failInfo.retryAfter - Date.now()) / 60000)
-          log('EMBED_COOLDOWN', `[${tc.index}] ${tc.encodeName} fail-marker (${failInfo.reason}), retry in ${minsLeft}min`)
+          // STILL run the cheap AnimeTosho btih lookup (~10KB, zero download) —
+          // a hostile file that defeated ffmpeg/streaming may well have its sub
+          // pre-extracted on AnimeTosho, and retrying that costs nothing. Only
+          // the expensive RD download is suppressed during cooldown (btihOnly).
+          log('EMBED_COOLDOWN', `[${tc.index}] ${tc.encodeName} fail-marker (${failInfo.reason}), retry in ${minsLeft}min — still trying cheap btih`)
+          extractableCandidates.push({ ...tc, btihOnly: true })
           continue
         }
         // Fail-marker expired → retry
@@ -1176,9 +1192,9 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
     // file>4GB, etc) — we collect successes and write fail-markers for
     // future coverage checks.
     const settled = await Promise.allSettled(
-      extractableCandidates.map(({ candidate, embeddedTag, encodeName, index }) =>
+      extractableCandidates.map(({ candidate, embeddedTag, encodeName, index, btihOnly }) =>
         tryExtractFromCandidate(
-          { parsed, userConfig, targetLang, sourceLang, cacheTag, log, errLog, getTranslation },
+          { parsed, userConfig, targetLang, sourceLang, cacheTag, log, errLog, getTranslation, btihOnly },
           candidate,
           canonicalId,
           embeddedTag
@@ -1208,7 +1224,12 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
       if (s.value?.ok) {
         successes.push(s.value)
       } else {
-        await writeEmbedFailMarker(canonicalId, targetLang, tc.embeddedTag, s.value?.reason, s.value?.detail)
+        // A btih-only cooldown retry that missed must NOT rewrite the marker —
+        // that would reset the retry clock on every open. Leave the existing
+        // cooldown intact; just record it as a (non-fresh) failure for ranking.
+        if (!s.value?.cooldown) {
+          await writeEmbedFailMarker(canonicalId, targetLang, tc.embeddedTag, s.value?.reason, s.value?.detail)
+        }
         failures.push(s.value)
       }
     }
@@ -1410,12 +1431,48 @@ async function _bgRetryMissingCandidatesInner(
   )
 }
 
+// Shared: parse a raw embed SRT/ASS → translate → QC → cache under embeddedTag.
+// Used by the AnimeTosho zero-download fast-path (and kept deliberately parallel
+// to the inline RD-extraction translate/cache block below so behaviour matches).
+// Returns { ok:true, outSrt, blocks } or { ok:false, reason } — never throws.
+async function translateAndCacheEmbedSrt({ targetLang, log, getTranslation }, canonicalId, embeddedTag, rawSrt, meta) {
+  const blocks = parseSrt(convertAssToSrt(rawSrt)).map(b => ({ ...b, text: stripDisplayTags(b.text) }))
+  if (blocks.length === 0) { log('EMBED_PARSE_EMPTY', ''); return { ok: false, reason: 'parse_empty' } }
+  log('EMBED_TX_START', `${blocks.length} blocks`)
+  const tx = getTranslation()
+  const translatedRaw = await tx.translateBlocks(blocks)
+  if (translatedRaw._partialFailure) {
+    log('EMBED_TX_PARTIAL', `${translatedRaw._partialFailure.failedLines} lines failed — NOT caching broken embedded sub`)
+    return { ok: false, reason: 'tx_partial', detail: `${translatedRaw._partialFailure.failedLines}/${translatedRaw._partialFailure.totalBatches * 5} lines failed` }
+  }
+  const translatedClean = translatedRaw.map(b => ({ ...b, text: stripDisplayTags(b.text) }))
+  const outSrt = repairTurkishMojibake(rebuildSrt(repairTimingQC(translatedClean)))
+  if (!translatedClean.length || translatedClean.every(b => !String(b.text || '').trim())) {
+    log('EMBED_TX_EMPTY', 'translation produced no usable text — not caching empty')
+    return { ok: false, reason: 'tx_empty' }
+  }
+  try {
+    const _badCheck = detectBadTranslation(outSrt, { targetLang })
+    if (_badCheck.bad) {
+      log('EMBED_TX_BAD_QUALITY', `Auto-QC flagged — ${_badCheck.reason} — NOT caching embed as final`)
+      return { ok: false, reason: 'tx_bad_quality', detail: _badCheck.reason }
+    }
+  } catch (_qcErr) { log('EMBED_TX_QC_ERR', `detectBadTranslation threw: ${_qcErr?.message} — proceeding to cache`) }
+  await cache.writeToCache(canonicalId, targetLang, outSrt, embeddedTag, meta)
+  return { ok: true, outSrt, blocks }
+}
+
 // Inner helper — does the actual per-torrent work. Extracted from
 // runEmbedExtraction so the outer function can loop over alternatives.
 // Returns the same shape as before. Reusable for both regular and
 // hybrid (directUrl) paths in the future.
+//
+// `btihOnly` (set by the coverage loop for fail-cooldown candidates): try ONLY
+// the cheap AnimeTosho btih lookup, never the expensive RD download/ffmpeg/
+// streaming — so a hostile file in cooldown still gets the ~10KB zero-download
+// retry on every open without re-burning the box.
 async function tryExtractFromCandidate(
-  { parsed, userConfig, targetLang, sourceLang, cacheTag, log, errLog, getTranslation },
+  { parsed, userConfig, targetLang, sourceLang, cacheTag, log, errLog, getTranslation, btihOnly },
   candidate,
   canonicalId,
   embeddedTag
@@ -1467,6 +1524,84 @@ async function tryExtractFromCandidate(
           { canonicalId, infoHash })
         return { ok: true, embeddedTag, fromHashCache: true }
       }
+    }
+
+    // ⚡⚡ ZERO-DOWNLOAD FAST-PATH (AnimeTosho btih) — fire FIRST, before ANY
+    // expensive RD work. AnimeTosho server-side-extracts every Nyaa release's
+    // embedded subtitle tracks, so one ~10KB fetch by the EXACT infohash gets the
+    // file's OWN sub — perfectly synced by construction (same mux), no MKV
+    // download, no ffmpeg, no track-enum, no off-box worker.
+    //
+    // WHY THIS POSITION MATTERS (the embed_animetosho_hit=0 bug): the original
+    // call sat AFTER getTorrentInfo → unrestrict → enumerateTracks. Hostile 100+
+    // stream B-Global/Bilibili muxes (the exact files this is meant to rescue)
+    // make the track enumerator time out → the function returned `enum_failed`
+    // BEFORE the btih lookup ever ran. The btih lookup touches none of that.
+    //
+    // Gated to single-file torrents: for season-pack batches one infohash maps to
+    // many episodes and the view page's first .ass track could be the wrong one —
+    // those fall through to the file-specific path below (late btih call at the
+    // ffmpeg block still covers them after the correct file is picked).
+    if (infoHash && !earlyMultiFile) {
+      // (a) Off-box worker already delivered the raw sub for this single-file
+      // torrent? Consume it FIRST — it's a completed extraction. Single-file →
+      // fileIdx 0 (matches the linkIdx the enqueue stored). This is what lets a
+      // cooled-down heavy NON-Nyaa file finally deliver: the cooldown btihOnly
+      // retry never reaches the full path's worker check, so we do it here.
+      try {
+        const rawSrt = await cache.readFromHashCache(infoHash, 0, sourceLang, 'rawworker')
+        if (rawSrt && /-->|Dialogue:/.test(rawSrt)) {
+          log('EMBED_WORKER_HIT', `${canonicalId}: off-box worker raw sub ready (early, fileIdx=0) — translating + caching`)
+          bumpMetric('embed_worker_hit')
+          const wr = await translateAndCacheEmbedSrt(
+            { targetLang, log, getTranslation }, canonicalId, embeddedTag, rawSrt,
+            { kind: 'AI', source: 'embedded', via: 'worker' })
+          if (wr.ok) {
+            try { await cache.writeToHashCache(infoHash, 0, targetLang, wr.outSrt, cacheTag, { kind: 'AI', source: 'embedded', via: 'worker', firstSeenCanonicalId: canonicalId, fileIdx: 0 }) } catch (_) {}
+            bumpMetric('embed_ok')
+            return { ok: true, embeddedTag, via: 'worker' }
+          }
+        }
+      } catch (_) {}
+      try {
+        const at = await require('./subtitle/animetosho').fetchRawByInfoHash({ infoHash, timeoutMs: 20000 })
+        if (at?.assText) {
+          log('EMBED_ANIMETOSHO_HIT', `${canonicalId}: pre-extracted ${at.lang} sub via btih (${at.title ? at.title.slice(0, 60) : '?'}) — perfect-sync, no MKV download`)
+          bumpMetric('embed_animetosho_hit')
+          const res = await translateAndCacheEmbedSrt(
+            { targetLang, log, getTranslation }, canonicalId, embeddedTag, at.assText,
+            { kind: 'AI', source: 'embedded', via: 'animetosho', trackLang: at.lang })
+          if (res.ok) {
+            // Cross-user hash cache (best-effort). Single-file torrent → the
+            // infohash uniquely identifies this episode; key under fileIdx 0.
+            try {
+              await cache.writeToHashCache(infoHash, 0, targetLang, res.outSrt, cacheTag,
+                { kind: 'AI', source: 'embedded', via: 'animetosho', firstSeenCanonicalId: canonicalId, fileIdx: 0 })
+            } catch (_) {}
+            errLog?.recordInfo('embed-extract',
+              `✓ AnimeTosho btih zero-download sub for ${canonicalId} (${at.lang}, ${res.blocks.length} lines) — perfect-sync, no MKV download`,
+              { canonicalId, infoHash, via: 'animetosho', lines: res.blocks.length })
+            bumpMetric('embed_ok')
+            return { ok: true, embeddedTag, via: 'animetosho', language: at.lang }
+          }
+          // AnimeTosho HAD the sub but translation failed (partial/empty/bad).
+          // The RD download path would hit the SAME translation failure, so don't
+          // fall through and burn the box — return the tx failure as-is.
+          log('EMBED_ANIMETOSHO_TX_FAIL', `${canonicalId}: ${res.reason} — not falling through to RD download`)
+          return res
+        }
+      } catch (atErr) { log('EMBED_ANIMETOSHO_ERR', atErr.message) }
+      // btih missed (non-Nyaa release / not indexed by AnimeTosho).
+      if (btihOnly) {
+        log('EMBED_BTIH_ONLY_MISS', `${canonicalId}: cooled-down file, btih missed — skipping expensive retry (cooldown intact)`)
+        return { ok: false, reason: 'btih_cooldown_miss', cooldown: true }
+      }
+      // …else fall through to the full RD extraction path below.
+    } else if (btihOnly) {
+      // Cooldown retry but multi-file or no infohash → only the cheap btih path is
+      // permitted, and it isn't applicable here → skip the expensive retry.
+      log('EMBED_BTIH_ONLY_SKIP', `${canonicalId}: cooled-down ${earlyMultiFile ? 'multi-file' : 'no-infohash'} — skipping expensive retry`)
+      return { ok: false, reason: 'btih_cooldown_skip', cooldown: true }
     }
 
     // 2. Get torrent info + select all files (required even for cached) + extract links
@@ -1649,12 +1784,29 @@ async function tryExtractFromCandidate(
     let ffNoTextSub = false
     let ffMissing = false
     let ffProbeErr = ''
-    // ⚡⚡ ZERO-DOWNLOAD PATH (AnimeTosho btih): the release's embedded subs are
-    // already server-side-extracted on AnimeTosho for every Nyaa-indexed anime.
-    // One ~10KB fetch by the EXACT infohash beats everything below it (ffmpeg
-    // Range tricks, 100MB streaming, the off-box worker) — and the result is
-    // perfectly synced by construction. Misses cheaply for non-anime.
+    // Off-box worker delivery (GitHub Actions) already landed for this exact file?
+    // Consume it here in the MAIN path too (not just hybrid) — the review found the
+    // worker's rawworker sub was read ONLY inside the hybrid path, which a skip
+    // marker locks out, so a successful ingest never reached the user. Now linkIdx
+    // is known, so we can key the lookup correctly and go straight to translate.
     if (infoHash) {
+      try {
+        const rawSrt = await cache.readFromHashCache(infoHash, linkIdx, sourceLang, 'rawworker')
+        if (rawSrt && /-->|Dialogue:/.test(rawSrt)) {
+          ex = { ok: true, srt: rawSrt, cueCount: (rawSrt.match(/-->/g) || []).length, bytesDownloaded: 0, elapsedMs: 0, via: 'worker' }
+          log('EMBED_WORKER_HIT', `${canonicalId}: using off-box worker raw sub (${ex.cueCount} cues, fileIdx=${linkIdx}) — translating + caching`)
+          bumpMetric('embed_worker_hit')
+        }
+      } catch (_) {}
+    }
+    // ⚡⚡ ZERO-DOWNLOAD PATH (AnimeTosho btih) — multi-file fallback only.
+    // Single-file torrents already tried this EARLY (before getTorrentInfo, so it
+    // survives a track-enum timeout). Here we cover the multi-file/batch case that
+    // the early gate skipped: now that the exact file is picked we still only have
+    // the infohash to query, so the first-track caveat applies — but it's a free
+    // shot before the ffmpeg/streaming download. Gated on earlyMultiFile so we
+    // don't fire a redundant second btih call on a single-file fall-through.
+    if (infoHash && earlyMultiFile) {
       try {
         const at = await require('./subtitle/animetosho').fetchRawByInfoHash({ infoHash, timeoutMs: 20000 })
         if (at?.assText) {
@@ -1719,6 +1871,21 @@ async function tryExtractFromCandidate(
         `Extraction failed for ${canonicalId} [${reason}]: ${ex.message}${ffProbeErr ? ` | ffmpeg-probe: ${ffProbeErr.slice(-160)}` : ''}`,
         { canonicalId, reason })
       bumpMetric('embed_fail'); bumpMetric(`embed_fail_${reason}`)
+      // FALLBACK for heavy NON-Nyaa files (AnimeTosho btih already missed above):
+      // hand the file to the off-box GitHub Actions worker, which downloads the
+      // full MKV on 2 real cores + mkvtoolnix and POSTs the extracted sub back.
+      // This is the ONLY path that can satisfy "MKV istiyorum" for a release that
+      // AnimeTosho doesn't index. Everything it needs is already in scope and
+      // reliable: infoHash (RD library, always present), linkIdx (the real
+      // episode fileIdx), fileUrl (a FRESH already-unrestricted RD CDN URL) — so
+      // we hand the URL directly and skip the resolveRdDirectUrl round-trip on
+      // the 0.1-CPU box. Fire-and-forget; never blocks or throws into delivery.
+      if ((reason === 'sub_unreachable' || reason === 'extract_failed') && infoHash) {
+        setImmediate(() => maybeDispatchWorker(
+          { parsed, userConfig, log }, canonicalId, infoHash, linkIdx, sourceLang, cacheTag,
+          { knownCdnUrl: fileUrl }
+        ).catch(() => {}))
+      }
       return { ok: false, reason, detail: ex.message }
     }
     log('EMBED_EXTRACT_OK', `${ex.cueCount} cues, ${(ex.bytesDownloaded / 1024 / 1024).toFixed(0)} MB, ${(ex.elapsedMs / 1000).toFixed(1)}s`)
@@ -4649,7 +4816,7 @@ module.exports = {
   parseStremioId,
   mapKitsuToImdb,
   mapMalToImdb,
-  _internal: { KITSU_CACHE, prewarmNextEpisode },
+  _internal: { KITSU_CACHE, prewarmNextEpisode, tryExtractFromCandidate, translateAndCacheEmbedSrt, maybeDispatchWorker },
   // Diagnostic helpers exposed so /:cfg/diag/probe can surface the
   // same Cinemeta/TMDB/hash decisions the addon uses internally. None
   // of these have side effects beyond their own caches.
