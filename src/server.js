@@ -1249,6 +1249,53 @@ app.get('/api/diag/ffmpeg', async (req, res) => {
   res.json(out)
 })
 
+// AnimeTosho btih self-test — proves the LIVE zero-download embedded-sub path
+// end to end against any anime infohash, with NO secrets and NO RD token. This
+// is the exact lookup tryExtractFromCandidate now fires FIRST (before getTorrentInfo
+// /enumerateTracks), so a green result here means the deployed server will deliver
+// the file's OWN perfectly-synced sub for that release. Usage:
+//   /api/diag/animetosho?btih=<40-hex>   (run a real infohash)
+//   /api/diag/animetosho                 (auto-pick a live SubsPlease single-ep)
+app.get('/api/diag/animetosho', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Access-Control-Allow-Origin', '*')
+  const out = { ok: false }
+  try {
+    const at = require('./subtitle/animetosho')
+    let btih = String(req.query.btih || '').trim().toLowerCase()
+    // No hash supplied → auto-pick a current single-episode SubsPlease release so
+    // the endpoint is a one-click self-test (no need to hunt an infohash).
+    if (!btih) {
+      const { safeFetch } = require('./safe-fetch')
+      const r = await safeFetch('https://feed.animetosho.org/json?q=%5BSubsPlease%5D&limit=40',
+        { headers: { Accept: 'application/json', 'User-Agent': 'SmartSubsTR/diag' } },
+        { provider: 'animetosho', timeoutMs: 15000 })
+      const feed = await r.json().catch(() => null)
+      const single = (Array.isArray(feed) ? feed : []).find(e =>
+        /\.mkv/i.test(e.title || '') && !/\(\d+-\d+\)|batch|complete/i.test(e.title || '') && e.info_hash)
+      if (single) { btih = single.info_hash.toLowerCase(); out.autoPicked = single.title }
+    }
+    if (!/^[0-9a-f]{40}$/.test(btih)) { out.error = 'no valid btih (pass ?btih=<40-hex> or retry — auto-pick missed)'; return res.json(out) }
+    out.btih = btih
+    const t0 = Date.now()
+    const r = await at.fetchRawByInfoHash({ infoHash: btih, timeoutMs: 20000 })
+    out.elapsedMs = Date.now() - t0
+    if (r?.assText) {
+      const dialogues = (r.assText.match(/Dialogue:/g) || []).length
+      out.ok = true
+      out.lang = r.lang
+      out.dialogues = dialogues
+      out.title = (r.title || '').slice(0, 80)
+      out.summary = `✅ AnimeTosho btih ÇALIŞIYOR — ${dialogues} satır ${r.lang} altyazı, ${out.elapsedMs}ms, MKV indirmeden. Erken-tetik yolu canlı.`
+    } else {
+      out.summary = `⚠️ Bu infohash AnimeTosho'da indekslenmemiş (non-Nyaa release olabilir) — ffmpeg/worker fallback'e düşer. Endpoint çalışıyor.`
+    }
+  } catch (e) {
+    out.error = e.message
+  }
+  res.json(out)
+})
+
 // Tesseract self-test — proves LOCAL PGS-subtitle OCR runs on the REAL free-tier
 // CPU. OCRs a bundled real Blu-ray subtitle image (bin/ocr-test.png) and reports
 // version + recognized text + ms, so we know the actual per-image speed on
