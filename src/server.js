@@ -1082,8 +1082,21 @@ app.post('/api/embed/ingest', express.json({ limit: '8mb' }), async (req, res) =
   try {
     const cache = require('./cache')
     const idx = Number.isFinite(Number(fileIdx)) ? Number(fileIdx) : null
-    await cache.writeToHashCache(infohash, idx, String(lang || 'eng'), srt, 'rawworker',
+    // CRITICAL: check the write result. writeToHashCache returns null on an
+    // Upstash failure — most importantly when the body exceeds the free-tier
+    // REST 1MB cap, which is EXACTLY the heavy typeset/karaoke ASS tracks the
+    // worker exists for. The old code ignored this, replied stored:true, bumped
+    // the success metric AND dequeued the job — silently losing the sub with no
+    // retry. Now: on failure, 507 + DO NOT dequeue, so the job survives for a
+    // later (smaller/SRT) retry, and the failure is visible.
+    const stored = await cache.writeToHashCache(infohash, idx, String(lang || 'eng'), srt, 'rawworker',
       { via: 'gh-worker', codec: codec || null, canonicalId: canonicalId || null, bytes: srt.length })
+    if (!stored) {
+      try { errorLog.bump('embed_worker_ingest_too_large') } catch (_) {}
+      errorLog.recordError('embed-worker', new Error(`ingest store failed (likely >1MB Upstash cap) for ${canonicalId || infohash.slice(0, 8)} — ${(srt.length / 1024).toFixed(0)}KB ${codec || '?'}`), { canonicalId, infohash, bytes: srt.length })
+      // Job stays in the queue (no HDEL) → a future run can retry as SRT/smaller.
+      return res.status(507).json({ ok: false, error: 'store failed (body too large for cache backend) — job kept for retry', bytes: srt.length })
+    }
     // Dequeue this infohash — the worker is done with it.
     try { const u = require('./store/upstash'); if (u.isConfigured()) await u.command(['HDEL', 'embed:queue', String(infohash).toLowerCase()]) } catch (_) {}
     try { errorLog.bump('embed_worker_ingest') } catch (_) {}
