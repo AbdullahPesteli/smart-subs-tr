@@ -6,6 +6,14 @@
 
 const LINE_SEP = '\n###\n'
 
+// Prompt version — bump this on ANY prompt/rule change so cached translations
+// produced by an OLD prompt are invalidated (the cache tag includes it). Without
+// it, a re-watched episode serves the stale (e.g. devrik) output for its full
+// 30-day TTL even after the prompt is fixed. History:
+//   p1 — original SYSTEM_INSTRUCTION
+//   p2 — sentence-spanning rule-1 rewrite + JA-only JAPANESE SOURCE block (devrik fix)
+const PROMPT_V = 'p2'
+
 const SYSTEM_INSTRUCTION = (sourceLang, targetLang) =>
   `You translate ${sourceLang} subtitle dialogue into natural, fluent ${targetLang}.
 
@@ -172,10 +180,17 @@ ANIME RULES:
 
   // Japanese-source anti-literal rule (#73 quality). The #1 complaint on anime
   // is "devrik/absürt" Turkish — because Japanese is structurally so far from
-  // Turkish that a literal, word-order-preserving render reads as broken. This
-  // fires for ANY Japanese source (not gated on honorifics) since it's about
-  // translation quality, not honorific handling.
-  if (cfg.sourceLang === 'ja' || cfg.isAnime) {
+  // Turkish that a literal, word-order-preserving render reads as broken.
+  //
+  // Gate on sourceLang==='ja' ONLY — NOT isAnime. Most anime subs we translate
+  // are ENGLISH fansub tracks (AnimeTosho/Jimaku EN). For an English source the
+  // SYSTEM_INSTRUCTION already says "translate English dialogue", so ALSO telling
+  // the model "the source is Japanese SOV, infer the dropped subject/object" is a
+  // direct contradiction — a lite model can hallucinate subjects/objects that the
+  // English source already states explicitly, MAKING the devrik worse. The
+  // source-agnostic sentence-spanning fix (rule 1) + ANIME RULES (honorifics/
+  // names) already cover the EN-source naturalness; this block is JA-only.
+  if (cfg.sourceLang === 'ja') {
     system += `
 
 JAPANESE SOURCE — READ CAREFULLY (this is the #1 quality issue):
@@ -373,6 +388,7 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
 
 module.exports = {
   LINE_SEP,
+  PROMPT_V,
   SYSTEM_INSTRUCTION,
   buildSystemInstruction,
   USER_PROMPT,

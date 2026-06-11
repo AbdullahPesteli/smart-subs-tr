@@ -1130,8 +1130,11 @@ app.post('/api/diag/translate', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store')
   const secret = process.env.EMBED_WORKER_SECRET
   if (!secret || req.get('x-worker-secret') !== secret) return res.status(403).json({ ok: false, error: 'forbidden' })
-  const apiKey = process.env.GEMINI_API_KEY
-  if (!apiKey) return res.status(503).json({ ok: false, error: 'GEMINI_API_KEY unset' })
+  // Accept an operator key in the body (endpoint is already worker-secret gated)
+  // so the devrik fix can be verified WITHOUT setting GEMINI_API_KEY on Render —
+  // the #1 blocker on self-verification. Falls back to the env key if present.
+  const apiKey = (req.body && req.body.apiKey) || process.env.GEMINI_API_KEY
+  if (!apiKey) return res.status(503).json({ ok: false, error: 'no Gemini key — pass {"apiKey":"AIza…"} in the body or set GEMINI_API_KEY on Render' })
   const { lines, sourceLang = 'ja', targetLang = 'tr', model = 'gemini-3.1-flash-lite', systemOverride } = req.body || {}
   if (!Array.isArray(lines) || lines.length === 0) return res.status(400).json({ ok: false, error: 'lines[] required' })
   try {

@@ -2988,11 +2988,15 @@ function buildAddonForConfig(userConfig) {
   // become stale (Murat's finding #1). Embed the primary provider+model in
   // the cache key so model upgrades invalidate automatically.
   const cacheTag = (() => {
+    // Prompt version suffix — a prompt/rule change (e.g. the devrik fix) must
+    // invalidate cached translations the same way a model change does, else a
+    // re-watched episode serves the OLD output for its 30-day TTL.
+    const pv = (() => { try { return '_' + require('./translation/common').PROMPT_V } catch (_) { return '' } })()
     const tx = userConfig._providers?.translation || {}
     for (const id of ['gemini', 'openai', 'anthropic', 'deepl', 'xai', 'deepseek', 'mistral', 'openrouter', 'cloudflare', 'gtranslate']) {
-      if (tx[id]?.enabled) return `${id}_${(tx[id].model || '').replace(/[^a-zA-Z0-9]/g, '')}`
+      if (tx[id]?.enabled) return `${id}_${(tx[id].model || '').replace(/[^a-zA-Z0-9]/g, '')}${pv}`
     }
-    return 'gemini_' + (userConfig.geminiModel || 'default').replace(/[^a-zA-Z0-9]/g, '')
+    return 'gemini_' + (userConfig.geminiModel || 'default').replace(/[^a-zA-Z0-9]/g, '') + pv
   })()
 
   // Build dispatchers lazily but ONCE. Single-source-of-truth for `ready`
