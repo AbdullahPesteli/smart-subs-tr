@@ -1431,6 +1431,53 @@ async function _bgRetryMissingCandidatesInner(
   )
 }
 
+// Wrong-episode guard — language-INDEPENDENT timing-structure correlation.
+// Live-caught failure mode (tt13706018:1:16): split-cour numbering made SubDL
+// (EN) and Jimaku (JA) BOTH return EPISODE 1's subtitle for absolute episode 16;
+// they were translated and surfaced as AI variants of a different episode.
+// Detection: two subtitle files of the SAME episode (any languages, any release
+// groups) place cues at the same story beats — after compensating a global
+// offset, most of A's cue starts land within ~400ms of one of B's. Two files of
+// DIFFERENT episodes only match at chance level (≈ cue density). Conservative:
+// returns true (don't block) whenever the evidence is weak (few cues, parse
+// failure) — false ONLY on a clear structural mismatch.
+function looksLikeSameEpisode(aSrtText, bSrtText) {
+  try {
+    const toMs = (t) => {
+      const m = String(t || '').match(/(\d{2}):(\d{2}):(\d{2})[,.](\d{3})/)
+      return m ? (((+m[1] * 60 + +m[2]) * 60 + +m[3]) * 1000 + +m[4]) : NaN
+    }
+    const starts = (txt) => parseSrt(convertAssToSrt(String(txt || '')))
+      .map(b => toMs(b.startTime)).filter(Number.isFinite).sort((x, y) => x - y)
+    const as = starts(aSrtText)
+    const bs = starts(bSrtText)
+    if (as.length < 30 || bs.length < 30) return true   // too small to judge
+    // Signed nearest-neighbor delta from each A start to B (binary search).
+    const step = Math.max(1, Math.floor(as.length / 250))
+    const deltas = []
+    for (let i = 0; i < as.length; i += step) {
+      const t = as[i]
+      let lo = 0, hi = bs.length - 1
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (bs[mid] < t) lo = mid + 1; else hi = mid }
+      let best = bs[lo] - t
+      if (lo > 0 && Math.abs(bs[lo - 1] - t) < Math.abs(best)) best = bs[lo - 1] - t
+      deltas.push(best)
+    }
+    // Modal 600ms bin = the global offset candidate (covers shifted releases).
+    const bins = new Map()
+    for (const d of deltas) { const k = Math.round(d / 600); bins.set(k, (bins.get(k) || 0) + 1) }
+    let modalKey = 0, modalCount = 0
+    for (const [k, c] of bins) if (c > modalCount) { modalCount = c; modalKey = k }
+    const offset = modalKey * 600
+    const matched = deltas.filter(d => Math.abs(d - offset) <= 400).length / deltas.length
+    // Chance rate: probability a random instant falls within ±400ms of some B
+    // cue start ≈ density × window. Dense subs match "by accident" more often.
+    const durationMs = Math.max(1, bs[bs.length - 1] - bs[0])
+    const chance = Math.min(0.9, (bs.length * 800) / durationMs)
+    return matched >= Math.max(0.4, Math.min(0.85, chance * 2.5))
+  } catch (_) { return true }
+}
+
 // Shared: parse a raw embed SRT/ASS → translate → QC → cache under embeddedTag.
 // Used by the AnimeTosho zero-download fast-path (and kept deliberately parallel
 // to the inline RD-extraction translate/cache block below so behaviour matches).
@@ -3365,11 +3412,22 @@ function buildAddonForConfig(userConfig) {
             }
             seenHashes.add(h)
             surfaced.push(v)
+            // id-uniqueness: derive the id discriminator from the VARIANT TAG,
+            // not v.source — both reserved AI slots carry source:'alt', which
+            // produced two entries with the IDENTICAL id `…-alt`. Omni keys the
+            // picker checkmark by id, so selecting one ticked BOTH (live-caught
+            // on tt13706018:1:16). The tag (`…_ai_v1`/`…_ai_v2`) is unique by
+            // construction; pass its suffix so ids come out `…-ai-v1`/`…-ai-v2`.
+            // Also heals retroactively: old cached metas still say source:'alt'.
+            const vDiscriminator = (() => {
+              const m = String(v.tag || '').match(/_ai_v(\d+)$/)
+              return m ? `ai-v${m[1]}` : null
+            })()
             entries.push(buildSubtitleEntry({
               canonicalId, targetLang,
               url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, v.tag),
               kind: v.kind || 'TR',
-              source: v.source,
+              source: vDiscriminator || v.source,
             }))
           }
           if (surfaced.length > 0) {
@@ -3896,9 +3954,52 @@ function buildAddonForConfig(userConfig) {
       // the outer scope so it's visible at the translation block far below.
       let altSourceSubs = []
 
+      // STAGE 0.5 (ANIME DIRECT — runs FIRST, before the sticky hint): for
+      // anime, pull the EN source straight from AnimeTosho instead of the
+      // catalog providers. Two attempts: exact playing infohash (perfect-sync
+      // by construction), then title+episode (same fansub group → same
+      // broadcast timing). WHY this beats SubDL/Jimaku for anime, live-proven
+      // on tt13706018:1:16: split-cour numbering made BOTH catalog providers
+      // return EPISODE 1's subtitle for absolute episode 16 (SubDL EN and
+      // Jimaku JA agreed on the wrong episode) — the user would have read a
+      // different episode's dialogue. AnimeTosho's release title carries the
+      // ABSOLUTE episode number (`[SubsPlease] Show - 16`), so the match is
+      // episode-exact by construction. Gated to the default 'en' source-lang
+      // (an explicit user sourceLang='ja' preference keeps the Jimaku path).
+      if (!enSrt && sourceLang === 'en' && parsed.kind === 'series' && parsed.episode != null) {
+        try {
+          const _atmod = require('./subtitle/animetosho')
+          // O(1) local-map anime gate — zero network for non-anime series.
+          if (require('./anime-id-map').resolve('imdb', resolvedImdbId)?.anidbId) {
+            let _at = null
+            const _probeHash = speculativeStreamHint?.infoHash || null
+            if (_probeHash) {
+              _at = await _atmod.fetchRawByInfoHash({ infoHash: _probeHash, timeoutMs: 15000 }).catch(() => null)
+            }
+            const _viaBtih = !!_at?.srtText
+            if (!_at?.srtText) {
+              _at = await _atmod.fetchRawByImdbEpisode({
+                imdbId: resolvedImdbId, episode: parsed.episode, sourceLang: 'en', timeoutMs: 20000,
+              }).catch(() => null)
+            }
+            if (_at?.srtText) {
+              enSrt = {
+                srtText: _at.srtText, language: 'en', tryLang: 'en',
+                source: _viaBtih ? 'animetosho-sync' : 'animetosho-ep',
+                releaseMatched: _viaBtih,
+              }
+              actualSourceLang = 'en'
+              triedLangs.add('en')
+              bumpMetric('ai_source_animetosho')
+              log('FETCH_ANIME_DIRECT', `${canonicalId}: AnimeTosho ${_viaBtih ? 'btih (exact file — perfect sync)' : `title+ep (${(_at.title || '').slice(0, 50)})`} EN source — episode-exact, no provider roulette`)
+            }
+          }
+        } catch (e) { log('FETCH_ANIME_DIRECT_ERR', e.message) }
+      }
+
       // STAGE 0: sticky-cache hint
       const hint = getSourceLangHint(parsed.imdbId)
-      if (hint && hint.isHit && hint.lang) {
+      if (!enSrt && hint && hint.isHit && hint.lang) {
         log('FETCH_HINT', `${parsed.imdbId} → known good lang=${hint.lang} (was: ${hint.source})`)
         triedLangs.add(hint.lang)
         const r = await tryFetch(hint.lang)
@@ -4306,9 +4407,13 @@ function buildAddonForConfig(userConfig) {
       // the primary meta even when altSourceSubs is currently empty. The
       // cache-hit variants branch (~2784 `if (!variantSrt) continue`) skips any
       // slot whose content was never written, so reserving empty slots is inert.
+      // Distinct sources per slot ('alt1'/'alt2', NOT both 'alt') — entry ids
+      // derive from source, and identical sources collided into one id, making
+      // Omni tick both rows when either was selected. The entry-build site also
+      // derives from the tag now (heals old metas); this fixes fresh writes.
       const _aiVariants = [
-        { tag: cacheTag + '_ai_v1', kind: 'AI', source: 'alt' },
-        { tag: cacheTag + '_ai_v2', kind: 'AI', source: 'alt' },
+        { tag: cacheTag + '_ai_v1', kind: 'AI', source: 'alt1' },
+        { tag: cacheTag + '_ai_v2', kind: 'AI', source: 'alt2' },
       ]
       const _primaryMeta = { kind: 'AI', source: labelSource, sourceLang: actualSourceLang }
       if (_aiVariants.length) {
@@ -4395,6 +4500,17 @@ function buildAddonForConfig(userConfig) {
             const altTag = cacheTag + '_ai_v' + (i + 1)
             await (async () => {
               try {
+                // Wrong-episode guard: compare the alt's cue-timing structure
+                // against the chosen primary source. Catches the split-cour trap
+                // (SubDL/Jimaku returning EPISODE 1's sub for absolute ep 16 —
+                // live-caught) before we burn Gemini quota translating, caching,
+                // and SERVING a different episode's dialogue as a variant.
+                if (enSrt?.srtText && !looksLikeSameEpisode(alt.srtText, enSrt.srtText)) {
+                  log('AI_ALT_WRONG_EP_SKIP', `${altTag}: ${alt.source || '?'} cue structure doesn't match the primary source — different episode, skipping`)
+                  bumpMetric('ai_alt_wrong_episode_skip')
+                  try { require('./error-log').recordWarning('ai-alt', `Skipped alt variant for ${canonicalId}: ${alt.source || '?'} subtitle timing doesn't correlate with the primary — almost certainly a DIFFERENT episode (split-cour numbering trap)`, { canonicalId, source: alt.source }) } catch (_) {}
+                  return
+                }
                 const altBlocks = parseSrt(convertAssToSrt(alt.srtText)).map(b => ({
                   ...b, text: stripDisplayTags(b.text),
                 }))
@@ -4835,7 +4951,7 @@ module.exports = {
   parseStremioId,
   mapKitsuToImdb,
   mapMalToImdb,
-  _internal: { KITSU_CACHE, prewarmNextEpisode, tryExtractFromCandidate, translateAndCacheEmbedSrt, maybeDispatchWorker },
+  _internal: { KITSU_CACHE, prewarmNextEpisode, tryExtractFromCandidate, translateAndCacheEmbedSrt, maybeDispatchWorker, looksLikeSameEpisode },
   // Diagnostic helpers exposed so /:cfg/diag/probe can surface the
   // same Cinemeta/TMDB/hash decisions the addon uses internally. None
   // of these have side effects beyond their own caches.

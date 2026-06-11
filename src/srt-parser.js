@@ -110,6 +110,12 @@ function stripDisplayTags(text) {
     // The Pitt). Strip both override forms here so every path is covered.
     .replace(/\{\\[^}]*\}/g, '')   // {\an8} {\pos(..)} {\fad(..)} {\c&H..&}
     .replace(/\{=[^}]*\}/g, '')    // {=1} style references
+    // Japanese broadcast-sub speaker tags: FULLWIDTH parentheses carry the
+    // speaker name or SFX label —（運転手）（外交官）— never dialogue. Jimaku JA
+    // sources ship these and they leaked verbatim into translated output
+    // (live-caught on tt13706018:1:16 ai_v1). Fullwidth parens ONLY — ASCII
+    // (...) carries real content in EN/TR subs.
+    .replace(/（[^）]*）/g, '')
 }
 
 // Detect garbled subtitle content from a wrong-codepage decode that
