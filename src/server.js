@@ -1288,7 +1288,23 @@ app.get('/api/diag/animetosho', async (req, res) => {
         /\.mkv/i.test(e.title || '') && !/\(\d+-\d+\)|batch|complete/i.test(e.title || '') && e.info_hash)
       if (single) { btih = single.info_hash.toLowerCase(); out.autoPicked = single.title }
     }
-    if (!/^[0-9a-f]{40}$/.test(btih)) { out.error = 'no valid btih (pass ?btih=<40-hex> or retry — auto-pick missed)'; return res.json(out) }
+    // Title+episode fallback test: ?imdb=tt..&ep=16 → proves the BATCH/wrong-aid
+    // path (the Spy×Family case) delivers without an exact infohash.
+    if (req.query.imdb && req.query.ep) {
+      const imdbId = String(req.query.imdb).trim()
+      const ep = Number(req.query.ep)
+      const t0 = Date.now()
+      const r = await at.fetchRawByImdbEpisode({ imdbId, episode: ep, sourceLang: String(req.query.lang || 'en'), timeoutMs: 20000 })
+      out.mode = 'title+episode'; out.imdb = imdbId; out.ep = ep; out.elapsedMs = Date.now() - t0
+      if (r?.assText) {
+        out.ok = true; out.lang = r.lang; out.dialogues = (r.assText.match(/Dialogue:/g) || []).length; out.title = (r.title || '').slice(0, 80)
+        out.summary = `✅ title+episode fallback ÇALIŞIYOR — ${out.dialogues} satır ${r.lang}, ${out.elapsedMs}ms, MKV indirmeden (release: ${out.title}). Batch/wrong-aid yolu canlı.`
+      } else {
+        out.summary = `⚠️ ${imdbId} ep${ep} için AnimeTosho'da tek-bölüm release bulunamadı (anime değil veya bölüm numarası eşleşmiyor olabilir).`
+      }
+      return res.json(out)
+    }
+    if (!/^[0-9a-f]{40}$/.test(btih)) { out.error = 'no valid btih (pass ?btih=<40-hex>, or ?imdb=tt..&ep=N for the title path, or retry — auto-pick missed)'; return res.json(out) }
     out.btih = btih
     const t0 = Date.now()
     const r = await at.fetchRawByInfoHash({ infoHash: btih, timeoutMs: 20000 })

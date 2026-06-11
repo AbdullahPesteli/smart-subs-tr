@@ -324,6 +324,63 @@ async function fetchRawByInfoHash({ infoHash, timeoutMs = 20_000 }) {
   }
 }
 
+// === title+episode fallback — the zero-download path for BATCHES + wrong-aid ===
+// btih (fetchRawByInfoHash) only works when the EXACT playing infohash is a
+// single-episode Nyaa release. It MISSES when:
+//   • the user plays from a season-pack BATCH ([SubsPlease] Show (01-25) [Batch])
+//     — AnimeTosho stores per-track subs only for single-episode releases, so the
+//     batch torrent record has 0 subtitle attachments;
+//   • the infohash isn't Nyaa-indexed at all (some other tracker / RD re-cache).
+// In BOTH cases the matching SINGLE-episode SubsPlease/Erai-raws release IS on
+// AnimeTosho with subs — under a DIFFERENT infohash. We find it by a plain
+// title+episode FULL-TEXT search (deliberately NOT by aid: the IMDB→AniDB map is
+// frequently a different cour's aid — proven live: Spy x Family absolute ep 16 is
+// indexed under aid 17061, but our map resolves tt13706018 → aid 18677, so the
+// aid-keyed fetchSubtitle found nothing). Then reuse the proven btih extraction on
+// the found release's hash. Same fansub group → same broadcast timing → effectively
+// perfect-sync for that episode.
+async function fetchRawByImdbEpisode({ imdbId, episode, sourceLang, timeoutMs = 20_000 }) {
+  if (!imdbId) return null
+  // Anime-only, and cheap for non-anime: O(1) local map lookup, zero network.
+  if (!resolveAnimeId('imdb', imdbId)?.anidbId) return null
+  const lang = (sourceLang || 'en').toLowerCase()
+  if (lang !== 'en' && lang !== 'ja') return null
+  const epNum = Number(episode)
+  if (!epNum || isNaN(epNum)) return null
+  const title = await getShowTitle(imdbId, timeoutMs)
+  if (!title) return null
+  // Normalize for AnimeTosho full-text search: SubsPlease titles use ASCII
+  // "Spy x Family"; Cinemeta may return "SPY×FAMILY". Drop punctuation, collapse.
+  const norm = title.replace(/[×✕]/g, ' x ').replace(/[^\w\s-]/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!norm) return null
+  const ep2 = String(epNum).padStart(2, '0')
+  for (const group of ['[SubsPlease]', '[Erai-raws]', '']) {
+    const query = `${group} ${norm} - ${ep2}`.trim()
+    let entries = null
+    try {
+      const r = await safeFetch(`${FEED_BASE}/json?q=${encodeURIComponent(query)}&limit=40`,
+        { headers: { Accept: 'application/json', 'User-Agent': 'SmartSubsTR/1.2.0' } },
+        { provider: 'animetosho', timeoutMs })
+      if (!r.ok) continue
+      entries = await r.json().catch(() => null)
+    } catch (_) { continue }
+    if (!Array.isArray(entries)) continue
+    const cands = entries.filter(e =>
+      isSingleEpisode(e.title || '') && /\.mkv/i.test(e.title || '') &&
+      parseTitleEpisode(e.title || '') === epNum && e.info_hash)
+    // Prefer 1080p > 720p > anything else (matches the user's likely release tier).
+    cands.sort((a, b) => { const s = t => /1080p/i.test(t) ? 2 : /720p/i.test(t) ? 1 : 0; return s(b.title || '') - s(a.title || '') })
+    for (const c of cands.slice(0, 3)) {
+      const raw = await fetchRawByInfoHash({ infoHash: c.info_hash, timeoutMs })
+      if (raw?.assText) {
+        console.log(`[ANIMETOSHO] title+ep fallback hit: ${(c.title || '').slice(0, 70)} (${group || 'any'})`)
+        return { ...raw, title: c.title, viaTitle: true }
+      }
+    }
+  }
+  return null
+}
+
 // AnimeTosho is keyless — testKey always returns OK (just a connectivity check)
 async function testKey() {
   try {
@@ -347,6 +404,7 @@ async function testKey() {
 module.exports = {
   fetchSubtitle,
   fetchRawByInfoHash,
+  fetchRawByImdbEpisode,
   testKey,
   id: 'animetosho',
   name: 'AnimeTosho (Anime)',
