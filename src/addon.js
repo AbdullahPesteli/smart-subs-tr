@@ -4438,8 +4438,9 @@ function buildAddonForConfig(userConfig) {
       // non-Gemini primaries (the gtranslate floor can't polish) and when the
       // user opts out (cfg.twoPassRefine === false). Mirrors the alt-variant
       // setImmediate pattern: never blocks the request, never crashes the process.
-      if (userConfig.twoPassRefine !== false && !translated._partialFailure) {
+      if (userConfig.twoPassRefine !== false && !translated._partialFailure && !userConfig.dualLanguageMode) {
         const _draftSrt = outSrt
+        const _srcBlocks = blocks   // ORIGINAL source blocks (anchor for #72 v2)
         setImmediate(() => {
           ;(async () => {
             let refineTx
@@ -4453,8 +4454,19 @@ function buildAddonForConfig(userConfig) {
             }
             const draftBlocks = parseSrt(_draftSrt).map(b => ({ ...b, text: stripDisplayTags(b.text) }))
             if (draftBlocks.length === 0) return
+            // SOURCE-ANCHORED refine (#72 v2, deep-research #1 finding): pair each
+            // draft line with its ORIGINAL source so the polish anchors on meaning
+            // (kills semantic drift + self-bias — RefineContrast/EAMT 2024). Needs
+            // 1:1 alignment; if counts diverged (timing-QC dropped a cue) skip rather
+            // than send a blind/mismatched prompt.
+            if (_srcBlocks.length !== draftBlocks.length) {
+              log('REFINE_SRC_MISMATCH', `src ${_srcBlocks.length} ≠ draft ${draftBlocks.length} — skipping (no blind refine)`); return
+            }
+            const refineInput = draftBlocks.map((b, i) => ({
+              ...b, text: `KAYNAK: ${String(_srcBlocks[i]?.text || '').replace(/\s*\n+\s*/g, ' ').trim()} || TASLAK: ${b.text}`,
+            }))
             let refinedRaw
-            try { refinedRaw = await refineTx.translateBlocks(draftBlocks) }
+            try { refinedRaw = await refineTx.translateBlocks(refineInput) }
             catch (e) { log('REFINE_ERR', e.message); return }
             if (refinedRaw._partialFailure) { log('REFINE_PARTIAL_SKIP', `${refinedRaw._partialFailure.failedLines} lines failed — keeping draft`); return }
             if (!Array.isArray(refinedRaw) || refinedRaw.length !== draftBlocks.length) {

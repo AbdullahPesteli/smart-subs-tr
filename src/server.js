@@ -1179,23 +1179,29 @@ app.post('/api/diag/refine', express.json({ limit: '2mb' }), async (req, res) =>
   if (!secret || req.get('x-worker-secret') !== secret) return res.status(403).json({ ok: false, error: 'forbidden' })
   const apiKey = (req.body && req.body.apiKey) || process.env.GEMINI_API_KEY
   if (!apiKey) return res.status(503).json({ ok: false, error: 'no Gemini key — pass {"apiKey":"AIza…"} or set GEMINI_API_KEY' })
-  const { srt, model = 'gemini-3.1-flash-lite' } = req.body || {}
-  if (!srt || typeof srt !== 'string' || !/-->/.test(srt)) return res.status(400).json({ ok: false, error: 'srt (with --> cues) required' })
+  // srt = TR draft; sourceSrt = ORIGINAL (JA/EN) — source-anchored refine (#72 v2).
+  const { srt, sourceSrt, model = 'gemini-3.1-flash-lite' } = req.body || {}
+  if (!srt || typeof srt !== 'string' || !/-->/.test(srt)) return res.status(400).json({ ok: false, error: 'srt (TR draft, with --> cues) required' })
   try {
     const { parseSrt, rebuildSrt, repairTimingQC, stripDisplayTags, repairTurkishMojibake } = require('./srt-parser')
     const { devrikScore } = require('./translation/common')
     const dispatcher = require('./translation')
     const tx = dispatcher.buildDispatcher({ geminiKeys: [apiKey], geminiModel: model, refineMode: true, sourceLang: 'tr', targetLang: 'tr' })
     if (!tx.ready || tx.enabled?.[0]?.id !== 'gemini') return res.status(500).json({ ok: false, error: 'refine dispatcher not gemini' })
-    const blocks = parseSrt(srt).map(b => ({ ...b, text: stripDisplayTags(b.text) }))
+    const draft = parseSrt(srt).map(b => ({ ...b, text: stripDisplayTags(b.text) }))
+    const src = (sourceSrt && /-->/.test(sourceSrt)) ? parseSrt(sourceSrt).map(b => ({ ...b, text: stripDisplayTags(b.text) })) : null
+    // Pair source+draft when aligned (the production format); else send KAYNAK:(yok).
+    const blocks = draft.map((b, i) => ({
+      ...b, text: `KAYNAK: ${src && src.length === draft.length ? String(src[i]?.text || '').replace(/\s*\n+\s*/g, ' ').trim() : '(yok)'} || TASLAK: ${b.text}`,
+    }))
     const t0 = Date.now()
     const refined = await tx.translateBlocks(blocks)
     const refinedSrt = repairTurkishMojibake(rebuildSrt(repairTimingQC(refined.map(b => ({ ...b, text: stripDisplayTags(b.text) })))))
     res.json({
-      ok: true, model, elapsedMs: Date.now() - t0,
-      lines: blocks.length, refinedLines: refined.length, parityOk: refined.length === blocks.length,
+      ok: true, model, sourceAnchored: !!(src && src.length === draft.length), elapsedMs: Date.now() - t0,
+      lines: draft.length, refinedLines: refined.length, parityOk: refined.length === draft.length,
       devrikBefore: devrikScore(srt), devrikAfter: devrikScore(refinedSrt),
-      draftSample: blocks.slice(0, 12).map(b => b.text),
+      draftSample: draft.slice(0, 12).map(b => b.text),
       refinedSample: refined.slice(0, 12).map(b => b.text),
     })
   } catch (err) {

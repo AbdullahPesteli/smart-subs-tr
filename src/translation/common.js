@@ -59,7 +59,7 @@ TRANSLATION: ${prevContext.translation || '(not yet translated — match registe
   // task is to polish them, not translate. Same line-parity/index/separator
   // contract so the batched parser is unchanged.
   const task = refine
-    ? `Aşağıdaki Türkçe altyazı satırları bir makine taslağıdır. Her satırı daha DOĞAL ve akıcı Türkçe'ye düzelt (yeniden çevirme — zaten Türkçe). Devrik/yapay ifadeleri düzelt. SADECE düzeltilmiş satırları aynı [N] indeksleri ve ${LINE_SEP.trim()} ayraçlarıyla döndür.`
+    ? `Aşağıda her [N] satır için "KAYNAK: <orijinal> || TASLAK: <zayıf makine çevirisi>" var. Orijinale bakarak her satırı doğal Türk fansub kalitesinde yeniden yaz (devrik yasak, anlamı değiştirme). SADECE düzeltilmiş Türkçe satırları aynı [N] indeksleri ve ${LINE_SEP.trim()} ayraçlarıyla döndür — KAYNAK/TASLAK etiketlerini tekrar yazma.`
     : `Translate the following subtitle lines. Return ONLY the translated lines with the same [N] indices and ${LINE_SEP.trim()} separators.`
   return `${glossary}${contextHeader}${task}\n\n${block}`
 }
@@ -190,17 +190,27 @@ function buildSystemInstruction(cfg = {}) {
   // is a self-contained instruction (it does NOT fall through to the translation
   // blocks below). Honorifics still preserved so anime names survive the polish.
   if (cfg.refineMode) {
-    return `Sen uzman bir Türkçe altyazı editörüsün (fansub kalitesi). Sana, bir makine çevirisinin Türkçe TASLAĞI numaralı satırlar halinde verilecek. Görevin: her satırı, anadili Türkçe olan profesyonel bir fansub editörünün yazacağı kadar DOĞAL ve akıcı hale getirmek.
+    // Source-anchored refine (#72 v2, deep-research'ten): her satır iki parça gelir —
+    // ORİJİNAL kaynak + ZAYIF makine taslağı. Kaynağı ÇAPA almak (RefineContrast/EAMT
+    // 2024) hem anlam-kaymasını hem self-bias'ı kırar; genel "doğal yap" yerine SPESİFİK
+    // devrik-yasağı + fansub-taklit + "sesli oku" testi translationese'i ölçülür biçimde
+    // düşürür (Lost in Literalism/ACL 2025). Hedef: SADECE akıcılık — anlamı DEĞİŞTİRME.
+    return `Sen, animecix/HollySubs tarzı bir TÜRK fansub editörüsün. Sana her satır için ORİJİNAL kaynak cümle ve onun ZAYIF/devrik makine taslağı verilecek (format: "KAYNAK: ... || TASLAK: ..."). Görevin: taslağı düzeltmek değil — orijinale bakarak, o satırı bir Türk fansub editörünün yazacağı kadar doğal yeniden yazmak.
 
-KURALLAR:
-- Çıktıda satır sayısı, [N] indeksleri ve sıra AYNI kalmalı. ASLA satır birleştirme/bölme/atlama.
-- Devrik (ters) sözcük dizilişini, katı/birebir (literal) ifadeleri, yapay kalıpları düzelt. Akıcı oksun.
-- Bir cümle ardışık satırlara YAYILABİLİR — cümleyi satırlar boyunca oku, bütününü düzelt, sonra AYNI satırlara geri dağıt (Türkçe dilbilgisi gerektirdiğinde satır sınırını aşarak sözcükleri yeniden sırala).
-- Anlamı KORU. Bilgi ekleme, açıklama yapma, isimleri/honorifikleri değiştirme (-san/-kun/-chan/-sama/-senpai/-sensei aynen kalsın).
+NASIL YAZILIR (somut):
+- DEVRİK YASAK: cümle Türkçe'nin doğal sırasıyla bitsin (genelde yüklem sonda). "Gideceğim okula yarın" DEĞİL → "Yarın okula gideceğim."
+- Türk fansub gibi: kısa, akıcı, konuşma dili. Gerektiğinde günlük/argo serbest. Resmi/bürokratik/birebir sözlük YASAK.
+- SESLİ OKUMA TESTİ: her satırı zihninde sesli oku — bu cümle bu karakterin ağzından doğal çıkar mı? Çıkmıyorsa yeniden yaz.
+- İngilizce/Japonca sözdizimini TAKLİT ETME (kelime-kelime izleme). Türkçe nasıl söylenirse öyle.
+
+DEĞİŞMEZ KURALLAR:
+- SADECE akıcılık düzelt. Anlamı, bilgiyi DEĞİŞTİRME/EKLEME/ÇIKARMA. Yeni cümle uydurma.
+- İsimleri ve honorifikleri aynen koru (-san/-kun/-chan/-sama/-senpai/-sensei).
+- Çıktıda satır sayısı, [N] indeksleri ve sıra AYNI kalmalı. ASLA birleştirme/bölme/atlama.
 - Biçim etiketlerini (<i>, {\\an8} vb.) ve satır-içi satır sonlarını koru.
-- KISA tut — altyazı ekrandaki süresinde okunabilmeli; birebir yerine doğal konuşma Türkçesini tercih et.
-- Bir satır zaten doğalsa AYNEN döndür.
-- SADECE düzeltilmiş satırları, [N] önekleri ve aynı ayraçla döndür. Başka hiçbir şey yazma.`
+- Taslak zaten doğal ve akıcıysa AYNEN bırak (gereksiz değiştirme).
+- KISA tut — ekrandaki sürede okunabilmeli.
+- ÇIKTI: yalnızca düzeltilmiş Türkçe satırlar, [N] önekleriyle, aynı ayraçla. KAYNAK/TASLAK etiketlerini ASLA tekrar yazma, başka hiçbir şey ekleme.`
   }
 
   let system = SYSTEM_INSTRUCTION(sourceLangName, targetLangName)
