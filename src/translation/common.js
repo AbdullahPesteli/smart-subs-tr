@@ -33,7 +33,7 @@ If a line is just music notation (♪), an action (*sighs*), or noise — transl
 // continuity (formal/informal register, character voice, recurring proper
 // nouns) across batch boundaries. The model is explicitly told NOT to
 // retranslate the context lines — only use them for tone reference.
-function USER_PROMPT(block, prevContext, glossaryHeader) {
+function USER_PROMPT(block, prevContext, glossaryHeader, refine) {
   // CRITICAL FIX: prevContext was treated as a string here (prevContext.trim())
   // but is actually an object {source, translation}. The .trim() call threw
   // "prevContext.trim is not a function" on EVERY batch with context enabled
@@ -55,7 +55,39 @@ TRANSLATION: ${prevContext.translation || '(not yet translated — match registe
   // proper nouns / special terms to preserve verbatim for series consistency.
   // Empty / null when there's no history yet (zero prompt overhead).
   const glossary = (glossaryHeader && typeof glossaryHeader === 'string') ? glossaryHeader : ''
-  return `${glossary}${contextHeader}Translate the following subtitle lines. Return ONLY the translated lines with the same [N] indices and ${LINE_SEP.trim()} separators.\n\n${block}`
+  // REFINE mode (#72): the input lines are ALREADY Turkish (a machine draft). The
+  // task is to polish them, not translate. Same line-parity/index/separator
+  // contract so the batched parser is unchanged.
+  const task = refine
+    ? `Aşağıdaki Türkçe altyazı satırları bir makine taslağıdır. Her satırı daha DOĞAL ve akıcı Türkçe'ye düzelt (yeniden çevirme — zaten Türkçe). Devrik/yapay ifadeleri düzelt. SADECE düzeltilmiş satırları aynı [N] indeksleri ve ${LINE_SEP.trim()} ayraçlarıyla döndür.`
+    : `Translate the following subtitle lines. Return ONLY the translated lines with the same [N] indices and ${LINE_SEP.trim()} separators.`
+  return `${glossary}${contextHeader}${task}\n\n${block}`
+}
+
+// Rough "devrik" (inverted word-order) heuristic — a RELATIVE quality signal for
+// the two-pass refine (#72). Turkish declarative sentences are verb-final; a
+// sentence ending on a non-predicate word reads as devrik/unnatural. We sample
+// sentence-final words and return the fraction that lack a typical Turkish
+// verbal/predicate suffix. Lower = more natural. Fuzzy by design — only
+// meaningful when comparing two renderings of the SAME content (draft vs refined)
+// or trending the same series over time. Returns null when there's too little to
+// judge. NOT used as a hard gate (the refine accept-gate uses parity + QC); this
+// is observability so we can SEE whether the refine actually reduces inversion.
+const _VERB_FINAL_RE = /(yor|yorsun|yoruz|yorlar|d[ıiuü]|t[ıiuü]|d[ıiuü]m|d[ıiuü]n|d[ıiuü]k|m[ıiuü]ş|aca[kğ]|ece[kğ]|[ıiuü]r|[ae]r|m[ae]z|mal[ıi]|meli|d[ıiuü]r|t[ıiuü]r|s[ıiuü]n|y[ıiuü]m|[ıiuü]m|[ıiuü]z|m[ıiuü]|mu|mü|t[ıiuü]m|t[ıiuü]k|di|ti|yd[ıiuü]|ymış)$/i
+function devrikScore(srtOrText) {
+  const text = String(srtOrText || '')
+    .replace(/^\d+\s*$/gm, ' ')
+    .replace(/\d{2}:\d{2}:\d{2}[,.]\d{3}\s*-->.*$/gm, ' ')   // strip cue timing lines
+    .replace(/<[^>]+>/g, ' ').replace(/\{[^}]*\}/g, ' ')      // strip tags
+  const sentences = text.split(/[.!?…]+/).map(s => s.trim()).filter(s => s.split(/\s+/).length >= 3)
+  if (sentences.length < 5) return null
+  let inverted = 0
+  for (const s of sentences) {
+    const words = s.replace(/["'“”‘’(),:;\-–—]/g, ' ').trim().split(/\s+/).filter(Boolean)
+    const last = (words[words.length - 1] || '').toLowerCase().replace(/[^a-zçğıöşü]/g, '')
+    if (last && !_VERB_FINAL_RE.test(last)) inverted++
+  }
+  return Number((inverted / sentences.length).toFixed(3))
 }
 
 function chunkArray(arr, size) {
@@ -152,6 +184,25 @@ function buildSystemInstruction(cfg = {}) {
   const sourceLangName = languageName(cfg.sourceLang || 'en')
   const targetLang = cfg.targetLang || 'tr'
   const targetLangName = languageName(targetLang)
+
+  // REFINE / POLISH MODE (#72 — two-pass): the input is an already-translated
+  // Turkish draft; rewrite it to read like a professional Turkish fansub. This
+  // is a self-contained instruction (it does NOT fall through to the translation
+  // blocks below). Honorifics still preserved so anime names survive the polish.
+  if (cfg.refineMode) {
+    return `Sen uzman bir Türkçe altyazı editörüsün (fansub kalitesi). Sana, bir makine çevirisinin Türkçe TASLAĞI numaralı satırlar halinde verilecek. Görevin: her satırı, anadili Türkçe olan profesyonel bir fansub editörünün yazacağı kadar DOĞAL ve akıcı hale getirmek.
+
+KURALLAR:
+- Çıktıda satır sayısı, [N] indeksleri ve sıra AYNI kalmalı. ASLA satır birleştirme/bölme/atlama.
+- Devrik (ters) sözcük dizilişini, katı/birebir (literal) ifadeleri, yapay kalıpları düzelt. Akıcı oksun.
+- Bir cümle ardışık satırlara YAYILABİLİR — cümleyi satırlar boyunca oku, bütününü düzelt, sonra AYNI satırlara geri dağıt (Türkçe dilbilgisi gerektirdiğinde satır sınırını aşarak sözcükleri yeniden sırala).
+- Anlamı KORU. Bilgi ekleme, açıklama yapma, isimleri/honorifikleri değiştirme (-san/-kun/-chan/-sama/-senpai/-sensei aynen kalsın).
+- Biçim etiketlerini (<i>, {\\an8} vb.) ve satır-içi satır sonlarını koru.
+- KISA tut — altyazı ekrandaki süresinde okunabilmeli; birebir yerine doğal konuşma Türkçesini tercih et.
+- Bir satır zaten doğalsa AYNEN döndür.
+- SADECE düzeltilmiş satırları, [N] önekleri ve aynı ayraçla döndür. Başka hiçbir şey yazma.`
+  }
+
   let system = SYSTEM_INSTRUCTION(sourceLangName, targetLangName)
 
   // Turkish output register + reading-speed brevity (#61). The product's whole
@@ -249,7 +300,7 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
   async function translateOneBatch(lines, label, prevContext, glossaryHeader) {
     return withRetry(async () => {
       const input = buildBatchInput(lines)
-      const text = await callModel({ system, prompt: USER_PROMPT(input, prevContext, glossaryHeader) })
+      const text = await callModel({ system, prompt: USER_PROMPT(input, prevContext, glossaryHeader, cfg.refineMode) })
       const out = parseBatchOutput(text, lines.length)
       if (!out) throw new Error(`Line count mismatch (expected ${lines.length})`)
       for (let i = 0; i < out.length; i++) {
@@ -389,6 +440,7 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
 module.exports = {
   LINE_SEP,
   PROMPT_V,
+  devrikScore,
   SYSTEM_INSTRUCTION,
   buildSystemInstruction,
   USER_PROMPT,

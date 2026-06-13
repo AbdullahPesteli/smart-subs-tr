@@ -1168,6 +1168,41 @@ app.post('/api/diag/translate', async (req, res) => {
   }
 })
 
+// === Diag: two-pass refine A/B (#72) ===
+// Run a real SRT through the SECOND (polish) pass and compare to the draft, so
+// the refine quality can be verified before trusting it live. Auth: worker
+// secret. Body: { srt, apiKey?, model? }. Returns draft vs refined + devrik
+// scores so "did it actually get more natural" is measurable, not vibes.
+app.post('/api/diag/refine', express.json({ limit: '2mb' }), async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  const secret = process.env.EMBED_WORKER_SECRET
+  if (!secret || req.get('x-worker-secret') !== secret) return res.status(403).json({ ok: false, error: 'forbidden' })
+  const apiKey = (req.body && req.body.apiKey) || process.env.GEMINI_API_KEY
+  if (!apiKey) return res.status(503).json({ ok: false, error: 'no Gemini key — pass {"apiKey":"AIza…"} or set GEMINI_API_KEY' })
+  const { srt, model = 'gemini-3.1-flash-lite' } = req.body || {}
+  if (!srt || typeof srt !== 'string' || !/-->/.test(srt)) return res.status(400).json({ ok: false, error: 'srt (with --> cues) required' })
+  try {
+    const { parseSrt, rebuildSrt, repairTimingQC, stripDisplayTags, repairTurkishMojibake } = require('./srt-parser')
+    const { devrikScore } = require('./translation/common')
+    const dispatcher = require('./translation')
+    const tx = dispatcher.buildDispatcher({ geminiKeys: [apiKey], geminiModel: model, refineMode: true, sourceLang: 'tr', targetLang: 'tr' })
+    if (!tx.ready || tx.enabled?.[0]?.id !== 'gemini') return res.status(500).json({ ok: false, error: 'refine dispatcher not gemini' })
+    const blocks = parseSrt(srt).map(b => ({ ...b, text: stripDisplayTags(b.text) }))
+    const t0 = Date.now()
+    const refined = await tx.translateBlocks(blocks)
+    const refinedSrt = repairTurkishMojibake(rebuildSrt(repairTimingQC(refined.map(b => ({ ...b, text: stripDisplayTags(b.text) })))))
+    res.json({
+      ok: true, model, elapsedMs: Date.now() - t0,
+      lines: blocks.length, refinedLines: refined.length, parityOk: refined.length === blocks.length,
+      devrikBefore: devrikScore(srt), devrikAfter: devrikScore(refinedSrt),
+      draftSample: blocks.slice(0, 12).map(b => b.text),
+      refinedSample: refined.slice(0, 12).map(b => b.text),
+    })
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message })
+  }
+})
+
 // === Diag: read a cached subtitle (inspect the ACTUAL delivered translation) ===
 // Lets us look directly at what the user watched — e.g. confirm the JP→TR devrik
 // in a specific episode's cached AI sub. Read-only, no Gemini key needed. Auth:

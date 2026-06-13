@@ -4427,6 +4427,55 @@ function buildAddonForConfig(userConfig) {
       log('CACHE_WRITE', cache.getCachePath(canonicalId, targetLang, cacheTag))
       bumpMetric('ai_ok')
 
+      // ── Two-pass refine (#72): background fluency polish ──────────────────
+      // The draft above is ALREADY delivered. Here, in the background, a SECOND
+      // Gemini pass rewrites it into more natural / fansub-grade Turkish (fixes
+      // devrik & literal phrasing — the user's #1 quality complaint). On success
+      // it OVERWRITES the primary cache, so the NEXT open / re-watch / prewarmed
+      // next episode serves the polished version. FULLY GUARDED — only overwrites
+      // when the refined output keeps EXACT line parity, isn't empty/bad, and
+      // actually changed; worst case is a no-op, never a worse sub. Skipped for
+      // non-Gemini primaries (the gtranslate floor can't polish) and when the
+      // user opts out (cfg.twoPassRefine === false). Mirrors the alt-variant
+      // setImmediate pattern: never blocks the request, never crashes the process.
+      if (userConfig.twoPassRefine !== false && !translated._partialFailure) {
+        const _draftSrt = outSrt
+        setImmediate(() => {
+          ;(async () => {
+            let refineTx
+            try {
+              refineTx = translationDispatcher.buildDispatcher({
+                ...userConfig, refineMode: true, sourceLang: targetLang, targetLang, isAnime: !!_origin.isAnime,
+              })
+            } catch (_) { return }
+            if (!refineTx?.ready || refineTx.enabled?.[0]?.id !== 'gemini') {
+              log('REFINE_SKIP', `primary=${refineTx?.enabled?.[0]?.id || 'none'} (not gemini) — skipping polish`); return
+            }
+            const draftBlocks = parseSrt(_draftSrt).map(b => ({ ...b, text: stripDisplayTags(b.text) }))
+            if (draftBlocks.length === 0) return
+            let refinedRaw
+            try { refinedRaw = await refineTx.translateBlocks(draftBlocks) }
+            catch (e) { log('REFINE_ERR', e.message); return }
+            if (refinedRaw._partialFailure) { log('REFINE_PARTIAL_SKIP', `${refinedRaw._partialFailure.failedLines} lines failed — keeping draft`); return }
+            if (!Array.isArray(refinedRaw) || refinedRaw.length !== draftBlocks.length) {
+              log('REFINE_PARITY_SKIP', `count ${refinedRaw?.length} ≠ draft ${draftBlocks.length} — keeping draft`); return
+            }
+            const refinedClean = refinedRaw.map(b => ({ ...b, text: stripDisplayTags(b.text) }))
+            if (!refinedClean.length || refinedClean.every(b => !String(b.text || '').trim())) { log('REFINE_EMPTY_SKIP', ''); return }
+            let refinedSrt = repairTurkishMojibake(rebuildSrt(repairTimingQC(refinedClean)))
+            try { const _bad = detectBadTranslation(refinedSrt, { targetLang }); if (_bad.bad) { log('REFINE_BAD_SKIP', _bad.reason); return } } catch (_) {}
+            if (refinedSrt.replace(/\s+/g, '') === _draftSrt.replace(/\s+/g, '')) { log('REFINE_NOOP', `${canonicalId}: no change`); return }
+            try { refinedSrt = await alignToEmbedIfCached(refinedSrt, canonicalId, targetLang, cacheTag, log) } catch (_) {}
+            const _cm = require('./translation/common')
+            const dBefore = _cm.devrikScore(_draftSrt), dAfter = _cm.devrikScore(refinedSrt)
+            await cache.writeToCache(canonicalId, targetLang, refinedSrt, cacheTag, { ..._primaryMeta, refined: true, devrikBefore: dBefore, devrikAfter: dAfter })
+            bumpMetric('tx_refined')
+            log('REFINE_OK', `${canonicalId}: polished (devrik ${dBefore ?? '?'}→${dAfter ?? '?'}, ${draftBlocks.length} lines) — primary cache updated`)
+            try { require('./error-log').recordInfo('refine', `Two-pass polish for ${canonicalId} — devrik ${dBefore}→${dAfter}, ${draftBlocks.length} lines`, { canonicalId, devrikBefore: dBefore, devrikAfter: dAfter }) } catch (_) {}
+          })().catch(e => log('REFINE_FAIL', `bg: ${e.message}`))
+        })
+      }
+
       // AI translation alternatives — background translation of the alt sources.
       // Fire-and-forget AFTER the primary is cached + returned, mirroring the
       // prewarmNextEpisode setImmediate pattern. NEVER blocks the request and

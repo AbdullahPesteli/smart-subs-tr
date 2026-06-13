@@ -139,6 +139,9 @@ function buildDispatcher(cfg) {
       // honorific/name-order/keigo rules in buildSystemInstruction.
       isAnime: cfg.isAnime,
       preserveHonorifics: cfg.preserveHonorifics,
+      // Two-pass refine (#72): when set, buildSystemInstruction + USER_PROMPT
+      // switch to "polish already-Turkish draft" mode instead of translating.
+      refineMode: cfg.refineMode,
     }
     try {
       slot.instance = slot.module.build(fullCfg)
