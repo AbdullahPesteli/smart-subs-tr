@@ -201,6 +201,7 @@ NASIL YAZILIR (somut):
 - DEVRİK YASAK: cümle Türkçe'nin doğal sırasıyla bitsin (genelde yüklem sonda). "Gideceğim okula yarın" DEĞİL → "Yarın okula gideceğim."
 - Türk fansub gibi: kısa, akıcı, konuşma dili. Gerektiğinde günlük/argo serbest. Resmi/bürokratik/birebir sözlük YASAK.
 - SESLİ OKUMA TESTİ: her satırı zihninde sesli oku — bu cümle bu karakterin ağzından doğal çıkar mı? Çıkmıyorsa yeniden yaz.
+- KARAKTER SESİ: hepsini aynı kibar/nötr tona sokma. Genç/çocuk/enerjik → kısa, günlük, samimi (argo serbest); ciddi/yaşlı/resmi → ölçülü; komik → canlı; soğuk → kesik. Konuşandan kim olduğunu hisset.
 - İngilizce/Japonca sözdizimini TAKLİT ETME (kelime-kelime izleme). Türkçe nasıl söylenirse öyle.
 
 DEĞİŞMEZ KURALLAR:
@@ -236,7 +237,8 @@ ANIME RULES:
 - Keep Japanese honorifics verbatim, attached to the name: -san, -kun, -chan, -sama, -dono, -senpai, -kohai, -sensei (e.g. "Naruto-kun", "Hokage-sama"). Do NOT translate them to Turkish equivalents and do NOT drop them.
 - Keep character names in their original order and spelling; never localize or reorder a name.
 - Map Japanese politeness to Turkish register: plain/casual speech → "sen"; keigo/formal speech → "siz".
-- Keep attack, technique and special-term names consistent across the whole episode; reuse glossary terms exactly.`
+- Keep attack, technique and special-term names consistent across the whole episode; reuse glossary terms exactly.
+- KARAKTER SESİNİ KORU (çok önemli — #1 anime şikayeti "hepsi aynı tonda konuşuyor"): her karakter kendi sesinde konuşur, HEPSİNİ aynı kibar/nötr orta-register Türkçeye SOKMA. Genç/çocuk/enerjik karakter → kısa, günlük, samimi cümleler, gerektiğinde argo/ünlem. Çocuk karakter çocuk gibi konuşsun (basit, sevimli). Ciddi/yaşlı/otorite karakter → ölçülü, ağırbaşlı dil. Komik/coşkulu karakter → tonu canlı, abartılı tut. Soğuk/mesafeli karakter → kısa, kesik. Aynı sahnedeki iki karakter aynı cümle kalıbıyla konuşmasın — konuşandan kim olduğunu hisset, ona göre yaz.`
   }
 
   // Japanese-source anti-literal rule (#73 quality). The #1 complaint on anime

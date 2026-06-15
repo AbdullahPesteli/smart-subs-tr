@@ -72,12 +72,32 @@ function test_build_addon_with_kitsu_handled() {
   })
 }
 
+// CONTRACT: every REAL Turkish subtitle entry must use the standard ISO 'tur'
+// lang group — NOT a custom string. Live evidence (Spy×Family S2E1) showed Omni
+// iOS DROPS custom-lang groups ("MKV"/"AI ÇEVİRİ") → our subs went invisible
+// while a competitor's "Turkish" entry rendered. This guards that regression.
+function test_subtitle_entries_use_standard_tur_group() {
+  const { buildSubtitleEntry } = require('../addon')._internal
+  const cases = [
+    { kind: 'embed', suffix: 'embedded', source: 'animetosho' },
+    { kind: 'AI', source: 'subdl' },
+    { kind: 'AI', source: 'ai-v1' },
+    { kind: 'TR', source: 'opensubtitles' },
+  ]
+  for (const c of cases) {
+    const e = buildSubtitleEntry({ canonicalId: 'tt123:1:1', targetLang: 'tr', url: 'https://x/y.srt', ...c })
+    assert.strictEqual(e.lang, 'tur', `kind=${c.kind} must group under 'tur' (got '${e.lang}')`)
+  }
+  console.log("  ✓ all real Turkish entries use standard 'tur' group (Omni-visible)")
+}
+
 async function run() {
   console.log('Running addon tests...')
   test_parse_movie_id()
   test_parse_series_id()
   test_parse_kitsu_id()
   test_parse_rejects_garbage()
+  test_subtitle_entries_use_standard_tur_group()
   await test_build_addon_without_keys_is_ready()
   await test_build_addon_with_unknown_id_returns_empty()
   await test_build_addon_with_kitsu_handled()

@@ -5020,7 +5020,7 @@ module.exports = {
   parseStremioId,
   mapKitsuToImdb,
   mapMalToImdb,
-  _internal: { KITSU_CACHE, prewarmNextEpisode, tryExtractFromCandidate, translateAndCacheEmbedSrt, maybeDispatchWorker, looksLikeSameEpisode },
+  _internal: { KITSU_CACHE, prewarmNextEpisode, tryExtractFromCandidate, translateAndCacheEmbedSrt, maybeDispatchWorker, looksLikeSameEpisode, buildSubtitleEntry },
   // Diagnostic helpers exposed so /:cfg/diag/probe can surface the
   // same Cinemeta/TMDB/hash decisions the addon uses internally. None
   // of these have side effects beyond their own caches.
