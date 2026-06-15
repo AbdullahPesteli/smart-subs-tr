@@ -2760,12 +2760,20 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
   // ready cached content, the user confirmed LIVE that a custom-lang "MKV" group
   // DOES render its text. So we DO group by lang. Note: a 2-letter code ("AI")
   // mis-parses to ISO-639-1 → "Unknown" group, so AI uses a 3-char tag.
-  //   embed (perfect-sync, from user's file) → "MKV"  → "MKV" group
-  //   AI (Gemini translation)                → "AIC"  → AI group
-  //   native ready TR (library)              → real ISO → "Turkish" group
-  const langCode3 = isEmbed ? 'MKV'
-    : isNativeTR ? baseLang
-    : 'AI ÇEVİRİ'  // user-chosen group name (test: long + Turkish chars — may collapse on Omni)
+  // ── 2026-06-14 REVERSAL → standard ISO group (LIVE-EVIDENCED) ──
+  // User's Spy×Family S2E1 picker: our custom-lang groups ("MKV" / "AI ÇEVİRİ")
+  // were DROPPED ENTIRELY by Omni iOS, while a competitor's standard "Turkish"
+  // entry rendered. Server logs PROVE our addon returned the subs (AI ÇEVİRİ +
+  // MKV, 483 lines) — Omni just discarded the non-ISO groups. And it's
+  // INCONSISTENT: the custom groups rendered for S1E16 but vanished for S2E1.
+  // Invisible > distinct: a sub the user never sees is worthless. So ALL real
+  // Turkish subtitle entries now use the standard ISO 'tur' group → renders
+  // reliably, RIGHT NEXT TO other addons' Turkish subs (head-to-head). The
+  // embed-vs-AI distinction is preserved in the entry LABEL for clients that
+  // render it (Desktop/Web); Omni collapses labels regardless, so for Omni
+  // visibility beats distinction. (Placeholders keep their own custom groups via
+  // buildPlaceholderEntry, so "press Play first" stubs don't pollute Turkish.)
+  const langCode3 = baseLang   // 'tur' for Turkish — was: isEmbed?'MKV':isNativeTR?baseLang:'AI ÇEVİRİ'
 
   // Sanitize source/suffix/kind for the display name — strict subtitle
   // clients (Omni iOS) truncate display strings at colons. So replace
