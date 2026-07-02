@@ -10,6 +10,7 @@
 
 const fetch = require('node-fetch')
 const dns = require('dns/promises')
+const dnsCallback = require('dns')  // callback-style, needed inside the custom `lookup` override below
 const http = require('http')
 const https = require('https')
 
@@ -131,7 +132,7 @@ async function assertSafeUrl(rawUrl, provider, { allowAnyPublicHost = false } = 
 // still use the original hostname (Node's `lookup` option only overrides
 // which IP the socket connects to, not what's sent on the wire), so this
 // is fully transparent to the server and to callers.
-function pinnedAgent(protocol, verifiedIp, verifiedFamily) {
+function pinnedAgent(originalHostname, protocol, verifiedIp, verifiedFamily) {
   if (!verifiedIp) return undefined  // DNS lookup failed to yield an IP — let fetch fail naturally
   const AgentClass = protocol === 'https:' ? https.Agent : http.Agent
   return new AgentClass({
@@ -143,7 +144,24 @@ function pinnedAgent(protocol, verifiedIp, verifiedFamily) {
     // Caught by an actual live-network test run against this exact fix
     // (not just `node -c`), not something a syntax check or unit test
     // would have surfaced. Support both call shapes.
-    lookup: (_hostname, opts, callback) => {
+    //
+    // LIVE REGRESSION CAUGHT POST-DEPLOY (2026-07-02): the FIRST version of
+    // this pin ignored `hostname` entirely and always returned the ORIGINAL
+    // verified IP — broke AnimeTosho outright, since its .xz attach links
+    // redirect animetosho.org → storage.animetosho.org (a genuinely
+    // different, legitimate host). node-fetch reuses the SAME agent across
+    // a redirect chain, so the redirect target's socket connected to
+    // animetosho.org's IP while its TLS handshake still validated against
+    // the storage.* hostname → certificate-hostname mismatch, hard-failing
+    // every single .xz download. Only pin the ONE hostname assertSafeUrl
+    // actually verified; any OTHER hostname seen through this agent (i.e.
+    // we're mid-redirect to a different host) falls through to a REAL DNS
+    // lookup — same behavior as before this fix existed for those hosts,
+    // so redirects keep working. This does mean a redirect TARGET isn't
+    // rebinding-protected — an accepted, narrower scope than "every hop",
+    // and no worse than the pre-fix baseline.
+    lookup: (hostname, opts, callback) => {
+      if (hostname !== originalHostname) return dnsCallback.lookup(hostname, opts, callback)
       if (opts && opts.all) return callback(null, [{ address: verifiedIp, family: verifiedFamily || 4 }])
       callback(null, verifiedIp, verifiedFamily || 4)
     },
@@ -158,7 +176,7 @@ async function safeFetch(rawUrl, options = {}, { provider, timeoutMs = DEFAULT_T
     const res = await fetch(rawUrl, {
       ...options,
       signal: controller.signal,
-      agent: pinnedAgent(url.protocol, verifiedIp, verifiedFamily),
+      agent: pinnedAgent(url.hostname, url.protocol, verifiedIp, verifiedFamily),
     })
     // Enforce content-length guard. node-fetch lets us peek the header.
     const cl = parseInt(res.headers.get('content-length') || '0', 10)
