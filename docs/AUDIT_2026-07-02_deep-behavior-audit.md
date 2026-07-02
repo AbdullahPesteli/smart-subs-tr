@@ -2,7 +2,13 @@
 
 **Yöntem:** 10 mercekli salt-okunur çok-ajanlı audit (Workflow, render-kuyruğu). Her bulgu satır-kanıtlı.
 **Not:** Adversaryal doğrulama fazı kredi nedeniyle kesildi → bulgular tek-geçiş, satır-kanıtlı ama bağımsız çift-kontrol edilmedi. Uygulamadan önce her bulgunun satırını teyit et.
-**Ham bulgu:** 71 → tekrarsız ~52. Kod DEĞİŞTİRİLMEDİ.
+**Ham bulgu:** 71 → tekrarsız ~52. Kod DEĞİŞTİRİLMEDİ (audit fazı).
+
+## Uygulama durumu (2026-07-02, iki turda ship edildi)
+
+- **Tur 1** (commit `932ec89`): A grubu tamamı + B1/B4/B11 + C1 + D1 + E1/E3 (4 critical + öncelikli high). Canlı doğrulandı.
+- **Tur 2** (commit `8e06549`, hotfix `2b18a55`): B/C/D/E/F gruplarının kalanı (~40 bulgu). Bilinçli atlanan: B14 (mimari — kaynak SRT cache-hit yolunda yok, re-fire ucuz değil), C3/C10/C11 (embed-pipeline'da daha derin yeniden yapılandırma gerektiriyor, oturum bütçesine göre riskli).
+- **KRİTİK DERS:** D2 (SSRF DNS-pin) fix'i deploy sonrası AnimeTosho'yu tamamen kırdı (`animetosho.org`→`storage.animetosho.org` redirect'inde TLS sertifika uyuşmazlığı) — `npm test` yeşil kaldı (gerçek cross-host redirect'i test etmiyor), sadece deploy SONRASI aynı canlı diag endpoint'i tekrar çağırıp önceden çalışan bir btih'in artık başarısız olduğunu görerek yakalandı. Hotfix `2b18a55` ile düzeltildi + canlı doğrulandı (357 diyalog, tutarlı). **Ders: bu projede `safe-fetch.js`'e dokunan hiçbir değişiklik "testler yeşil" ile bitmiş sayılmaz — deploy sonrası gerçek bir diag/self-test endpoint'i MUTLAKA tekrar çağır.**
 
 ---
 
