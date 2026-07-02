@@ -32,9 +32,16 @@ function test_cache_key_kitsu() {
 
 function test_cache_key_with_extra() {
   const k = cache.buildCacheKey('tt1234567:2:5', 'tr', 'gemini__gemini-3.1-flash-lite')
-  // Dots and other non-allowed chars are stripped from the tag
-  assert.ok(/__gemini__gemini-31-flash-lite\.srt$/.test(k), `got: ${k}`)
-  console.log('  ✓ cache key honors extra tag (model+provider fingerprint)')
+  // Audit 2026-07-02 (finding F6): non-allowed chars are now ENCODED
+  // (`_<hex>`), not silently dropped — e.g. "gpt-4.1" and "gpt-41" used to
+  // collapse to the same key. '.' (0x2e) becomes '_2e'.
+  assert.ok(/__gemini__gemini-3_2e1-flash-lite\.srt$/.test(k), `got: ${k}`)
+  // Two distinct fingerprints that would have collided under the old
+  // strip-only scheme must now produce DIFFERENT keys.
+  const kDot = cache.buildCacheKey('tt1234567:2:5', 'tr', 'gpt-4.1')
+  const kNoDot = cache.buildCacheKey('tt1234567:2:5', 'tr', 'gpt-41')
+  assert.notStrictEqual(kDot, kNoDot, `gpt-4.1 and gpt-41 must not collide: ${kDot} vs ${kNoDot}`)
+  console.log('  ✓ cache key honors extra tag (model+provider fingerprint, collision-free encoding)')
 }
 
 function test_cache_key_non_ascii_hashed() {

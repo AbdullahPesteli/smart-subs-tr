@@ -198,9 +198,23 @@ function buildDispatcher(cfg) {
       } catch (err) {
         lastErr = err
         console.warn(`[SUB] ${slot.id} threw: ${err.message}; trying next`)
+        // Audit 2026-07-02 (finding E4): provider failures only ever hit
+        // console — no metric, no error-log entry. From the operator's
+        // side, "OpenSubtitles' API key expired" and "no subtitle exists
+        // anywhere for this episode" looked IDENTICAL (both end in the
+        // same no-source placeholder); this is what lets /api/metrics and
+        // /api/recent tell them apart without a live Render-log tail.
+        try { require('../error-log').bump(`sub_provider_err_${slot.id}`) } catch (_) {}
       }
     }
-    if (lastErr) console.error(`[SUB] All sources exhausted, last error: ${lastErr.message}`)
+    if (lastErr) {
+      console.error(`[SUB] All sources exhausted, last error: ${lastErr.message}`)
+      try {
+        require('../error-log').recordWarning('subtitle-provider',
+          `All subtitle sources exhausted for ${type} ${imdbId} — last error (${enabled[enabled.length - 1]?.id || '?'}): ${lastErr.message}`,
+          { type, imdbId, season, episode, lastErr: lastErr.message })
+      } catch (_) {}
+    }
     // Only a stub anywhere → return it rather than nothing (preserves prior
     // behavior for the all-stubs case; the fix is that a stub no longer BLOCKS
     // a real sub from a later provider).

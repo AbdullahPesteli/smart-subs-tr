@@ -113,8 +113,29 @@ function parseBatchOutput(text, expectedCount) {
       if (idx >= 1 && idx <= expectedCount) recovered[idx - 1] = txt
     }
     if (recovered.filter(Boolean).length === expectedCount) return recovered.map(scrubArtifacts)
-    if (parts.length === expectedCount) return parts.map(stripIndex).map(scrubArtifacts)
+    // Audit 2026-07-02 (finding B6): the line that used to sit here
+    // (`if (parts.length === expectedCount) return ...`) was unreachable —
+    // we're already inside the `parts.length !== expectedCount` branch.
     return null
+  }
+  // Audit 2026-07-02 (finding B6): count matching is NOT proof of correct
+  // ORDER — a model that swapped/split/merged lines while keeping the total
+  // count would silently produce positionally-shifted output (right
+  // translation, wrong timecode), and this "happy path" never looked at the
+  // model's own [N] indices to catch it. Extract each part's leading [N];
+  // if they form a clean 1..expectedCount permutation, re-seat by index
+  // (self-healing a reordered response). If any index is missing/duplicate/
+  // out of range, fall back to positional — today's behavior, never a
+  // regression, just a safety net on top.
+  const indexed = parts.map(p => {
+    const m = p.match(/^\[(\d+)\]/)
+    return m ? parseInt(m[1], 10) : null
+  })
+  if (indexed.every(n => Number.isInteger(n) && n >= 1 && n <= expectedCount) &&
+      new Set(indexed).size === expectedCount) {
+    const byIndex = new Array(expectedCount)
+    for (let i = 0; i < parts.length; i++) byIndex[indexed[i] - 1] = stripIndex(parts[i])
+    return byIndex.map(scrubArtifacts)
   }
   return parts.map(stripIndex).map(scrubArtifacts)
 }
@@ -141,6 +162,14 @@ function scrubArtifacts(line) {
 }
 
 async function withRetry(fn, { attempts = 3, baseDelayMs = 500, label = 'op' } = {}) {
+  // Audit 2026-07-02 (finding B7): a caller passing attempts=0 (UI allows
+  // cfg.mismatchRetries=0) used to skip the loop entirely and `throw lastErr`
+  // while lastErr was still `undefined` — the worker's catch block then reads
+  // `err.message` on undefined, TypeError-ing INSIDE the catch, which rejects
+  // the whole translateBlocks/translateChunks call instead of marking one
+  // batch failed. A single guaranteed attempt is always correct: "0 retries"
+  // should mean "try once, don't retry on failure", never "never try".
+  attempts = Math.max(1, attempts)
   let lastErr
   for (let i = 0; i < attempts; i++) {
     try { return await fn(i) } catch (err) {
@@ -318,6 +347,18 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
       for (let i = 0; i < out.length; i++) {
         const t = out[i]
         if (/^(i cannot|i can't|i'm sorry|sorry,? i)/i.test(t)) throw new Error('Model refused to translate')
+        // Audit 2026-07-02 (finding B2): a blank/empty output for a
+        // non-trivial source line used to slip through here silently —
+        // callers fall back to `translated[j] || b.text` on a falsy value,
+        // which re-inserts the ORIGINAL input line. In refine mode that
+        // input is the "KAYNAK: … || TASLAK: …" protocol composite, not
+        // plain dialogue — so an empty refine output could leak protocol
+        // text straight into the primary cache. Treat empty output as a
+        // batch failure so it flows through retry/fallback like any other
+        // bad line, instead of silently keeping stale/composite text.
+        if ((!t || !t.trim()) && String(lines[i] || '').trim().length > 0) {
+          throw new Error(`Line ${i + 1} translated to empty output (source: "${String(lines[i]).trim().slice(0, 40)}")`)
+        }
         // Per-line bloat guard: a model that "merged" two source lines into
         // one output would produce a translation way longer than its source.
         // We flag it so the dispatcher can route to a fallback provider for
@@ -329,7 +370,12 @@ function buildBatchedTranslator({ callModel, providerName, cfg }) {
         }
       }
       return out
-    }, { attempts: MISMATCH_RETRIES, label })  // user-configurable, defaults to 2
+    // Audit 2026-07-02 (finding B7): MISMATCH_RETRIES is the RETRY budget
+    // (0-3, default 2) — total attempts must be retries+1 so 0 still means
+    // "one real try", not "zero tries" (withRetry's own floor above is a
+    // second layer of defense, but the +1 here keeps the *semantics* right:
+    // mismatchRetries=0 should behave like "no safety net", not "broken").
+    }, { attempts: MISMATCH_RETRIES + 1, label })
   }
 
   // chunkArray is exported and used in translateBlocks; reuse it for splits.

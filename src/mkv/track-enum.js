@@ -134,6 +134,18 @@ function pickBestTrack(textTracks, { sourceLang = 'en' } = {}) {
     if (labelLower.includes('forced')) score -= 20
     if (labelLower.includes('sdh') || labelLower.includes('cc') || labelLower.includes('hearing')) score -= 10
     if (labelLower.includes('commentary')) score -= 30
+    // Audit 2026-07-02 (finding C5): "Signs & Songs" tracks (dual-audio
+    // anime releases — on-screen text translation only, not full dialogue)
+    // were NOT penalized at all. A dual-audio MKV with both "English
+    // (Signs & Songs)" and plain "English" text tracks scored them
+    // IDENTICALLY (+100 for language match, no penalty) — a stable sort
+    // then picks whichever the muxer listed first, which for dual-audio
+    // releases is very often signs-first. Result: a 30-50 line signs-only
+    // track gets extracted+translated+cached as the "subtitle" instead of
+    // the real ~300+ line dialogue track, and nothing downstream catches
+    // it (the only guard is `blocks.length === 0`, which a signs track
+    // easily clears).
+    if (labelLower.includes('sign') || labelLower.includes('song')) score -= 50
     return { track: t, score }
   })
 

@@ -23,6 +23,16 @@ const upstash = require('./store/upstash')
 const USE_UPSTASH = upstash.isConfigured()
 const CACHE_KEY_PREFIX = 'srtcache:'
 const CACHE_TTL_SECONDS = 30 * 24 * 60 * 60  // 30 days sliding window
+// Audit 2026-07-02 (finding B12): Upstash's free-tier REST API caps request
+// bodies around 1MB (documented elsewhere in this codebase — see the
+// /api/embed/ingest comment). A write past that limit throws inside
+// writeToCache/writeToHashCache's try block and returns null with zero
+// proactive signal — this threshold lets those functions log + bump a
+// metric BEFORE attempting the write, so an oversized SRT (a very long
+// film, a heavy dual-language overlay) is visible in /api/metrics instead
+// of silently producing an endless "cache miss → full pipeline → write
+// fails → still a miss" loop for one specific title.
+const CACHE_SIZE_WARN_BYTES = 900 * 1024
 if (USE_UPSTASH) {
   console.log(`[CACHE] backend=Upstash Redis (key prefix=${CACHE_KEY_PREFIX}, ttl=30d) — persistent across restarts`)
 } else {
@@ -44,6 +54,18 @@ const UTF8_BOM = '﻿'
 function ensureBom(text) {
   if (typeof text !== 'string' || text.length === 0) return text
   return text.charCodeAt(0) === 0xFEFF ? text : UTF8_BOM + text
+}
+
+// See CACHE_SIZE_WARN_BYTES above (audit finding B12). Fire-and-forget —
+// never blocks or throws.
+function _warnIfOversized(key, bomSrt) {
+  try {
+    const bytes = Buffer.byteLength(bomSrt, 'utf8')
+    if (bytes > CACHE_SIZE_WARN_BYTES) {
+      console.error(`[CACHE] ${key} is ${(bytes / 1024).toFixed(0)}KB — likely to exceed Upstash's ~1MB REST body cap, write may silently fail`)
+      require('./error-log').bump('cache_write_oversized')
+    }
+  } catch (_) {}
 }
 
 // Anchor cache directory to the project root (where this module lives)
@@ -87,7 +109,15 @@ function buildCacheKey(stremioId, targetLang, extra) {
   // `extra` (typically provider+model fingerprint) lets us version the
   // cache: when the user switches translation model, old translations are
   // ignored instead of being served stale.
-  const tag = extra ? `__${String(extra).replace(/[^a-zA-Z0-9_-]/g, '')}` : ''
+  //
+  // Audit 2026-07-02 (finding F6): plain-stripping non-alphanumerics is
+  // LOSSY — "gpt-4.1" and "gpt-41" both collapse to "gpt41", so two
+  // genuinely different model fingerprints share one cache entry (a model
+  // upgrade wouldn't invalidate the old translation, defeating the exact
+  // purpose of embedding the model in the tag). Encode each stripped
+  // character as `_<hex>` instead of deleting it — collision-free, still
+  // deterministic, and readable enough for a human skimming cache filenames.
+  const tag = extra ? `__${String(extra).replace(/[^a-zA-Z0-9_-]/g, c => '_' + c.charCodeAt(0).toString(16))}` : ''
   return `${slug}_${langCode}${tag}.srt`
 }
 
@@ -150,6 +180,7 @@ async function writeToHashCache(infoHash, fileIdx, targetLang, srtContent, extra
   if (!key) return null
   const bomSrt = ensureBom(srtContent)
   if (USE_UPSTASH) {
+    _warnIfOversized(key, bomSrt)
     try {
       await upstash.setRaw(CACHE_KEY_PREFIX + key, bomSrt, { ttlSeconds: CACHE_TTL_SECONDS })
       if (meta && typeof meta === 'object') {
@@ -182,8 +213,17 @@ async function readFromHashCache(infoHash, fileIdx, targetLang, extra) {
   const key = buildHashCacheKey(infoHash, fileIdx, targetLang, extra)
   if (!key) return null
   if (USE_UPSTASH) {
-    try { return await upstash.getRaw(CACHE_KEY_PREFIX + key) }
-    catch (_) { return null }
+    try {
+      const val = await upstash.getRaw(CACHE_KEY_PREFIX + key)
+      // Audit 2026-07-02 (finding B13) — same sliding-TTL fix as
+      // readFromCache: a popular cross-user infohash hit shouldn't expire
+      // just because 30 days passed since the FIRST extraction.
+      if (val != null) {
+        upstash.expire(CACHE_KEY_PREFIX + key, CACHE_TTL_SECONDS).catch(() => {})
+        upstash.expire(CACHE_KEY_PREFIX + key + ':meta', CACHE_TTL_SECONDS).catch(() => {})
+      }
+      return val
+    } catch (_) { return null }
   }
   const p = getHashCachePath(infoHash, fileIdx, targetLang, extra)
   if (!p) return null
@@ -229,6 +269,7 @@ async function writeToCache(stremioId, targetLang, srtContent, extra, meta, opts
   const ttl = (opts && Number(opts.ttlSeconds) > 0) ? Number(opts.ttlSeconds) : CACHE_TTL_SECONDS
   if (USE_UPSTASH) {
     const key = buildCacheKey(stremioId, targetLang, extra)
+    _warnIfOversized(key, bomSrt)
     try {
       await upstash.setRaw(CACHE_KEY_PREFIX + key, bomSrt, { ttlSeconds: ttl })
       if (meta && typeof meta === 'object') {
@@ -261,8 +302,22 @@ async function writeToCache(stremioId, targetLang, srtContent, extra, meta, opts
 async function readFromCache(stremioId, targetLang, extra) {
   if (USE_UPSTASH) {
     const key = buildCacheKey(stremioId, targetLang, extra)
-    try { return await upstash.getRaw(CACHE_KEY_PREFIX + key) }
-    catch (_) { return null }
+    try {
+      const val = await upstash.getRaw(CACHE_KEY_PREFIX + key)
+      // Audit 2026-07-02 (finding B13): CACHE_TTL_SECONDS is commented
+      // "30 days sliding window" but nothing ever refreshed it — every
+      // write set an absolute 30-day expiry and no read extended it. A
+      // popular, daily-rewatched episode's cache silently expired on day
+      // 30 regardless of traffic, handing that one unlucky viewer the full
+      // discovery+translation pipeline cost. Fire-and-forget EXPIRE on a
+      // real hit makes the TTL genuinely sliding without adding hot-path
+      // latency (not awaited).
+      if (val != null) {
+        upstash.expire(CACHE_KEY_PREFIX + key, CACHE_TTL_SECONDS).catch(() => {})
+        upstash.expire(CACHE_KEY_PREFIX + key + ':meta', CACHE_TTL_SECONDS).catch(() => {})
+      }
+      return val
+    } catch (_) { return null }
   }
   const p = getCachePath(stremioId, targetLang, extra)
   try { return await fsp.readFile(p, { encoding: 'utf8' }) }
@@ -443,17 +498,28 @@ async function getCacheStats() {
 async function clearAllCache() {
   if (USE_UPSTASH) {
     try {
-      const keys = await upstash.scanAll({ match: CACHE_KEY_PREFIX + '*', count: 500 })
-      if (keys.length === 0) return 0
-      // Batch DEL — Upstash supports varargs but conservative chunk size
-      // avoids hitting any per-command limit on very large caches.
-      let total = 0
-      for (let i = 0; i < keys.length; i += 100) {
-        const chunk = keys.slice(i, i + 100)
-        total += (await upstash.del(...chunk)) || 0
+      let totalSrtDeleted = 0
+      // Audit 2026-07-02 (finding F4): scanAll's default maxKeys=10000 cap
+      // meant a cache bigger than 10k keys (this module's own documented
+      // design capacity is ~17k SRTs + their :meta siblings ≈ 34k keys)
+      // only got PARTIALLY purged — the returned count made a purge look
+      // complete ("X altyazı silindi") when up to ~24k keys silently
+      // survived. Loop until a scan returns fewer than the cap — that only
+      // happens once the keyspace is actually exhausted.
+      while (true) {
+        const keys = await upstash.scanAll({ match: CACHE_KEY_PREFIX + '*', count: 500, maxKeys: 10000 })
+        if (keys.length === 0) break
+        // Batch DEL — Upstash supports varargs but conservative chunk size
+        // avoids hitting any per-command limit on very large caches.
+        for (let i = 0; i < keys.length; i += 100) {
+          const chunk = keys.slice(i, i + 100)
+          await upstash.del(...chunk)
+        }
+        // Count only the .srt keys (meta sidecar :meta entries are paired)
+        totalSrtDeleted += keys.filter(k => k.endsWith('.srt')).length
+        if (keys.length < 10000) break
       }
-      // Count only the .srt keys (meta sidecar :meta entries are paired)
-      return keys.filter(k => k.endsWith('.srt')).length
+      return totalSrtDeleted
     } catch (err) {
       console.error('[CACHE] Upstash clearAllCache failed:', err.message)
       return 0
@@ -464,7 +530,16 @@ async function clearAllCache() {
   let deleted = 0
   await Promise.all(names.map(async f => {
     if (!f.endsWith('.srt')) return
-    try { await fsp.unlink(path.join(CACHE_DIR, f)); deleted += 1 } catch (_) {}
+    try {
+      await fsp.unlink(path.join(CACHE_DIR, f))
+      deleted += 1
+      // Audit 2026-07-02 (finding F5): this branch only deleted the .srt —
+      // the .meta.json sidecar (fail-markers, skip-markers, kind/source
+      // info) stayed behind, unlike the Upstash branch above which
+      // correctly pairs-deletes both. A stale 'embedFailed:true' marker
+      // surviving a cache-clear made a retried extraction look pre-failed.
+      try { await fsp.unlink(path.join(CACHE_DIR, f + '.meta.json')) } catch (_) {}
+    } catch (_) {}
   }))
   return deleted
 }

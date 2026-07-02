@@ -43,6 +43,11 @@ const STOPWORDS = new Set([
   'Ne','Nasıl','Niçin','Niye','Neden','Ama','Fakat','Çünkü',
   'İçin','Çok','Az','Daha','En','Var','Yok','İyi','Kötü','Güzel','Yeni','Eski',
   'Bay','Bayan','Şey','Şimdi','Belki','Hep','Hala','Hadi','Hey',
+  // Audit 2026-07-02 (finding B9): common Turkish sentence-start words that
+  // were slipping past the list above and polluting the glossary (crowding
+  // out real AniList-preseeded character names once MAX_TERMS=60 filled up).
+  'Sonra','Peki','Artık','Zaten','Sadece','Bana','Beni','Sana','Bunu','Buna',
+  'Burada','Orada','Neyse','Bakın','Haydi','Demek','Aslında','Yine','Tekrar',
 ])
 
 // Capitalized word (3-16 chars), optionally hyphenated (e.g. "Soul Society",
@@ -79,7 +84,17 @@ function normalizeTerm(raw) {
 // Heuristic term extraction from a translated SRT/text. Returns up to
 // maxTerms ordered by frequency descending (compound names first). Filters
 // stopwords + requires minCount occurrences (so one-offs don't pollute).
-function extractTermsFromSrt(srt, { minCount = 2, maxTerms = MAX_TERMS } = {}) {
+//
+// Audit 2026-07-02 (finding B9): optional `sourceText` (the ORIGINAL,
+// untranslated source SRT/text) — when provided, a candidate term is only
+// kept if it ALSO appears verbatim in the source. Proper nouns are never
+// translated (rule 4 of SYSTEM_INSTRUCTION), so a genuine name/place/
+// technique should appear in both; an ordinary Turkish sentence-start word
+// the STOPWORDS list doesn't happen to enumerate will NOT appear in an
+// English source, and gets filtered without needing an ever-growing
+// blocklist. Falls back to STOPWORDS-only filtering when sourceText isn't
+// passed (e.g. no easy source text at the call site).
+function extractTermsFromSrt(srt, { minCount = 2, maxTerms = MAX_TERMS, sourceText = null } = {}) {
   if (!srt || typeof srt !== 'string') return []
   const counts = new Map()
   const bump = (term) => { if (term) counts.set(term, (counts.get(term) || 0) + 1) }
@@ -102,8 +117,12 @@ function extractTermsFromSrt(srt, { minCount = 2, maxTerms = MAX_TERMS } = {}) {
     bump(term)
   }
 
-  return [...counts.entries()]
-    .filter(([, n]) => n >= minCount)
+  let entries = [...counts.entries()].filter(([, n]) => n >= minCount)
+  if (sourceText && typeof sourceText === 'string' && sourceText.length > 0) {
+    entries = entries.filter(([term]) => sourceText.includes(term))
+  }
+
+  return entries
     // higher frequency first; at a tie, compound names rank above singles.
     .sort((a, b) => (b[1] - a[1]) || ((b[0].includes(' ') ? 1 : 0) - (a[0].includes(' ') ? 1 : 0)))
     .slice(0, maxTerms)
@@ -122,17 +141,36 @@ async function loadGlossary(imdbId) {
 
 // Merge new terms into the existing glossary (de-duped, recency-ordered: new
 // first, old at the end so cap-trim drops least-recent). Refreshes the TTL.
+function _mergeTerms(newTerms, existing) {
+  const seen = new Set()
+  const merged = []
+  for (const t of [...newTerms, ...existing]) {
+    if (!t || seen.has(t)) continue
+    seen.add(t)
+    merged.push(t)
+    if (merged.length >= MAX_TERMS) break
+  }
+  return merged
+}
 async function updateGlossary(imdbId, newTerms) {
   if (!isConfigured() || !imdbId || !Array.isArray(newTerms) || newTerms.length === 0) return
   try {
     const existing = await loadGlossary(imdbId)
-    const seen = new Set()
-    const merged = []
-    for (const t of [...newTerms, ...existing]) {
-      if (!t || seen.has(t)) continue
-      seen.add(t)
-      merged.push(t)
-      if (merged.length >= MAX_TERMS) break
+    let merged = _mergeTerms(newTerms, existing)
+    // Audit 2026-07-02 (finding B10): GET→merge→SET is not atomic — two
+    // episodes translating concurrently (a real path: the main handler and
+    // its OWN prewarmed next-episode, or two devices) can both read the
+    // same `existing`, merge their own terms in, and the SECOND writer's
+    // SET completely overwrites the FIRST writer's terms (last-write-wins
+    // on the whole blob) — losing characters the earlier write had just
+    // added. One optimistic re-read right before writing narrows the
+    // window: if the glossary changed since our first read, merge against
+    // the FRESH copy instead. Not a full fix (Upstash REST has no WATCH/
+    // Lua transaction here), but cuts the lost-update rate for one extra
+    // cheap read.
+    const fresh = await loadGlossary(imdbId)
+    if (fresh.length !== existing.length || fresh.some((t, i) => t !== existing[i])) {
+      merged = _mergeTerms(newTerms, fresh)
     }
     await upstash.set(GLOSSARY_PREFIX + imdbId, merged, { ttlSeconds: GLOSSARY_TTL_SECONDS })
   } catch (_) {}

@@ -11,6 +11,24 @@ const express = require('express')
 const fs = require('fs')
 const crypto = require('crypto')
 
+// Audit 2026-07-02 (finding D6): secret/key comparisons across this file
+// (worker-secret gates, admin key) used plain `!==`/`===`, which short-
+// circuits on the first differing byte — a theoretical timing side-channel
+// for guessing a secret byte-by-byte. Network jitter makes this hard to
+// exploit in practice, but these gates protect real capabilities (cache
+// writes, raw RD/translation diag, cache wipes), so defense-in-depth is
+// warranted. Pads to equal length with a decoy comparison before returning
+// false, so a length mismatch doesn't itself leak via an early return.
+function constantTimeEqual(a, b) {
+  const bufA = Buffer.from(String(a == null ? '' : a))
+  const bufB = Buffer.from(String(b == null ? '' : b))
+  if (bufA.length !== bufB.length) {
+    try { crypto.timingSafeEqual(bufA, bufA) } catch (_) {}
+    return false
+  }
+  try { return crypto.timingSafeEqual(bufA, bufB) } catch (_) { return false }
+}
+
 const { decodeConfig, encodeConfig, validateForRuntime } = require('./config')
 const { buildAddonForConfig } = require('./addon')
 const { VERSION, buildUnconfiguredManifest, buildConfiguredManifest } = require('./manifest')
@@ -261,7 +279,14 @@ app.get('/:cfg/diag', async (req, res) => {
 //   - addon handler response (the actual subtitles[] you'd get)
 //   - recent /errors entries filtered to this canonicalId
 //
-// Does NOT trigger translation work — just probes. Safe to hammer.
+// Audit 2026-07-02 (finding E10): the claim below WAS wrong — this handler
+// also calls the real `addon.handler(...)` (see the "Actual addon
+// response" section further down), which on a cache-miss starts the FULL
+// discovery+translation pipeline, burning Gemini/RD quota exactly like a
+// real subtitle request. Since this route is now rate-limited (finding
+// D3, rateLimitTestProvider), "hammering" it is bounded either way — but
+// don't rely on the OLD "read-only, safe to hammer" framing below; it no
+// longer (and never actually did) describe this endpoint's real behavior.
 //
 // URL shape:
 //   GET /:cfg/diag/probe/series/tt12345678:2:5
@@ -541,8 +566,15 @@ function diagProbeHandler(req, res) {
           id: s.id, lang: s.lang, name: s.name, url: s.url,
         })),
       },
+      // Audit 2026-07-02 (finding E8): error-log entries carry `source` +
+      // `severity` (see error-log.js's record()) — this was mapping
+      // `category`/`level`, fields that don't exist on the entry shape, so
+      // both came back `undefined` and were dropped by JSON.stringify. A
+      // user pasting this probe URL to self-diagnose "bölüm boş geldi" saw
+      // only bare messages with no subsystem/severity context — exactly
+      // the info this endpoint exists to surface.
       recentErrors: recentEntries.map(e => ({
-        ts: e.ts, category: e.category, level: e.level,
+        ts: e.ts, source: e.source, severity: e.severity,
         message: String(e.message || '').slice(0, 200),
       })),
       rdLibrary: rdLibrarySample,
@@ -553,8 +585,8 @@ function diagProbeHandler(req, res) {
     catch (_) {}
   })
 }
-app.get('/:cfg/diag/probe/:type/:id', diagProbeHandler)
-app.get('/:cfg/diag/probe/:type/:id.json', diagProbeHandler)
+app.get('/:cfg/diag/probe/:type/:id', rateLimitTestProvider, diagProbeHandler)
+app.get('/:cfg/diag/probe/:type/:id.json', rateLimitTestProvider, diagProbeHandler)
 
 // LEAN embed-extraction harness — for cheap stress-testing the FAST ffmpeg path
 // across many titles WITHOUT translation/caching cost. Flow: stream probe → pick a
@@ -605,8 +637,8 @@ function diagEmbedHandler(req, res) {
     })
   })().catch(err => { try { res.status(500).json({ ok: false, error: err.message }) } catch (_) {} })
 }
-app.get('/:cfg/diag/embed/:type/:id', diagEmbedHandler)
-app.get('/:cfg/diag/embed/:type/:id.json', diagEmbedHandler)
+app.get('/:cfg/diag/embed/:type/:id', rateLimitTestProvider, diagEmbedHandler)
+app.get('/:cfg/diag/embed/:type/:id.json', rateLimitTestProvider, diagEmbedHandler)
 
 // RD SERVER-SIDE TRANSCODE PROBE — the make-or-break test for ASR feasibility.
 // Q: can Real-Debrid give us a small AUDIO-ONLY stream server-side (HLS audio
@@ -690,8 +722,8 @@ function diagRdTranscodeHandler(req, res) {
     res.json(out)
   })().catch(e => { try { res.status(500).json({ ok: false, error: e.message }) } catch (_) {} })
 }
-app.get('/:cfg/diag/rd-transcode', diagRdTranscodeHandler)
-app.get('/:cfg/diag/rd-transcode.json', diagRdTranscodeHandler)
+app.get('/:cfg/diag/rd-transcode', rateLimitTestProvider, diagRdTranscodeHandler)
+app.get('/:cfg/diag/rd-transcode.json', rateLimitTestProvider, diagRdTranscodeHandler)
 
 // Raw RD API debug — when our addon reports totalCount=0 but user
 // clearly has torrents in their RD web UI, this endpoint surfaces the
@@ -819,8 +851,8 @@ async function diagRdRawHandler(req, res) {
 
   res.json({ ok: true, result })
 }
-app.get('/:cfg/diag/rd-raw', diagRdRawHandler)
-app.get('/:cfg/diag/rd-raw.json', diagRdRawHandler)
+app.get('/:cfg/diag/rd-raw', rateLimitTestProvider, diagRdRawHandler)
+app.get('/:cfg/diag/rd-raw.json', rateLimitTestProvider, diagRdRawHandler)
 
 function serveConfigure(req, res) {
   res.setHeader('Cache-Control', 'no-store')
@@ -1090,6 +1122,11 @@ app.get('/api/metrics', async (req, res) => {
       subs_placeholder_only_pct: pct(n('subs_req_placeholder_only'), reqTotal),
       subs_empty_pct: pct(n('subs_req_empty'), reqTotal),
       subs_latency_gt15s_pct: pct(n('subs_latency_gt15s'), reqTotal),
+      // Audit 2026-07-02 (finding E6): distinguishes "AnimeTosho genuinely
+      // has no subs for this release" from "AnimeTosho/Render's shared IP
+      // is being rate-limited/blocked right now" — previously both looked
+      // identical (a silent null).
+      animetosho_http_fail_rate_pct: pct(n('animetosho_http_fail'), n('animetosho_btih_attempt')),
     },
     note: 'embed_* = per-ATTEMPT (several encodes tried per open); ai_ok = AI translations cached; alass_aligned = drift-corrections applied. subs_req_* / subs_latency_* = per-REQUEST outcome+timing (added 2026-07-02, audit E1/E3). Counters started at this deploy.',
   })
@@ -1107,7 +1144,7 @@ app.post('/api/embed/ingest', express.json({ limit: '8mb' }), async (req, res) =
   res.setHeader('Cache-Control', 'no-store')
   const secret = process.env.EMBED_WORKER_SECRET
   if (!secret) return res.status(503).json({ ok: false, error: 'ingest not configured (EMBED_WORKER_SECRET unset)' })
-  if (req.get('x-worker-secret') !== secret) return res.status(403).json({ ok: false, error: 'forbidden' })
+  if (!constantTimeEqual(req.get('x-worker-secret'), secret)) return res.status(403).json({ ok: false, error: 'forbidden' })
   const { canonicalId, infohash, fileIdx, lang, srt, codec } = req.body || {}
   if (!infohash || typeof infohash !== 'string') return res.status(400).json({ ok: false, error: 'infohash required' })
   if (!srt || typeof srt !== 'string' || !/-->|Dialogue:/.test(srt)) return res.status(400).json({ ok: false, error: 'valid srt/ass body required' })
@@ -1129,8 +1166,17 @@ app.post('/api/embed/ingest', express.json({ limit: '8mb' }), async (req, res) =
       // Job stays in the queue (no HDEL) → a future run can retry as SRT/smaller.
       return res.status(507).json({ ok: false, error: 'store failed (body too large for cache backend) — job kept for retry', bytes: srt.length })
     }
-    // Dequeue this infohash — the worker is done with it.
-    try { const u = require('./store/upstash'); if (u.isConfigured()) await u.command(['HDEL', 'embed:queue', String(infohash).toLowerCase()]) } catch (_) {}
+    // Dequeue this job. Audit 2026-07-02 (finding C7): the queue HSET field
+    // is now `infohash:fileIdx` (addon.js maybeDispatchWorker), not bare
+    // infohash — a season-pack batch enqueues independent jobs per episode
+    // under the same infohash, and the old bare-infohash HDEL here would
+    // dequeue whichever episode's job happened to be un-drained, silently
+    // leaving the OTHER sibling job's queue record intact (or, worse,
+    // already overwritten by the time this ran). Must match the HSET key.
+    try {
+      const u = require('./store/upstash')
+      if (u.isConfigured()) await u.command(['HDEL', 'embed:queue', `${String(infohash).toLowerCase()}:${idx ?? 0}`])
+    } catch (_) {}
     try { errorLog.bump('embed_worker_ingest') } catch (_) {}
     errorLog.recordInfo('embed-worker',
       `Worker raw sub ingested for ${canonicalId || infohash.slice(0, 8)} (${(srt.length / 1024).toFixed(0)}KB, ${codec || '?'}) — next open translates + caches it`,
@@ -1151,7 +1197,7 @@ app.get('/api/embed/queue', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store')
   const secret = process.env.EMBED_WORKER_SECRET
   if (!secret) return res.status(503).json({ ok: false, error: 'queue not configured (EMBED_WORKER_SECRET unset)' })
-  if (req.get('x-worker-secret') !== secret) return res.status(403).json({ ok: false, error: 'forbidden' })
+  if (!constantTimeEqual(req.get('x-worker-secret'), secret)) return res.status(403).json({ ok: false, error: 'forbidden' })
   try {
     const u = require('./store/upstash')
     if (!u.isConfigured()) return res.json({ ok: true, items: [] })
@@ -1174,7 +1220,7 @@ app.get('/api/embed/queue', async (req, res) => {
 app.post('/api/diag/translate', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store')
   const secret = process.env.EMBED_WORKER_SECRET
-  if (!secret || req.get('x-worker-secret') !== secret) return res.status(403).json({ ok: false, error: 'forbidden' })
+  if (!secret || !constantTimeEqual(req.get('x-worker-secret'), secret)) return res.status(403).json({ ok: false, error: 'forbidden' })
   // Accept an operator key in the body (endpoint is already worker-secret gated)
   // so the devrik fix can be verified WITHOUT setting GEMINI_API_KEY on Render —
   // the #1 blocker on self-verification. Falls back to the env key if present.
@@ -1208,7 +1254,7 @@ app.post('/api/diag/translate', async (req, res) => {
 app.post('/api/diag/refine', express.json({ limit: '2mb' }), async (req, res) => {
   res.setHeader('Cache-Control', 'no-store')
   const secret = process.env.EMBED_WORKER_SECRET
-  if (!secret || req.get('x-worker-secret') !== secret) return res.status(403).json({ ok: false, error: 'forbidden' })
+  if (!secret || !constantTimeEqual(req.get('x-worker-secret'), secret)) return res.status(403).json({ ok: false, error: 'forbidden' })
   const apiKey = (req.body && req.body.apiKey) || process.env.GEMINI_API_KEY
   if (!apiKey) return res.status(503).json({ ok: false, error: 'no Gemini key — pass {"apiKey":"AIza…"} or set GEMINI_API_KEY' })
   // srt = TR draft; sourceSrt = ORIGINAL (JA/EN) — source-anchored refine (#72 v2).
@@ -1248,7 +1294,7 @@ app.post('/api/diag/refine', express.json({ limit: '2mb' }), async (req, res) =>
 app.get('/api/diag/cache', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store')
   const secret = process.env.EMBED_WORKER_SECRET
-  if (!secret || req.get('x-worker-secret') !== secret) return res.status(403).json({ ok: false, error: 'forbidden' })
+  if (!secret || !constantTimeEqual(req.get('x-worker-secret'), secret)) return res.status(403).json({ ok: false, error: 'forbidden' })
   const id = String(req.query.id || ''), lang = String(req.query.lang || 'tr')
   if (!id) return res.status(400).json({ ok: false, error: 'id required (e.g. tt13706018:1:12)' })
   try {
@@ -1524,7 +1570,15 @@ app.get('/api/selftest', async (req, res) => {
 // Response:
 //   { ok: true, message, copiedFields }
 //   { ok: false, error }
-app.post('/api/migrate-config', async (req, res) => {
+//
+// Audit 2026-07-02 (finding D5): this had NO rate limit (unlike
+// /api/test-provider et al.) despite being a genuinely destructive,
+// credential-adjacent write — knowing two tokens overwrites one config
+// with the other's, and combined with a leaked token (see D1) this was a
+// path from "read someone's token off /api/recent" to "point their
+// install at my Gemini/RD keys" with unlimited attempts. rateLimitTestProvider
+// (defined below — hoisted function declaration, usable here) caps abuse.
+app.post('/api/migrate-config', rateLimitTestProvider, async (req, res) => {
   res.set('Cache-Control', 'no-store')
   const { fromToken, toToken } = req.body || {}
   if (!fromToken || !toToken) {
@@ -1637,6 +1691,16 @@ app.post('/api/encode', async (req, res) => {
 // Simple in-memory token-bucket rate limiter (Hakan's finding #4). Caps
 // /api/test-provider at 10 req/min per IP to prevent the endpoint from
 // being abused as a credential-stuffing proxy.
+//
+// Audit 2026-07-02 (finding D3): also applied to the /:cfg/diag/* routes
+// below (probe/embed/rd-transcode/rd-raw) — those trigger real RD API
+// calls (rd-raw fans out to 11 endpoints per request), and diag/probe can
+// invoke the full addon.handler (including translation) on a cache miss.
+// None of them had ANY rate limit before, unlike /api/test-provider — a
+// leaked config token (see redactCfgPath / finding D1) let anyone hammer
+// them freely, burning the token owner's RD/Gemini quota. Function
+// declaration (hoisted) so it's usable by routes registered earlier in
+// this file.
 const testProviderBuckets = new Map()
 function rateLimitTestProvider(req, res, next) {
   const ip = req.ip || req.headers['x-forwarded-for'] || req.connection?.remoteAddress || 'unknown'
@@ -1869,15 +1933,31 @@ app.get('/api/cache/list', async (req, res) => {
 function requireAdmin(req, res, next) {
   const expected = process.env.ADMIN_SECRET
   if (!expected) {
+    // Audit 2026-07-02 (finding D4): silently `next()`-ing on a PRODUCTION
+    // host meant an operator who forgot ADMIN_SECRET got a wide-open
+    // cache-wipe + error-log-read surface, with only a console.warn buried
+    // in boot logs as the trace. Fail closed on production (503 this
+    // endpoint, not a full boot crash — admin features are optional, the
+    // rest of the addon keeps working); the soft-open stays for genuine
+    // local dev only.
+    const isProductionHost = !!(process.env.RENDER || process.env.FLY_APP_NAME || process.env.NODE_ENV === 'production')
+    if (isProductionHost) {
+      console.error('[ADMIN] ADMIN_SECRET not set on a production host — refusing admin endpoint (was: silently open). Set ADMIN_SECRET to enable.')
+      return res.status(503).json({ ok: false, error: 'admin_not_configured', hint: 'ADMIN_SECRET env var not set on this deploy' })
+    }
     console.warn('[ADMIN] ADMIN_SECRET env not set — destructive endpoint reachable without auth (local-dev mode). Set ADMIN_SECRET on production.')
     return next()
   }
-  const provided = req.headers['x-admin-key'] || req.query.adminKey
-  if (provided && provided === expected) return next()
+  // Audit 2026-07-02 (finding D4): header only now — a query-string
+  // adminKey leaks into Render access logs, any proxy logs, and the
+  // Referer header of outbound requests from an admin-authenticated page.
+  // Constant-time compare (finding D6) instead of `===`.
+  const provided = req.headers['x-admin-key']
+  if (provided && constantTimeEqual(provided, expected)) return next()
   return res.status(403).json({
     ok: false,
     error: 'admin_auth_required',
-    hint: 'Set X-Admin-Key header or ?adminKey= query param matching ADMIN_SECRET env',
+    hint: 'Set X-Admin-Key header matching ADMIN_SECRET env',
   })
 }
 
@@ -2017,6 +2097,16 @@ function bumpLatencyMetric(ms) {
 
 async function subtitleHandler(req, res) {
   const _t0 = Date.now()
+  // Audit 2026-07-02 (finding E7): NOTHING in this handler's logs or
+  // error-log contexts correlated to a single request before — with two
+  // concurrent users (or two devices) hitting the server at once, Render's
+  // interleaved console output made it impossible to tell which REQ →
+  // EMBED_DEFERRED → NO_SOURCE lines belonged together, and "S2E1 boş
+  // geldi" investigations had to guess. A short (6-hex-char) id, generated
+  // once here and threaded into addon.handler + this handler's own
+  // recordWarning contexts, lets /api/recent?q=<rid> reconstruct one
+  // request's full trace across both files.
+  const rid = crypto.randomBytes(3).toString('hex')
   let cfg
   try {
     cfg = await resolveConfigFromPath(req.params.cfg)
@@ -2029,7 +2119,7 @@ async function subtitleHandler(req, res) {
     // from /configure to refresh their token.
     errorLog.recordWarning('config',
       `Subtitle request rejected — ${err.message}. User should re-install from /configure to refresh token.`,
-      { path: redactCfgPath(req.path) })
+      { path: redactCfgPath(req.path), rid })
     bumpLatencyMetric(Date.now() - _t0)
     try { errorLog.bump('subs_req_token_expired') } catch (_) {}
     // VISIBLE placeholder (not a silent empty tab) + short cache so a refreshed
@@ -2055,6 +2145,7 @@ async function subtitleHandler(req, res) {
     errorLog.recordWarning('config', 'Config invalid — no providers ready', {
       path: redactCfgPath(req.path),
       reasons: addon.errors,
+      rid,
     })
     bumpLatencyMetric(Date.now() - _t0)
     try { errorLog.bump('subs_req_config_invalid') } catch (_) {}
@@ -2103,6 +2194,7 @@ async function subtitleHandler(req, res) {
       id: rawId,
       extra,
       baseUrl,
+      rid,
     })
     // EMBED-FIRST ordering (single choke point — covers every addon return path).
     // Omni can't render distinct groups (proven) and shows entries in DELIVERY
@@ -2136,9 +2228,21 @@ async function subtitleHandler(req, res) {
       ? 'EMPTY'
       : subs.map(x => `${x.lang}=${(x.label || x.name || '?').slice(0, 30)}`).join(' | ').slice(0, 240)
     const ms = Date.now() - _t0
-    errorLog.recordWarning('req-outcome',
+    // Audit 2026-07-02 (finding E2): this used to be recordWarning for
+    // EVERY request, successful ones included — the warn-ring (MAX_WARN=50,
+    // see error-log.js's own design note) exists specifically so a real
+    // anomaly (an RD 503, a translation failure) doesn't get buried under
+    // routine traffic. A normal evening of picker opens filled the ring
+    // with "200 sub(s) delivered" noise and evicted the ONE warning that
+    // actually mattered before anyone looked. Only genuine anomalies
+    // (empty result or an explicit err) still warrant a warning; the rest
+    // go to the unbounded info ring only (still fully queryable via
+    // /api/recent, just not competing for the small warn/persist budget).
+    const isAnomaly = subs.length === 0 || !!result?.err
+    const logFn = isAnomaly ? errorLog.recordWarning : errorLog.recordInfo
+    logFn('req-outcome',
       `${req.params.type} ${rawId} → ${subs.length} sub(s) in ${ms}ms: ${summary}`,
-      { path: redactCfgPath(req.path), type: req.params.type, id: rawId, count: subs.length, err: result?.err || null, ms })
+      { path: redactCfgPath(req.path), type: req.params.type, id: rawId, count: subs.length, err: result?.err || null, ms, rid })
     bumpLatencyMetric(ms)
     // Audit 2026-07-02 (finding E3): distinguish a REAL delivery from a
     // response that's ALL pending/placeholder entries — /api/metrics
@@ -2158,7 +2262,7 @@ async function subtitleHandler(req, res) {
   } catch (err) {
     console.error('[SERVER] handler error:', err)
     errorLog.recordError('subtitle-handler', err, {
-      type: req.params.type, id: rawId,
+      type: req.params.type, id: rawId, rid,
     })
     bumpLatencyMetric(Date.now() - _t0)
     try { errorLog.bump('subs_req_error') } catch (_) {}

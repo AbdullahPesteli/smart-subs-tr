@@ -10,6 +10,8 @@
 
 const fetch = require('node-fetch')
 const dns = require('dns/promises')
+const http = require('http')
+const https = require('https')
 
 const DEFAULT_TIMEOUT_MS = 20_000
 const MAX_RESPONSE_BYTES = 10 * 1024 * 1024 // 10 MB
@@ -94,6 +96,8 @@ async function assertSafeUrl(rawUrl, provider, { allowAnyPublicHost = false } = 
   // refuse — otherwise an attacker can game DNS TTL or split-horizon
   // resolvers to slip a private IP past us between this check and the
   // actual fetch (classic DNS rebinding). Audit finding: ln-621/ln-628.
+  let verifiedIp = null
+  let verifiedFamily = 4
   try {
     const records = await dns.lookup(url.hostname, { all: true })
     for (const r of records) {
@@ -101,20 +105,61 @@ async function assertSafeUrl(rawUrl, provider, { allowAnyPublicHost = false } = 
         throw new Error(`safe-fetch: host "${url.hostname}" resolves to private IP ${r.address}`)
       }
     }
+    // Audit 2026-07-02 (finding D2): remember the FIRST verified-safe
+    // address so the caller can pin the actual connection to it (see
+    // pinnedAgent below) instead of letting fetch() re-resolve the
+    // hostname independently.
+    if (records[0]) { verifiedIp = records[0].address; verifiedFamily = records[0].family }
   } catch (err) {
     if (err.message?.includes('safe-fetch:')) throw err
     // Don't pretend the host is safe when we couldn't resolve it.
     throw new Error(`safe-fetch: DNS lookup failed for "${url.hostname}": ${err.code || err.message}`)
   }
-  return url
+  return { url, verifiedIp, verifiedFamily }
+}
+
+// Audit 2026-07-02 (finding D2): SSRF DNS-rebinding TOCTOU. assertSafeUrl
+// verifies the hostname doesn't resolve to a private/metadata IP — but the
+// actual fetch() call used to re-resolve the SAME hostname completely
+// independently. A short-TTL or split-horizon DNS answer can hand the
+// verification lookup a SAFE public IP and hand fetch()'s own lookup a
+// PRIVATE one (169.254.169.254 cloud metadata, 127.0.0.1, RFC1918) moments
+// later — classic rebinding. This builds a per-request http/https Agent
+// whose `lookup` is PINNED to the exact IP we already verified, so the
+// socket connects to a fixed, checked address regardless of what a second,
+// independent DNS query might now return. The Host header and TLS SNI
+// still use the original hostname (Node's `lookup` option only overrides
+// which IP the socket connects to, not what's sent on the wire), so this
+// is fully transparent to the server and to callers.
+function pinnedAgent(protocol, verifiedIp, verifiedFamily) {
+  if (!verifiedIp) return undefined  // DNS lookup failed to yield an IP — let fetch fail naturally
+  const AgentClass = protocol === 'https:' ? https.Agent : http.Agent
+  return new AgentClass({
+    // Node 20+ enables Happy Eyeballs (autoSelectFamily) by default, which
+    // calls a custom `lookup` with `options.all = true` and expects an
+    // ARRAY of {address, family} back — a single (address, family) pair
+    // (the "classic" dns.lookup-compatible callback shape) throws "Invalid
+    // IP address: undefined" deep in Node's internals under that path.
+    // Caught by an actual live-network test run against this exact fix
+    // (not just `node -c`), not something a syntax check or unit test
+    // would have surfaced. Support both call shapes.
+    lookup: (_hostname, opts, callback) => {
+      if (opts && opts.all) return callback(null, [{ address: verifiedIp, family: verifiedFamily || 4 }])
+      callback(null, verifiedIp, verifiedFamily || 4)
+    },
+  })
 }
 
 async function safeFetch(rawUrl, options = {}, { provider, timeoutMs = DEFAULT_TIMEOUT_MS, maxBytes = MAX_RESPONSE_BYTES, allowAnyPublicHost = false } = {}) {
-  await assertSafeUrl(rawUrl, provider, { allowAnyPublicHost })
+  const { url, verifiedIp, verifiedFamily } = await assertSafeUrl(rawUrl, provider, { allowAnyPublicHost })
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const res = await fetch(rawUrl, { ...options, signal: controller.signal })
+    const res = await fetch(rawUrl, {
+      ...options,
+      signal: controller.signal,
+      agent: pinnedAgent(url.protocol, verifiedIp, verifiedFamily),
+    })
     // Enforce content-length guard. node-fetch lets us peek the header.
     const cl = parseInt(res.headers.get('content-length') || '0', 10)
     if (cl && cl > maxBytes) {

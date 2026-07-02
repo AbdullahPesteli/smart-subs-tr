@@ -209,7 +209,21 @@ async function extractSrtFromUrl(url, {
             // Roughly every 10MB
             try { onProgress(bytesDownloaded) } catch (_) {}
           }
-          parser.write(chunk)
+          // Audit 2026-07-02 (finding C9): parser.write()'s return value was
+          // never checked and the response stream was never paused — on
+          // Render's 0.1 vCPU box, the CDN can push bytes faster than the
+          // matroska-subtitles parser can consume them, so the gap
+          // accumulates entirely in the parser's internal Writable buffer
+          // (Node doesn't stop `res` from emitting 'data' just because the
+          // downstream write() returned false). Standard Node backpressure:
+          // pause the source on a false write, resume on 'drain'. Caps peak
+          // RAM at the parser's highWaterMark regardless of network speed
+          // vs. CPU speed mismatch, instead of only at maxBytes (which is
+          // the TOTAL download cap, not a buffering cap).
+          if (!parser.write(chunk)) {
+            res.pause()
+            parser.once('drain', () => res.resume())
+          }
         })
         res.on('end', () => {
           try { parser.end() } catch (_) {}

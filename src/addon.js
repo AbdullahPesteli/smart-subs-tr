@@ -31,6 +31,34 @@ const EMBED_INFLIGHT = new Map()  // canonicalId → Promise<{ ok, embeddedTag }
 // don't need the result, only "is this already happening".
 const PREWARM_INFLIGHT = new Set()
 
+// Audit 2026-07-02 (finding F2): a single fresh episode open can fire UP TO
+// FIVE independent translateBlocks() calls into the same rate-limited
+// Gemini key pool with zero coordination between them: the live (user-
+// waiting) translation, the #72 background refine polish, up to 2 alt-
+// source translations, and the next-episode prewarm — each firing its own
+// setImmediate the moment its trigger condition is met. On a free/shared
+// Gemini key this can burn the RPM budget in one burst, throttling the
+// SAME user's next request. This is a small bounded gate for the
+// BACKGROUND jobs only (refine/alt/prewarm) — the live translation and
+// embed extraction are NOT queued here, they stay full-priority.
+const _bgTranslateQueue = []
+let _bgTranslateActive = 0
+const BG_TRANSLATE_CONCURRENCY = 2
+function runBackgroundTranslate(fn) {
+  return new Promise((resolve, reject) => {
+    const run = () => {
+      _bgTranslateActive++
+      Promise.resolve().then(fn).then(resolve, reject).finally(() => {
+        _bgTranslateActive--
+        const next = _bgTranslateQueue.shift()
+        if (next) next()
+      })
+    }
+    if (_bgTranslateActive < BG_TRANSLATE_CONCURRENCY) run()
+    else _bgTranslateQueue.push(run)
+  })
+}
+
 // Grace window after catalog success during which we wait for embed
 // extraction to complete so we can include it as a 2nd option in the
 // same response. Beyond this, the request returns catalog-only and the
@@ -539,23 +567,69 @@ async function maybeDispatchWorker({ parsed, userConfig, log }, canonicalId, inf
   }
   if (!infoHash) { skip('no_infohash', 'no infohash on this candidate (probe hint nullable) — cannot key the worker job'); return }
   const key = String(infoHash).toLowerCase()
-  const last = _workerDispatchedAt.get(key)
+  // Audit 2026-07-02 (finding C7): the dedup map + queue HSET field used to
+  // be keyed by infohash ALONE — for a season-pack batch, two DIFFERENT
+  // episodes share one infohash but need INDEPENDENT worker jobs (different
+  // fileIdx). The old key meant: episode 5 fails and enqueues → episode 6
+  // fails 10 minutes later, same infohash → dedup_6h skips it entirely
+  // (never reaches the worker), AND even outside the dedup window the HSET
+  // would use the same hash field, so episode 5's still-pending job record
+  // gets silently overwritten by episode 6's before the worker ever drains
+  // it. Fold fileIdx into the key so sibling episodes get independent jobs.
+  const dedupKey = `${key}:${fileIdx ?? 0}`
+  const last = _workerDispatchedAt.get(dedupKey)
   if (last && Date.now() - last < WORKER_REDISPATCH_MS) { skip('dedup_6h', 'already dispatched within the 6h window'); return }
+  // Audit 2026-07-02 (finding C12): claim the dedup slot HERE, synchronously,
+  // BEFORE the awaits below — the old code only set _workerDispatchedAt
+  // AFTER resolveRdDirectUrl (a real network round-trip), leaving a TOCTOU
+  // window where two near-simultaneous failures for the same file (e.g. two
+  // parallel candidate extractions both fail around the same moment) both
+  // pass the dedup_6h check, both do the expensive lookup, and both enqueue
+  // — the worker downloads and mkvextracts the same MKV twice. Roll back
+  // (delete) if we bail out before actually enqueuing, so a genuine
+  // no-cdn-url failure doesn't block a LEGITIMATE retry for the rest of the
+  // 6h window.
+  _workerDispatchedAt.set(dedupKey, Date.now())
+  // Audit 2026-07-02 (finding F1): this Map never shrank — every dispatched
+  // job's entry lived forever even long after its 6h dedup window meant
+  // anything, a slow unbounded leak on the keepalive-24/7 process. Sweep
+  // stale entries opportunistically on write (cheap: this function already
+  // isn't hot-path, and the map stays small in practice — no need for a
+  // separate timer).
+  if (_workerDispatchedAt.size > 500) {
+    const staleCutoff = Date.now() - WORKER_REDISPATCH_MS
+    for (const [k, ts] of _workerDispatchedAt) {
+      if (ts < staleCutoff) _workerDispatchedAt.delete(k)
+    }
+  }
   // Already have a worker-extracted raw sub for this file? Nothing to do.
-  try { if (await cache.readFromHashCache(infoHash, fileIdx, sourceLang, 'rawworker')) { skip('rawworker_present', 'worker already delivered a raw sub for this file'); return } } catch (_) {}
+  try {
+    if (await cache.readFromHashCache(infoHash, fileIdx, sourceLang, 'rawworker')) {
+      skip('rawworker_present', 'worker already delivered a raw sub for this file')
+      return
+    }
+  } catch (_) {}
   // Prefer a caller-supplied fresh CDN URL (main-path failure already has one) —
   // saves a listAllTorrents round-trip on the keep-warm box.
   let cdnUrl = opts?.knownCdnUrl || null
   if (!cdnUrl) { try { cdnUrl = await resolveRdDirectUrl(parsed, userConfig, infoHash, fileIdx, log) } catch (_) {} }
-  if (!cdnUrl) { skip('no_cdn_url', 'no RD CDN url to hand the worker'); return }
+  if (!cdnUrl) {
+    _workerDispatchedAt.delete(dedupKey)
+    skip('no_cdn_url', 'no RD CDN url to hand the worker')
+    return
+  }
   const payload = { cdnUrl, canonicalId, cacheTag, fileIdx: fileIdx ?? 0, lang: sourceLang || 'eng', infohash: key, ts: Date.now() }
   // 1) ENQUEUE (no PAT needed) — the scheduled/manual worker drains this.
   try {
     const u = require('./store/upstash')
     if (u.isConfigured()) {
-      await u.command(['HSET', EMBED_QUEUE_KEY, key, JSON.stringify(payload)])
+      // Audit 2026-07-02 (finding C7): HSET field is `dedupKey` (infohash +
+      // fileIdx), not bare infohash — see the dedup fix above. server.js's
+      // /api/embed/ingest HDEL must use the SAME composite key to dequeue
+      // the right job (kept in sync there).
+      await u.command(['HSET', EMBED_QUEUE_KEY, dedupKey, JSON.stringify(payload)])
       await u.command(['EXPIRE', EMBED_QUEUE_KEY, String(24 * 3600)])
-      _workerDispatchedAt.set(key, Date.now())
+      // (dedup slot already claimed synchronously above — finding C12)
       bumpMetric('worker_enqueued')
       log?.('WORKER_ENQUEUED', `${canonicalId}: queued for off-box MKV extraction`)
       try { require('./error-log').recordInfo('embed-worker', `Queued ${canonicalId} (${key.slice(0, 8)}…) for off-box MKV extraction — worker will deliver the sub shortly`, { canonicalId, infoHash: key }) } catch (_) {}
@@ -991,6 +1065,15 @@ const EMBED_FAIL_RETRY_MS = {
   too_large: 30 * 24 * 60 * 60 * 1000,          // 30d
   // RD library-state-dependent
   no_torrent: 5 * 60 * 1000,                    // 5min
+  // Audit 2026-07-02 (finding C8): 'low_memory' used to have NO entry here,
+  // so classifyFailureReason fell through to '_default' — a full-length
+  // cooldown meant for genuinely broken files. But low_memory is a
+  // TRANSIENT process-RSS snapshot (a sibling parallel-candidate extraction
+  // pushed RSS over the guard at the exact moment this one checked) — the
+  // box is very likely NOT under memory pressure moments later. A short TTL
+  // lets the next request retry almost immediately instead of being locked
+  // out for the default window over a one-off timing coincidence.
+  low_memory: 3 * 60 * 1000,                    // 3min
   no_links: 30 * 60 * 1000,                     // 30min
   no_video: 24 * 60 * 60 * 1000,                // 1d
   unrestrict_failed: 60 * 60 * 1000,            // 1h
@@ -1676,7 +1759,7 @@ async function tryExtractFromCandidate(
         catch (e) { log('EMBED_ANIMETOSHO_ERR', e.message) }
       }
       if (!raw && imdbId && epNum) {
-        try { const at = await atmod.fetchRawByImdbEpisode({ imdbId, episode: epNum, sourceLang, timeoutMs: 20000 }); if (at?.assText) { raw = at; rawVia = 'animetosho-title' } }
+        try { const at = await atmod.fetchRawByImdbEpisode({ imdbId, episode: epNum, season: parsed.season, sourceLang, timeoutMs: 20000 }); if (at?.assText) { raw = at; rawVia = 'animetosho-title' } }
         catch (e) { log('EMBED_ANIMETOSHO_TITLE_ERR', e.message) }
       }
       if (raw?.assText) {
@@ -1794,18 +1877,27 @@ async function tryExtractFromCandidate(
     }
     const debridLink = info.links[linkIdx] || info.links[0]
 
-    // 3b. Cross-user hash-cache check (series variant — keyed by fileIdx now
-    // that we know it). Catches multi-file torrents where each episode lives
-    // at a different fileIdx within the same infohash.
-    if (infoHash && await cache.existsInHashCache(infoHash, linkIdx, targetLang, cacheTag)) {
-      const sharedSrt = await cache.readFromHashCache(infoHash, linkIdx, targetLang, cacheTag)
+    // Audit 2026-07-02 (finding C4): the cross-user hash-cache key used to be
+    // `linkIdx` — the file's POSITION within THIS user's selected+path-sorted
+    // file list. File selection varies user to user (our own code selects
+    // 'all' when links are empty, satisfies 1795-scope; a source like
+    // Torrentio may leave only ONE file selected) — so the same infohash can
+    // yield a DIFFERENT linkIdx for the SAME physical episode file depending
+    // on who resolved it. Two users could collide on the same numeric key
+    // for two DIFFERENT episodes (hash-cache poisoning), or the same episode
+    // could live under multiple keys (cache miss when it shouldn't). Fixed:
+    // key on `chosen.id` — RD's own stable per-file identifier, invariant to
+    // selection order, already computed above (line ~1758/1771).
+    const hashFileKey = chosen.id
+    if (infoHash && await cache.existsInHashCache(infoHash, hashFileKey, targetLang, cacheTag)) {
+      const sharedSrt = await cache.readFromHashCache(infoHash, hashFileKey, targetLang, cacheTag)
       if (sharedSrt) {
         await cache.writeToCache(canonicalId, targetLang, sharedSrt, embeddedTag,
-          { kind: 'AI', source: 'embedded', sharedHashHit: true, infoHash, fileIdx: linkIdx })
-        log('EMBED_HASH_CACHE_HIT', `${canonicalId} ← shared (file-key, hash=${infoHash.slice(0, 8)}…, fileIdx=${linkIdx})`)
+          { kind: 'AI', source: 'embedded', sharedHashHit: true, infoHash, fileIdx: hashFileKey })
+        log('EMBED_HASH_CACHE_HIT', `${canonicalId} ← shared (file-key, hash=${infoHash.slice(0, 8)}…, fileKey=${hashFileKey})`)
         errLog?.recordInfo('embed-extract',
-          `Cross-user cache hit for ${canonicalId} (infohash ${infoHash.slice(0, 12)}, fileIdx ${linkIdx}) — no re-download needed`,
-          { canonicalId, infoHash, fileIdx: linkIdx })
+          `Cross-user cache hit for ${canonicalId} (infohash ${infoHash.slice(0, 12)}, fileKey ${hashFileKey}) — no re-download needed`,
+          { canonicalId, infoHash, fileIdx: hashFileKey })
         return { ok: true, embeddedTag, fromHashCache: true }
       }
     }
@@ -2076,10 +2168,12 @@ async function tryExtractFromCandidate(
               firstSeenCanonicalId: canonicalId, fileIdx: null })
         }
         // Per-file key — authoritative + episode-specific. Always written.
-        await cache.writeToHashCache(infoHash, linkIdx, targetLang, outSrt, cacheTag,
+        // Audit 2026-07-02 (finding C4): same stable-key fix as the read
+        // above — `chosen.id`, not the selection-order-dependent `linkIdx`.
+        await cache.writeToHashCache(infoHash, hashFileKey, targetLang, outSrt, cacheTag,
           { kind: 'AI', source: 'embedded', codec: ex.codec, trackLang: ex.language,
-            firstSeenCanonicalId: canonicalId, fileIdx: linkIdx })
-        log('EMBED_HASH_CACHE_WRITE', `${canonicalId} → shared (hash=${infoHash.slice(0, 8)}…, fileIdx=${linkIdx}, multiFile=${isMultiFile})`)
+            firstSeenCanonicalId: canonicalId, fileIdx: hashFileKey })
+        log('EMBED_HASH_CACHE_WRITE', `${canonicalId} → shared (hash=${infoHash.slice(0, 8)}…, fileKey=${hashFileKey}, multiFile=${isMultiFile})`)
       } catch (cacheErr) {
         // Hash cache write failure is non-fatal — log + continue
         log('EMBED_HASH_CACHE_FAIL', `${canonicalId}: ${cacheErr.message}`)
@@ -2922,6 +3016,24 @@ function buildSubtitleEntry({ canonicalId, targetLang, url, suffix, kind, source
 // Two-tier cache (Selin #2 fix): successful mappings stay forever; null
 // (failed) mappings TTL out in 5 minutes so a transient kitsu.io outage
 // doesn't poison the cache permanently.
+// Audit 2026-07-02 (finding F1): KITSU_CACHE/MAL_CACHE keys are derived
+// from the incoming Stremio id (kitsuId / malId::episode) — i.e. USER-
+// SUPPLIED, via a public unauthenticated route (/:cfg/subtitles/series/
+// kitsu:anime:<any-number>:<ep>.json). Neither cache had ANY eviction, so
+// a long-running keepalive process (this server is kept warm 24/7) that
+// serves enough distinct/garbage ids accumulates them forever — a slow,
+// unbounded memory leak on a 512MB free-tier box. Bounded to a generous
+// cap; oldest entry evicted first (Map preserves insertion order) —
+// mirrors the CONTENT_META_MAX pattern already used above for CONTENT_META_CACHE.
+const BOUNDED_CACHE_MAX = 5000
+function boundedMapSet(map, key, value) {
+  if (map.size >= BOUNDED_CACHE_MAX && !map.has(key)) {
+    const oldestKey = map.keys().next().value
+    map.delete(oldestKey)
+  }
+  map.set(key, value)
+}
+
 const KITSU_CACHE = new Map() // kitsuId → { imdbId, type, negativeUntil? }
 const KITSU_NEGATIVE_TTL_MS = 5 * 60 * 1000
 
@@ -2966,7 +3078,7 @@ async function mapKitsuToImdb(parsed) {
   try {
     const off = require('./anime-id-map').resolve('kitsu', parsed.kitsuId)
     if (off && off.imdbId) {
-      KITSU_CACHE.set(cacheKey, { imdbId: off.imdbId, type: off.type })
+      boundedMapSet(KITSU_CACHE, cacheKey, { imdbId: off.imdbId, type: off.type })
       log('KITSU_MAP_OFFLINE', `${parsed.kitsuId} → ${off.imdbId} (anime-map, ${off.type})`)
       return { kind: off.type === 'movie' ? 'movie' : 'series', imdbId: off.imdbId, season: 1, episode: parsed.episode || 1, raw: parsed.raw }
     }
@@ -2984,7 +3096,7 @@ async function mapKitsuToImdb(parsed) {
       if (imdb?.attributes?.externalId) {
         const imdbRaw = imdb.attributes.externalId
         const imdbId = imdbRaw.startsWith('tt') ? imdbRaw : `tt${imdbRaw}`
-        KITSU_CACHE.set(cacheKey, { imdbId, type: 'series' })
+        boundedMapSet(KITSU_CACHE, cacheKey, { imdbId, type: 'series' })
         log('KITSU_MAP_DIRECT', `${parsed.kitsuId} → ${imdbId} (kitsu imdb mapping)`)
         return { kind: 'series', imdbId, season: 1, episode: parsed.episode || 1, raw: parsed.raw }
       }
@@ -3012,7 +3124,7 @@ async function mapKitsuToImdb(parsed) {
       for (const title of titles) {
         const found = await cinemetaSearchToImdb(title)
         if (found?.imdbId) {
-          KITSU_CACHE.set(cacheKey, { imdbId: found.imdbId, type: found.type })
+          boundedMapSet(KITSU_CACHE, cacheKey, { imdbId: found.imdbId, type: found.type })
           log('KITSU_MAP_TITLE', `${parsed.kitsuId} "${title}" → ${found.imdbId} via Cinemeta search (${found.type})`)
           return {
             kind: found.type === 'movie' ? 'movie' : 'series',
@@ -3026,11 +3138,11 @@ async function mapKitsuToImdb(parsed) {
       log('KITSU_MAP_NO_CINEMETA', `${parsed.kitsuId} titles [${titles.slice(0, 2).join(', ')}] → no Cinemeta match`)
     }
 
-    KITSU_CACHE.set(cacheKey, { negativeUntil: Date.now() + KITSU_NEGATIVE_TTL_MS })
+    boundedMapSet(KITSU_CACHE, cacheKey, { negativeUntil: Date.now() + KITSU_NEGATIVE_TTL_MS })
     return null
   } catch (err) {
     log('KITSU_MAP_ERR', `${parsed.kitsuId}: ${err.message}`)
-    KITSU_CACHE.set(cacheKey, { negativeUntil: Date.now() + KITSU_NEGATIVE_TTL_MS })
+    boundedMapSet(KITSU_CACHE, cacheKey, { negativeUntil: Date.now() + KITSU_NEGATIVE_TTL_MS })
     return null
   }
 }
@@ -3059,7 +3171,7 @@ async function mapMalToImdb(parsed) {
   try {
     const off = require('./anime-id-map').resolve('mal', parsed.malId)
     if (off && off.imdbId) {
-      MAL_CACHE.set(cacheKey, { imdbId: off.imdbId, type: off.type })
+      boundedMapSet(MAL_CACHE, cacheKey, { imdbId: off.imdbId, type: off.type })
       log('MAL_MAP_OFFLINE', `mal:${parsed.malId} → ${off.imdbId} (anime-map, ${off.type})`)
       return { kind: off.type === 'movie' ? 'movie' : 'series', imdbId: off.imdbId, season: parsed.season || 1, episode: parsed.episode || 1, raw: parsed.raw }
     }
@@ -3079,7 +3191,7 @@ async function mapMalToImdb(parsed) {
       for (const title of titles) {
         const found = await cinemetaSearchToImdb(title)
         if (found?.imdbId) {
-          MAL_CACHE.set(cacheKey, { imdbId: found.imdbId, type: found.type })
+          boundedMapSet(MAL_CACHE, cacheKey, { imdbId: found.imdbId, type: found.type })
           log('MAL_MAP_TITLE', `mal:${parsed.malId} "${title}" → ${found.imdbId} via Cinemeta search (${found.type})`)
           return {
             kind: found.type === 'movie' ? 'movie' : 'series',
@@ -3092,11 +3204,11 @@ async function mapMalToImdb(parsed) {
       }
       log('MAL_MAP_NO_CINEMETA', `mal:${parsed.malId} titles [${titles.slice(0, 2).join(', ')}] → no Cinemeta match`)
     }
-    MAL_CACHE.set(cacheKey, { negativeUntil: Date.now() + MAL_NEGATIVE_TTL_MS })
+    boundedMapSet(MAL_CACHE, cacheKey, { negativeUntil: Date.now() + MAL_NEGATIVE_TTL_MS })
     return null
   } catch (err) {
     log('MAL_MAP_ERR', `mal:${parsed.malId}: ${err.message}`)
-    MAL_CACHE.set(cacheKey, { negativeUntil: Date.now() + MAL_NEGATIVE_TTL_MS })
+    boundedMapSet(MAL_CACHE, cacheKey, { negativeUntil: Date.now() + MAL_NEGATIVE_TTL_MS })
     return null
   }
 }
@@ -3160,7 +3272,7 @@ function buildAddonForConfig(userConfig) {
   if (!v.ok) errors.push(...v.errors)
   if (!getTranslation().ready) errors.push('Hiçbir translation provider enable/configured değil')
 
-  async function handler({ type, id, extra, baseUrl }) {
+  async function handler({ type, id, extra, baseUrl, rid }) {
     // Request-start clock — every long/unbounded wait later in this
     // handler (speculative probe, last-hope embed wait) must be bounded by
     // the REMAINING budget from this t0, not a fixed timeout of its own,
@@ -3168,7 +3280,13 @@ function buildAddonForConfig(userConfig) {
     // ~30s cutoff. See RESPONSE_DEADLINE_MS above (audit 2026-07-02).
     const t0 = Date.now()
     const remainingBudgetMs = () => Math.max(0, RESPONSE_DEADLINE_MS - (Date.now() - t0))
-    log('REQ', `${type} ${id} (target=${targetLang})`)
+    // Audit 2026-07-02 (finding E7): server.js generates `rid` per request
+    // and passes it here — threaded into this handler's own error-log
+    // contexts (no_source / empty_source / unexpected-error) so /api/recent
+    // can correlate a server.js-level req-outcome entry with the addon.js-
+    // level detail for the SAME request, even with concurrent traffic.
+    const _rid = rid || 'no-rid'
+    log('REQ', `[${_rid}] ${type} ${id} (target=${targetLang})`)
 
     // DIAGNOSE — Stremio addon SDK can pack sync-relevant metadata into
     // `extra`: videoHash (OpenSubtitles hash algorithm), videoSize, and
@@ -3291,9 +3409,13 @@ function buildAddonForConfig(userConfig) {
       if (userConfig.autoPrewarmNext !== false &&
           parsed.kind === 'series' &&
           parsed.season != null && parsed.episode != null) {
-        setImmediate(() => prewarmNextEpisode({
+        // Audit 2026-07-02 (finding F2): routed through the bounded
+        // background-translate gate — prewarm's own translateBlocks call
+        // is one of the up-to-5 simultaneous Gemini-key consumers this
+        // finding is about. See runBackgroundTranslate above.
+        setImmediate(() => runBackgroundTranslate(() => prewarmNextEpisode({
           parsed, targetLang, sourceLang, baseUrl, userConfig, log, getSubtitle, getTranslation, cacheTag,
-        }).catch(err => log('PREWARM_ERR', err.message)))
+        })).catch(err => log('PREWARM_ERR', err.message)))
       }
     }
 
@@ -4133,7 +4255,7 @@ function buildAddonForConfig(userConfig) {
             const _viaBtih = !!_at?.srtText
             if (!_at?.srtText) {
               _at = await _atmod.fetchRawByImdbEpisode({
-                imdbId: resolvedImdbId, episode: parsed.episode, sourceLang: 'en', timeoutMs: 20000,
+                imdbId: resolvedImdbId, episode: parsed.episode, season: parsed.season, sourceLang: 'en', timeoutMs: 20000,
               }).catch(() => null)
             }
             if (_at?.srtText) {
@@ -4254,7 +4376,7 @@ function buildAddonForConfig(userConfig) {
               triedLangs: [...triedLangs], cinemetaResolved: originRes?.cinemetaResolved,
               isAnime: !!originRes?.isAnime, tmdbId: originRes?.tmdbId || null,
               canonicalImdbId: originRes?.canonicalImdbId || null,
-              providers: (getSubtitle().enabled || []).map(p => p.id) })
+              providers: (getSubtitle().enabled || []).map(p => p.id), rid: _rid })
         } catch (_) {}
         throw new Error('no_source')
       }
@@ -4294,7 +4416,18 @@ function buildAddonForConfig(userConfig) {
         ...b, text: stripDisplayTags(b.text),
       }))
       log('PARSED', `${blocks.length} blocks from ${enSrt.source}`)
-      if (blocks.length === 0) throw new Error('empty_source')
+      if (blocks.length === 0) {
+        // Audit 2026-07-02 (finding E5): no_source (a few lines up) records
+        // a rich recordWarning before throwing; empty_source (a source WAS
+        // found but parsed to zero blocks — a malformed/empty file from
+        // the provider) had none. Same "only trace is the throw" gap.
+        try {
+          require('./error-log').recordWarning('empty-source',
+            `Source subtitle for ${canonicalId} parsed to 0 blocks (source=${enSrt.source}, lang=${enSrt.language || actualSourceLang})`,
+            { canonicalId, source: enSrt.source, lang: enSrt.language || actualSourceLang, rid: _rid })
+        } catch (_) {}
+        throw new Error('empty_source')
+      }
 
       // AI translation alternatives — dedup + cap the alt source candidates.
       // sha1(16) each candidate's raw srtText; seed the seen-set with the
@@ -4451,7 +4584,14 @@ function buildAddonForConfig(userConfig) {
       // would pollute the glossary with English sentence-start words.
       if (parsed.kind === 'series' && !translated._partialFailure) {
         try {
-          const _newTerms = _glossary.extractTermsFromSrt(outSrt)
+          // Audit 2026-07-02 (finding B9): pass the ORIGINAL source text so
+          // extractTermsFromSrt can require a candidate term to also appear
+          // verbatim in the (untranslated) source — proper nouns are never
+          // translated, so this filters ordinary Turkish sentence-start
+          // words the STOPWORDS list doesn't happen to enumerate, without
+          // an ever-growing blocklist.
+          const _sourceText = blocks.map(b => b.text).join('\n')
+          const _newTerms = _glossary.extractTermsFromSrt(outSrt, { sourceText: _sourceText })
           if (_newTerms.length) {
             await _glossary.updateGlossary(parsed.imdbId, _newTerms)
             log('GLOSSARY_UPDATE', `${_newTerms.length} terms extracted from ${canonicalId}`)
@@ -4526,6 +4666,13 @@ function buildAddonForConfig(userConfig) {
           try { await partialSaveChain; await cache.deleteFromCache(canonicalId, targetLang, cacheTag) } catch (_) {}
           log('AI_TX_BAD_QUALITY',
             `Auto-QC: ${_badCheck.reason} — NOT caching as final; next request will retry`)
+          // Audit 2026-07-02 (finding E9): /api/metrics has reported
+          // `ai_bad_quality_rejected` since it was added, but nothing in
+          // the codebase ever called bumpMetric('ai_bad_quality') — the
+          // derived field was permanently 0, which reads as "the quality
+          // gate never rejects anything" (false reassurance) rather than
+          // "we can't tell, it's not wired up".
+          bumpMetric('ai_bad_quality')
           try {
             require('./error-log').recordWarning('translation',
               `Bad-quality translation for ${canonicalId}: ${_badCheck.reason}`,
@@ -4576,10 +4723,31 @@ function buildAddonForConfig(userConfig) {
           : _aiVariants
       }
       partialFinalized = true
-      partialSaveChain = partialSaveChain.then(() => cache.writeToCache(canonicalId, targetLang, outSrt, cacheTag, _primaryMeta))
+      let _writeOk = null
+      partialSaveChain = partialSaveChain.then(async () => {
+        _writeOk = await cache.writeToCache(canonicalId, targetLang, outSrt, cacheTag, _primaryMeta)
+        return _writeOk
+      })
       await partialSaveChain
-      log('CACHE_WRITE', cache.getCachePath(canonicalId, targetLang, cacheTag))
-      bumpMetric('ai_ok')
+      // Audit 2026-07-02 (finding B11): writeToCache resolves to null (never
+      // throws) on an Upstash failure — free-tier command quota exhausted,
+      // an oversized SRT, or a transient outage. The old code never checked
+      // this: it logged CACHE_WRITE and bumped ai_ok unconditionally, so
+      // /api/metrics looked healthy while the client kept being served the
+      // pending "translating" placeholder forever (the write that would
+      // have replaced it never landed). Now a failed write is visible.
+      if (_writeOk) {
+        log('CACHE_WRITE', cache.getCachePath(canonicalId, targetLang, cacheTag))
+        bumpMetric('ai_ok')
+      } else {
+        log('CACHE_WRITE_FAIL', `${canonicalId} — writeToCache returned falsy (Upstash failure or size cap)`)
+        bumpMetric('ai_write_fail')
+        try {
+          require('./error-log').recordWarning('cache-write',
+            `Primary translation cache write failed for ${canonicalId} (targetLang=${targetLang}) — client will keep seeing a pending placeholder`,
+            { canonicalId, targetLang })
+        } catch (_) {}
+      }
 
       // ── Two-pass refine (#72): background fluency polish ──────────────────
       // The draft above is ALREADY delivered. Here, in the background, a SECOND
@@ -4595,8 +4763,10 @@ function buildAddonForConfig(userConfig) {
       if (userConfig.twoPassRefine !== false && !translated._partialFailure && !userConfig.dualLanguageMode) {
         const _draftSrt = outSrt
         const _srcBlocks = blocks   // ORIGINAL source blocks (anchor for #72 v2)
-        setImmediate(() => {
-          ;(async () => {
+        // Audit 2026-07-02 (finding F2): routed through the bounded
+        // background-translate gate instead of firing immediately —
+        // see runBackgroundTranslate above.
+        setImmediate(() => { runBackgroundTranslate(async () => {
             let refineTx
             try {
               refineTx = translationDispatcher.buildDispatcher({
@@ -4640,7 +4810,7 @@ function buildAddonForConfig(userConfig) {
               return
             }
             let refinedSrt = repairTurkishMojibake(rebuildSrt(repairTimingQC(refinedClean)))
-            try { const _bad = detectBadTranslation(refinedSrt, { targetLang }); if (_bad.bad) { log('REFINE_BAD_SKIP', _bad.reason); return } } catch (_) {}
+            try { const _bad = detectBadTranslation(refinedSrt, { targetLang }); if (_bad.bad) { log('REFINE_BAD_SKIP', _bad.reason); bumpMetric('refine_bad_quality'); return } } catch (_) {}
             if (refinedSrt.replace(/\s+/g, '') === _draftSrt.replace(/\s+/g, '')) { log('REFINE_NOOP', `${canonicalId}: no change`); return }
             try { refinedSrt = await alignToEmbedIfCached(refinedSrt, canonicalId, targetLang, cacheTag, log) } catch (_) {}
             const _cm = require('./translation/common')
@@ -4649,8 +4819,7 @@ function buildAddonForConfig(userConfig) {
             bumpMetric('tx_refined')
             log('REFINE_OK', `${canonicalId}: polished (devrik ${dBefore ?? '?'}→${dAfter ?? '?'}, ${draftBlocks.length} lines) — primary cache updated`)
             try { require('./error-log').recordInfo('refine', `Two-pass polish for ${canonicalId} — devrik ${dBefore}→${dAfter}, ${draftBlocks.length} lines`, { canonicalId, devrikBefore: dBefore, devrikAfter: dAfter }) } catch (_) {}
-          })().catch(e => log('REFINE_FAIL', `bg: ${e.message}`))
-        })
+        }).catch(e => log('REFINE_FAIL', `bg: ${e.message}`)) })
       }
 
       // AI translation alternatives — background translation of the alt sources.
@@ -4665,8 +4834,9 @@ function buildAddonForConfig(userConfig) {
       // touch the cross-episode glossary (the primary already owns it for this
       // episode) — see glossary concurrency note below.
       if (_aiVariants.length > 0) {
-        setImmediate(() => {
-          ;(async () => {
+        // Audit 2026-07-02 (finding F2): routed through the bounded
+        // background-translate gate — see runBackgroundTranslate above.
+        setImmediate(() => { runBackgroundTranslate(async () => {
             // Top-up: wave1/fan-out only kept the leftover hits from the langs we
             // happened to fetch — for English content that is usually ZERO, so we
             // end up with a lone "AI ÇEVİRİ". Pull MORE distinct same-language
@@ -4714,8 +4884,7 @@ function buildAddonForConfig(userConfig) {
               }
             }
             await _runAltTranslations(altSourceSubs.slice(0, 2))
-          })().catch(err => log('AI_ALT_FAIL', `bg: ${err.message}`))
-        })
+        }).catch(err => log('AI_ALT_FAIL', `bg: ${err.message}`)) })
         // Translate whatever altSourceSubs ends up containing into _ai_v1/_ai_v2.
         // Each alt is fully isolated in its own try/catch so one bad source can
         // never reject the detached background task and crash the process.
@@ -4763,6 +4932,23 @@ function buildAddonForConfig(userConfig) {
                     })
                   : altClean
                 let altOut = repairTurkishMojibake(rebuildSrt(repairTimingQC(altFinal)))
+                // Audit 2026-07-02 (finding B5): the PRIMARY translation has
+                // a real quality gate — detectBadTranslation bad → don't
+                // cache, serve a temp-tag instead (see the AI_TX_BAD_QUALITY
+                // branch above). This background alt-variant path only
+                // checked _partialFailure and skipped the same bad-quality
+                // gate entirely, so a mostly-English/garbled alt (e.g. its
+                // own fallback chain landed on gtranslate mid-quota-outage)
+                // could be cached and served under "AI ÇEVİRİ 2" for 30 days.
+                // It's optional (unlike the primary), so on a bad verdict we
+                // simply skip caching rather than needing a temp-tag detour.
+                try {
+                  const _altBad = detectBadTranslation(altOut, { targetLang })
+                  if (_altBad.bad) {
+                    log('AI_ALT_BAD_SKIP', `${altTag}: ${_altBad.reason} — not caching`)
+                    return
+                  }
+                } catch (_) {}
                 // alass auto-sync (#35): align this alternative to the embed too.
                 // The alt runs in the background AFTER the embed has had time to
                 // land, so this aligns far more often than the primary path —
@@ -4946,7 +5132,21 @@ function buildAddonForConfig(userConfig) {
     } catch (err) {
       if (err.message === 'no_source') log('NO_SOURCE', id)
       else if (err.message === 'empty_source') log('EMPTY_SOURCE', id)
-      else log('ERROR', `${id}: ${err.message}`)
+      else {
+        log('ERROR', `${id}: ${err.message}`)
+        // Audit 2026-07-02 (finding E5): a genuinely UNEXPECTED error here
+        // (anything besides the two well-understood no_source/empty_source
+        // cases — e.g. "Primary provider gemini could not be built") only
+        // ever hit console.log before. The user sees the SAME placeholder
+        // either way, but the operator had zero durable trace to tell
+        // "no subtitle exists" apart from "something actually broke".
+        try {
+          require('./error-log').recordWarning('catalog',
+            `${canonicalId}: unexpected error — ${err.message}`,
+            { canonicalId, message: err.message, rid: _rid })
+        } catch (_) {}
+        bumpMetric('catalog_unexpected_error')
+      }
 
       // ✨ Last hope: catalog returned nothing, but embed might still come
       // through. Wait LONGER (EMBED_FALLBACK_MS) since this is the only

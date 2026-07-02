@@ -1508,7 +1508,7 @@
         </div>
         <div>
           <label class="label">Batch Context (satır)</label>
-          <input class="input" type="number" id="contextTailSize" min="0" max="10" value="4">
+          <input class="input" type="number" id="contextTailSize" min="0" max="10" value="8">
           <div class="hint">Her batch için önceki batch'ten kaç referans satır gönderilsin (0=kapalı, 4=default). Diyalog tutarlılığı için.</div>
         </div>
       </div>
@@ -1933,7 +1933,7 @@ function defaultState() {
     batchSize: 50,
     maxParallelBatches: 5,
     providerTimeoutSec: 20,
-    contextTailSize: 4,
+    contextTailSize: 8,
     mismatchRetries: 2,
     smartSkipTranslation: true,   // SubMaker/Subtito-style: skip AI if TR sub already exists
     smartSkipVariants: 5,         // multi-entry: 5 alternates by default (bumped from 3 — anime sync-drift edge cases need more options, dedup filters dups so no waste)
@@ -3150,7 +3150,7 @@ if (ptInput) {
 const ctsInput = document.getElementById('contextTailSize')
 if (ctsInput) {
   ctsInput.addEventListener('input', e => { state.contextTailSize = +e.target.value || 0; saveState() })
-  ctsInput.addEventListener('blur', e => { state.contextTailSize = clampNumberInput(e.target, 4); saveState() })
+  ctsInput.addEventListener('blur', e => { state.contextTailSize = clampNumberInput(e.target, 8); saveState() })
 }
 const mrInput = document.getElementById('mismatchRetries')
 if (mrInput) {

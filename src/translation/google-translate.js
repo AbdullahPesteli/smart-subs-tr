@@ -173,12 +173,25 @@ function build(cfg) {
         try {
           translatedLines = await translateBatch(lines, sourceLang, targetLang)
         } catch (batchErr) {
-          // Fall back to per-line if batch returned wrong line count or
-          // hit rate limit. Slower but reliable.
-          translatedLines = await Promise.all(lines.map(async line => {
-            try { return await translateOneLine(line, sourceLang, targetLang) }
-            catch (_) { return null }
-          }))
+          // Audit 2026-07-02 (finding F3): this used to fall back to
+          // per-line on EVERY batch error, including a 429/503 rate-limit —
+          // turning ONE throttled request into up to 20 additional
+          // single-line requests (translateBlocks' own fallback, just
+          // above/below this in the same file, already learned this
+          // lesson and gates on count-mismatch only). Multiplied across
+          // the dispatcher's parallel workers, a rate-limit moment could
+          // fan out into ~100+ simultaneous requests hitting the SAME
+          // already-throttled shared Render IP — the opposite of backing
+          // off. Only count-mismatch (a genuine, per-chunk parsing issue)
+          // warrants the slower-but-reliable per-line retry; a rate-limit
+          // should fail the chunk outright so the dispatcher's own
+          // fallback/last-ditch-retry backoff handles it instead.
+          if (/Line count mismatch/.test(batchErr.message)) {
+            translatedLines = await Promise.all(lines.map(async line => {
+              try { return await translateOneLine(line, sourceLang, targetLang) }
+              catch (_) { return null }
+            }))
+          }
         }
         const translatedBlocks = chunk.map((b, j) => translatedLines && translatedLines[j]
           ? { ...b, text: translatedLines[j], _ok: true }

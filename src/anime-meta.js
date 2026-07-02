@@ -290,6 +290,11 @@ async function fetchAnilistCharacters(anilistId, { limit = 25, timeoutMs = 6000,
         .map(n => String(n?.name?.full || '').trim())
         .filter(s => s.length >= 2 && s.length <= 40)
       entry = { title, names, ts: Date.now() }
+      // Audit 2026-07-02 (finding F1): had a TTL but no size cap — bound it
+      // too, matching the pattern used for the other in-process caches.
+      if (ANILIST_CHAR_CACHE.size >= 5000 && !ANILIST_CHAR_CACHE.has(key)) {
+        ANILIST_CHAR_CACHE.delete(ANILIST_CHAR_CACHE.keys().next().value)
+      }
       ANILIST_CHAR_CACHE.set(key, entry)
     } catch (_) { return [] }
   }

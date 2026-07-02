@@ -136,15 +136,30 @@ function buildDispatcher(cfg) {
     module: p.module,
   }))
 
-  function getInstance(slot) {
+  // Audit 2026-07-02 (finding B8): singleBatchMode sends the ENTIRE subtitle
+  // in one call for max cross-line coherence, but every provider module caps
+  // output tokens around 8192 (gemini/openai/cloudflare/anthropic) — a long
+  // film (1000+ cues) produces a Turkish response that exceeds that cap, gets
+  // truncated mid-response, fails parseBatchOutput's count-parity check,
+  // retries the SAME too-long batch (mismatchRetries), then EVERY fallback
+  // provider (same ~8192 caps), then last-ditch — all doomed identically, so
+  // singleBatchMode's happy case becomes a guaranteed full-file
+  // _partialFailure for exactly the long-content case it exists to help.
+  const SINGLE_BATCH_SAFE_CUE_LIMIT = 400
+  function getInstance(slot, blocksLength) {
     if (slot.instance) return slot.instance
     // Single Batch mode: ignore batchSize, send the whole subtitle in
     // ONE call. Max coherence (model sees everything) but risks token
     // limits on long content. User opt-in via cfg.singleBatchMode.
-    const effectiveBatchSize = cfg.singleBatchMode
+    const forceNormalBatch = cfg.singleBatchMode &&
+      Number.isFinite(blocksLength) && blocksLength > SINGLE_BATCH_SAFE_CUE_LIMIT
+    if (forceNormalBatch) {
+      console.warn(`[TX] singleBatchMode requested but ${blocksLength} cues exceeds the safe ${SINGLE_BATCH_SAFE_CUE_LIMIT}-cue threshold (provider output-token caps would truncate) — falling back to normal batching for ${slot.id}`)
+    }
+    const effectiveBatchSize = (cfg.singleBatchMode && !forceNormalBatch)
       ? 100_000   // larger than any plausible subtitle length
       : cfg.batchSize
-    const effectiveParallel = cfg.singleBatchMode
+    const effectiveParallel = (cfg.singleBatchMode && !forceNormalBatch)
       ? 1         // only 1 batch makes only 1 worker meaningful
       : cfg.maxParallelBatches
     const fullCfg = {
@@ -183,7 +198,7 @@ function buildDispatcher(cfg) {
 
     // Stage 0: primary attempts everything
     const primary = instances[0]
-    const primaryInst = getInstance(primary)
+    const primaryInst = getInstance(primary, blocks.length)
     if (!primaryInst) throw new Error(`Primary provider ${primary.id} could not be built`)
 
     console.log(`[TX] ${primary.id} (PRIMARY) translating ${blocks.length} blocks`)
@@ -218,7 +233,7 @@ function buildDispatcher(cfg) {
     // Stage 1..N: try each fallback only on the still-failed indices
     for (let i = 1; i < instances.length && remainingFailed.length > 0; i++) {
       const slot = instances[i]
-      const inst = getInstance(slot)
+      const inst = getInstance(slot, blocks.length)
       if (!inst) {
         // Surface why this provider was skipped — likely build failed
         // (missing/invalid key) since enabled+keyed should normally build.

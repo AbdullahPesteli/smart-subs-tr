@@ -87,6 +87,21 @@ function extractXzUrl(html) {
   return null
 }
 
+// Audit 2026-07-02 (finding C6): the view page can list MULTIPLE
+// .eng.ass.xz tracks — a dual-audio release commonly has a "Signs & Songs"
+// track PLUS the full-dialogue track. extractXzUrl (above) takes the FIRST
+// regex match unconditionally, which is release-HTML-order-dependent and
+// can land on the signs-only track (~30-50 lines) instead of the real
+// dialogue (300+ lines). This returns ALL eng candidates (deduped, English
+// preferred) so the caller can download each (~10-50KB, cheap) and keep
+// the one with the most actual dialogue.
+function extractXzCandidates(html) {
+  const engMatches = [...new Set((html.match(/https:\/\/[^"<>\s]*_track\d+\.eng\.ass\.xz/gi) || []))]
+  if (engMatches.length > 0) return engMatches
+  const anyMatches = [...new Set((html.match(/https:\/\/[^"<>\s]*_track\d+\.[a-z]+\.ass\.xz/gi) || []))]
+  return anyMatches
+}
+
 // Parse an episode number from a release title. SubsPlease/Erai-raws patterns:
 //   "[SubsPlease] Show - 01 (1080p)"  → 1
 //   "[SubsPlease] Show - 01v2 (1080p)" → 1
@@ -280,14 +295,25 @@ async function fetchSubtitle({ state, type, imdbId, season, episode, sourceLang 
 // official-quality (B-Global/CR rips) — no MKV download, no ffmpeg, no off-box
 // worker. Proven live on the 105-stream B-Global Spy×Family file that defeated
 // ffmpeg: btih → view _.n{nyaa_id} → _track3.eng.ass.xz (10KB, 440 dialogues).
+// Audit 2026-07-02 (finding E6): fire-and-forget metric bump — never
+// throws, never awaited by callers.
+function bumpAT(name) { try { require('../error-log').bump(name) } catch (_) {} }
+
 async function fetchRawByInfoHash({ infoHash, timeoutMs = 20_000 }) {
   const hash = String(infoHash || '').toLowerCase()
   if (!/^[0-9a-f]{40}$/.test(hash)) return null
+  bumpAT('animetosho_btih_attempt')
   try {
     const res = await safeFetch(`${FEED_BASE}/json?show=torrent&btih=${hash}`, {
       headers: { Accept: 'application/json', 'User-Agent': 'SmartSubsTR/1.2.0' },
     }, { provider: 'animetosho', timeoutMs })
-    if (!res.ok) return null
+    // Audit 2026-07-02 (finding E6): the three !ok checkpoints below used
+    // to return null with ZERO trace — a real HTTP-level failure (AnimeTosho
+    // rate-limiting/blocking Render's shared IP) looked IDENTICAL to "this
+    // release genuinely has no subs", pushing every request down the
+    // expensive RD-download/ffmpeg/worker path with no signal that btih
+    // itself was the thing failing.
+    if (!res.ok) { console.warn(`[ANIMETOSHO] btih feed HTTP ${res.status}`); bumpAT('animetosho_http_fail'); return null }
     const t = await res.json().catch(() => null)
     if (!t || t.deleted) return null
     // Fast-skip when AnimeTosho extracted no subtitle attachments for this release.
@@ -307,17 +333,28 @@ async function fetchRawByInfoHash({ infoHash, timeoutMs = 20_000 }) {
     const viewRes = await safeFetch(viewUrl, {
       headers: { 'User-Agent': 'SmartSubsTR/1.2.0' },
     }, { provider: 'animetosho', timeoutMs, allowAnyPublicHost: true })
-    if (!viewRes.ok) return null
-    const xzUrl = extractXzUrl(await viewRes.text())
-    if (!xzUrl) return null
-    const xzRes = await safeFetch(xzUrl, {
-      headers: { 'User-Agent': 'SmartSubsTR/1.2.0' },
-    }, { provider: 'animetosho', timeoutMs, allowAnyPublicHost: true })
-    if (!xzRes.ok) return null
-    const assText = (await decompressXz(await xzRes.buffer())).toString('utf8')
-    if (!/Dialogue:|-->/m.test(assText)) return null
-    const langM = xzUrl.match(/_track\d+\.([a-z]{2,3})\.ass\.xz/i)
-    return { assText, srtText: convertAssToSrt(assText), lang: langM ? langM[1] : 'eng', title: t.title || null, xzUrl }
+    if (!viewRes.ok) { console.warn(`[ANIMETOSHO] btih view page HTTP ${viewRes.status}`); bumpAT('animetosho_http_fail'); return null }
+    const xzCandidates = extractXzCandidates(await viewRes.text())
+    if (xzCandidates.length === 0) return null
+    // Audit 2026-07-02 (finding C6): try up to 3 candidates, keep the one
+    // with the most Dialogue: lines — see extractXzCandidates above. When
+    // there's only one candidate (the common case) this costs nothing
+    // extra over the old single-download path.
+    let best = null
+    for (const xzUrl of xzCandidates.slice(0, 3)) {
+      try {
+        const xzRes = await safeFetch(xzUrl, {
+          headers: { 'User-Agent': 'SmartSubsTR/1.2.0' },
+        }, { provider: 'animetosho', timeoutMs, allowAnyPublicHost: true })
+        if (!xzRes.ok) { console.warn(`[ANIMETOSHO] btih xz download HTTP ${xzRes.status}`); bumpAT('animetosho_http_fail'); continue }
+        const assText = (await decompressXz(await xzRes.buffer())).toString('utf8')
+        const dialogueCount = (assText.match(/^Dialogue:/gm) || []).length
+        if (!best || dialogueCount > best.dialogueCount) best = { assText, xzUrl, dialogueCount }
+      } catch (_) { continue }
+    }
+    if (!best || !/Dialogue:|-->/m.test(best.assText)) return null
+    const langM = best.xzUrl.match(/_track\d+\.([a-z]{2,3})\.ass\.xz/i)
+    return { assText: best.assText, srtText: convertAssToSrt(best.assText), lang: langM ? langM[1] : 'eng', title: t.title || null, xzUrl: best.xzUrl }
   } catch (err) {
     console.warn(`[ANIMETOSHO] btih fetch failed: ${err.message}`)
     return null
@@ -339,7 +376,7 @@ async function fetchRawByInfoHash({ infoHash, timeoutMs = 20_000 }) {
 // aid-keyed fetchSubtitle found nothing). Then reuse the proven btih extraction on
 // the found release's hash. Same fansub group → same broadcast timing → effectively
 // perfect-sync for that episode.
-async function fetchRawByImdbEpisode({ imdbId, episode, sourceLang, timeoutMs = 20_000 }) {
+async function fetchRawByImdbEpisode({ imdbId, episode, season, sourceLang, timeoutMs = 20_000 }) {
   if (!imdbId) return null
   // Anime-only, and cheap for non-anime: O(1) local map lookup, zero network.
   if (!resolveAnimeId('imdb', imdbId)?.anidbId) return null
@@ -347,6 +384,23 @@ async function fetchRawByImdbEpisode({ imdbId, episode, sourceLang, timeoutMs = 
   if (lang !== 'en' && lang !== 'ja') return null
   const epNum = Number(episode)
   if (!epNum || isNaN(epNum)) return null
+  // Audit 2026-07-02 (finding C2): this search is season-BLIND — it queries
+  // by title+episode-number only, so for a multi-season anime, season 2's
+  // episode 1 search ("Show - 01") can just as easily match season 1's
+  // episode 1 release (both are commonly indexed with the same "- 01"
+  // suffix; Cinemeta's `title` field rarely carries a season marker for us
+  // to disambiguate on). A live-caught wrong match here gets cached with
+  // a "perfect-sync" label, which is worse than no match — the user gets
+  // a confidently-wrong subtitle instead of a visible placeholder. Rather
+  // than guess at season-marker parsing (fragile: "S2"/"2nd Season"/"Part
+  // 2" all appear in the wild, inconsistently), season 2+ requests skip
+  // this fallback entirely; season 1 (the overwhelmingly common case, and
+  // the one the original batch-playback bug report was about) is
+  // unaffected.
+  if (Number.isFinite(Number(season)) && Number(season) > 1) {
+    console.log(`[ANIMETOSHO] title+ep fallback skipped for S${season}E${epNum} — season-blind search would risk matching a different season's episode`)
+    return null
+  }
   const title = await getShowTitle(imdbId, timeoutMs)
   if (!title) return null
   // Normalize for AnimeTosho full-text search: SubsPlease titles use ASCII
