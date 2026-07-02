@@ -123,10 +123,16 @@ function build(cfg) {
             ? { ...b, text: translatedLines[j], _ok: true }
             : { ...b, _ok: false, _err: 'per-line fallback failed' }
           )
-          // Chunk counts as success if ANY line translated; partial
-          // failures within chunk are marked per-block (the consumer
-          // can still surface mixed EN/TR meaningfully).
-          if (results[i].some(b => b._ok)) successes += 1
+          // Audit 2026-07-02 (finding B3): a chunk used to count as
+          // "success" if ANY single line translated — a 20-line chunk with
+          // 19 blank/failed lines and 1 real translation was marked fully
+          // successful, so the dispatcher's fallback chain never retried
+          // the missing 19 lines and _partialFailure never got set. Result:
+          // a mostly-English SRT cached as FINAL (30-day TTL). Now matches
+          // translateChunks' own stricter semantics below (any failed line
+          // fails the whole chunk) so it flows into the fallback/partial-
+          // failure path instead.
+          if (results[i].every(b => b._ok)) successes += 1
           else { failedIndices.push(i); failures += 1 }
         } catch (err) {
           results[i] = chunk.map(b => ({ ...b, _ok: false, _err: err.message }))

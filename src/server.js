@@ -64,6 +64,26 @@ async function resolveConfigFromPath(cfgPath) {
   return decodeConfig(cfgPath)
 }
 
+// Audit 2026-07-02 (finding D1, CRITICAL): every subtitle/manifest request's
+// path has the user's config as its FIRST segment — `t-<128bit-token>` for
+// token-mode installs, or (legacy) the FULL base64-encoded config INCLUDING
+// raw Real-Debrid/Gemini API keys for base64-mode ones. This path used to be
+// logged verbatim into recordWarning() contexts, which persist to the
+// warn-ring AND Upstash (error-log.js) — and GET /api/recent serves that
+// history with NO auth. That's a straight line from "someone's install made
+// any request at all" to their credentials. Every context that carries a
+// request path must go through this first. Token mode keeps a short (6-char)
+// non-secret prefix so log entries for the SAME install can still be
+// correlated; legacy base64 mode carries the actual secrets, so it's fully
+// redacted with no partial exposure.
+function redactCfgPath(path) {
+  if (typeof path !== 'string') return path
+  return path.replace(/^\/([^/]+)/, (_, seg) => {
+    if (seg.startsWith('t-')) return `/t-${seg.slice(2, 8)}…`
+    return '/<cfg>'
+  })
+}
+
 // --- Bounded LRU cache for addon handlers (Burak's finding #5 — prevent
 //     unbounded memory growth when many users with distinct configs hit
 //     the server). ---
@@ -1049,6 +1069,13 @@ app.get('/api/metrics', async (req, res) => {
   const embedOk = n('embed_ok'), embedFail = n('embed_fail')
   const embedTotal = embedOk + embedFail
   const pct = (a, b) => (b > 0 ? Math.round((a / b) * 1000) / 10 : null)
+  // Audit 2026-07-02 (finding E3): requests_total had NO denominator for
+  // "what fraction of opens actually got a real subtitle" — the exact
+  // question needed to diagnose a "boş picker" report. delivered/
+  // placeholder_only/empty come from subtitleHandler's outcome bump; the
+  // latency buckets come from bumpLatencyMetric (same handler, every exit
+  // path) — see server.js subtitleHandler.
+  const reqTotal = n('subs_req_total')
   res.json({
     ok: true,
     counters: m,
@@ -1058,8 +1085,13 @@ app.get('/api/metrics', async (req, res) => {
       ai_deliveries: n('ai_ok'),
       ai_bad_quality_rejected: n('ai_bad_quality'),
       alass_drift_corrections: n('alass_aligned'),
+      subs_requests_total: reqTotal,
+      subs_delivered_pct: pct(n('subs_req_delivered'), reqTotal),
+      subs_placeholder_only_pct: pct(n('subs_req_placeholder_only'), reqTotal),
+      subs_empty_pct: pct(n('subs_req_empty'), reqTotal),
+      subs_latency_gt15s_pct: pct(n('subs_latency_gt15s'), reqTotal),
     },
-    note: 'embed_* = per-ATTEMPT (several encodes tried per open); ai_ok = AI translations cached; alass_aligned = drift-corrections applied. Counters started at this deploy.',
+    note: 'embed_* = per-ATTEMPT (several encodes tried per open); ai_ok = AI translations cached; alass_aligned = drift-corrections applied. subs_req_* / subs_latency_* = per-REQUEST outcome+timing (added 2026-07-02, audit E1/E3). Counters started at this deploy.',
   })
 })
 
@@ -1950,7 +1982,7 @@ app.get('/:cfg/manifest.json', async (req, res) => {
     // "Re-install" → new token. Soft-fail recovery loop.
     errorLog.recordWarning('config',
       `Manifest request fell back to unconfigured — ${err.message}`,
-      { path: req.path })
+      { path: redactCfgPath(req.path) })
     return res.json(buildUnconfiguredManifest(publicBaseFromReq(req)))
   }
   res.json(buildConfiguredManifest(cfg, publicBaseFromReq(req)))
@@ -1962,7 +1994,29 @@ app.get('/:cfg/manifest.json', async (req, res) => {
 app.get('/:cfg/subtitles/:type/:id.json', subtitleHandler)
 app.get('/:cfg/subtitles/:type/:id/:extra.json', subtitleHandler)
 
+// Audit 2026-07-02 (findings E1+E3): the subtitle handler's response time
+// was measured NOWHERE — not a log line, not a metric — despite live
+// evidence that a slow response IS an empty picker (Stremio/Omni cut the
+// connection around ~30s and render nothing, not a spinner). Every exit
+// path below now bumps subs_req_total + a latency-bucket counter + an
+// outcome counter (delivered / placeholder-only / empty / error), and
+// genuinely slow responses get a durable recordWarning. This is what makes
+// the NEXT "bölüm boş geldi" report diagnosable from /api/metrics + /api/recent
+// instead of requiring a live repro.
+function bumpLatencyMetric(ms) {
+  const bucket = ms < 1000 ? 'subs_latency_lt1s'
+    : ms < 5000 ? 'subs_latency_1_5s'
+    : ms < 15000 ? 'subs_latency_5_15s'
+    : 'subs_latency_gt15s'
+  try { errorLog.bump(bucket) } catch (_) {}
+  try { errorLog.bump('subs_req_total') } catch (_) {}
+  if (ms > 10000) {
+    try { errorLog.recordWarning('slow-response', `Subtitle response took ${ms}ms — near/past client timeout`, { ms }) } catch (_) {}
+  }
+}
+
 async function subtitleHandler(req, res) {
+  const _t0 = Date.now()
   let cfg
   try {
     cfg = await resolveConfigFromPath(req.params.cfg)
@@ -1975,7 +2029,9 @@ async function subtitleHandler(req, res) {
     // from /configure to refresh their token.
     errorLog.recordWarning('config',
       `Subtitle request rejected — ${err.message}. User should re-install from /configure to refresh token.`,
-      { path: req.path })
+      { path: redactCfgPath(req.path) })
+    bumpLatencyMetric(Date.now() - _t0)
+    try { errorLog.bump('subs_req_token_expired') } catch (_) {}
     // VISIBLE placeholder (not a silent empty tab) + short cache so a refreshed
     // token self-heals on the next open instead of being frozen for 24h.
     const base = publicBaseFromReq(req).replace(/\/+$/, '')
@@ -1997,9 +2053,11 @@ async function subtitleHandler(req, res) {
   const addon = getAddonForConfig(cfg)
   if (!addon.ready) {
     errorLog.recordWarning('config', 'Config invalid — no providers ready', {
-      path: req.path,
+      path: redactCfgPath(req.path),
       reasons: addon.errors,
     })
+    bumpLatencyMetric(Date.now() - _t0)
+    try { errorLog.bump('subs_req_config_invalid') } catch (_) {}
     // VISIBLE placeholder instead of a silent empty response. Returning []
     // here was the real cause behind "Dororo'da hiçbişey gelmedi" — the
     // install had no Gemini key, so we bailed before any provider, and the
@@ -2077,15 +2135,33 @@ async function subtitleHandler(req, res) {
     const summary = subs.length === 0
       ? 'EMPTY'
       : subs.map(x => `${x.lang}=${(x.label || x.name || '?').slice(0, 30)}`).join(' | ').slice(0, 240)
+    const ms = Date.now() - _t0
     errorLog.recordWarning('req-outcome',
-      `${req.params.type} ${rawId} → ${subs.length} sub(s): ${summary}`,
-      { path: req.path, type: req.params.type, id: rawId, count: subs.length, err: result?.err || null })
+      `${req.params.type} ${rawId} → ${subs.length} sub(s) in ${ms}ms: ${summary}`,
+      { path: redactCfgPath(req.path), type: req.params.type, id: rawId, count: subs.length, err: result?.err || null, ms })
+    bumpLatencyMetric(ms)
+    // Audit 2026-07-02 (finding E3): distinguish a REAL delivery from a
+    // response that's ALL pending/placeholder entries — /api/metrics
+    // couldn't previously tell "user got a real subtitle" from "user got
+    // an empty picker" from "user got a 'still preparing' row that itself
+    // implies the fast paths all missed".
+    const isPlaceholderUrl = (s) => {
+      const url = String((s && s.url) || '')
+      return url.includes('/placeholder/') || url.includes('cb=')
+    }
+    try {
+      if (subs.length === 0) errorLog.bump('subs_req_empty')
+      else if (subs.every(isPlaceholderUrl)) errorLog.bump('subs_req_placeholder_only')
+      else errorLog.bump('subs_req_delivered')
+    } catch (_) {}
     res.json(result)
   } catch (err) {
     console.error('[SERVER] handler error:', err)
     errorLog.recordError('subtitle-handler', err, {
       type: req.params.type, id: rawId,
     })
+    bumpLatencyMetric(Date.now() - _t0)
+    try { errorLog.bump('subs_req_error') } catch (_) {}
     // Never a silent empty tab — surface a visible, 60s-cached placeholder so a
     // transient handler error self-heals on the next open.
     try {
@@ -2332,9 +2408,18 @@ app.post('/api/errors/clear', requireAdmin, (req, res) => {
 // (those never reach the cache, so /api/cache/list can't show them; the full
 // /api/errors is admin-gated). Shows the last in-memory log entries: subtitle
 // outcomes + source-discovery diagnostics (imdb ids, langs tried, providers,
-// reject reasons). NO API keys / tokens / config are ever written to the log,
-// so this is safe to expose for a personal install. `?q=` filters by substring
-// (e.g. ?q=no_source). Admin-gate this if the addon is ever made public.
+// reject reasons). `?q=` filters by substring (e.g. ?q=no_source).
+//
+// Audit 2026-07-02 (finding D1): the "no API keys / tokens are ever logged"
+// claim this comment used to make was FALSE — request paths (which carry
+// `t-<token>` or the full legacy base64 config, including raw RD/Gemini keys,
+// as their first segment) were being logged verbatim in several contexts and
+// served right back out here with zero auth. Fixed at the source —
+// redactCfgPath() now scrubs every logged path before it reaches
+// recordWarning — so the claim is true again. If any FUTURE call site logs
+// req.path (or req.originalUrl) into a context object, it MUST go through
+// redactCfgPath() first, or this endpoint becomes a credential leak again.
+// Admin-gate this if the addon is ever made public beyond personal use.
 app.get('/api/recent', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store')
   const q = (req.query.q || '').toString().toLowerCase()

@@ -27,6 +27,14 @@ const PRIORITY_ORDER = [
   'cloudflare', 'gtranslate',
 ]
 
+// Providers with no system-prompt concept — raw machine translation only.
+// A refineMode dispatcher (buildSystemInstruction switches to the source-
+// anchored "KAYNAK: … || TASLAK: …" polish prompt) must never include these:
+// they translate/pass-through the composite literally, which can overwrite
+// a GOOD primary translation with protocol garbage (audit 2026-07-02,
+// finding B1 — the fallback chain used to include them unconditionally).
+const RAW_MT_PROVIDER_IDS = new Set(['gtranslate', 'deepl'])
+
 function buildDispatcher(cfg) {
   const txCfg = cfg._providers?.translation || {}
   // Honor user-defined order from configure.html. Fallback to registry
@@ -81,6 +89,19 @@ function buildDispatcher(cfg) {
       module: PROVIDERS.gtranslate,
       state: { enabled: true },
     })
+  }
+
+  // Audit 2026-07-02 (finding B1): refineMode dispatcher — strip raw-MT
+  // providers from the chain (see RAW_MT_PROVIDER_IDS above). Must run
+  // AFTER the keyless gtranslate floor above, since that floor would
+  // otherwise be the ONLY provider in a key-less refine attempt. If
+  // nothing prompt-based remains, the dispatcher correctly comes back
+  // not-ready and the refine caller (addon.js) skips the polish pass —
+  // never worse than not refining, never a corrupted cache write.
+  if (cfg.refineMode && enabled.length > 0) {
+    for (let i = enabled.length - 1; i >= 0; i--) {
+      if (RAW_MT_PROVIDER_IDS.has(enabled[i].id)) enabled.splice(i, 1)
+    }
   }
 
   if (enabled.length === 0) {
@@ -289,7 +310,12 @@ function buildDispatcher(cfg) {
   return {
     ready: true,
     errors: [],
-    enabled: instances.map(s => ({ id: s.id, name: s.name })),
+    // `model` exposed alongside id (audit 2026-07-02, finding B4) so
+    // callers building a cache-fingerprint tag can derive it from the
+    // dispatcher's ACTUAL resolved primary (respects userOrder + the env-
+    // key/keyless-floor fallback chains) instead of re-deriving their own
+    // guess at provider-selection order, which drifts out of sync.
+    enabled: instances.map(s => ({ id: s.id, name: s.name, model: s.state?.model || null })),
     translateBlocks,
     getStats: () => Array.from(stats.entries()).map(([id, s]) => ({ id, ...s })),
   }

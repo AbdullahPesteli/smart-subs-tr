@@ -19,6 +19,18 @@ const { validateForRuntime } = require('./config')
 // whether to include the embedded variant in the response.
 const EMBED_INFLIGHT = new Map()  // canonicalId → Promise<{ ok, embeddedTag } | null>
 
+// Module-level dedup for prewarmNextEpisode. Audit 2026-07-02 (finding
+// A5/#87): prewarm used to have ZERO dedup — it's now fired from multiple
+// exit paths of the main handler (settled, grace-timeout, join-timeout,
+// cache-hit), so two of those firing for the same next-episode within
+// seconds of each other (a plausible race: original request settles right
+// as a joining request's grace also times out) would both pass the
+// existsInCache check before either write lands, running the full
+// discovery+translation pipeline twice. Keyed by the NEXT episode's
+// canonical id; a Set (not a Map of promises) is enough since callers
+// don't need the result, only "is this already happening".
+const PREWARM_INFLIGHT = new Set()
+
 // Grace window after catalog success during which we wait for embed
 // extraction to complete so we can include it as a 2nd option in the
 // same response. Beyond this, the request returns catalog-only and the
@@ -39,7 +51,36 @@ const EMBED_GRACE_MS = 6_000
 // When catalog returns NO source at all (no_source / empty_source), we
 // wait LONGER for embed as a last-resort save. Worth the longer wait
 // since the user would otherwise see an empty subtitle picker.
-const EMBED_FALLBACK_MS = 60_000
+// Audit 2026-07-02 (finding A3): this used to be 60s — double Stremio/
+// Omni's ~30s client timeout, meaning the wait itself guaranteed an empty
+// picker on the exact path it was meant to save. Lowered to a sane ceiling;
+// the actual per-request wait is further capped by RESPONSE_DEADLINE_MS
+// below (remaining budget from request start), whichever is smaller.
+const EMBED_FALLBACK_MS = 15_000
+
+// Hard ceiling on how long the WHOLE handler may spend before it must
+// return something (even a placeholder) — set comfortably under Stremio/
+// Omni's ~30s client-side cutoff (empirically confirmed live: a fresh,
+// uncached episode that took longer than this produced an EMPTY picker,
+// not a slow one — the client had already given up and rendered nothing).
+// Every unbounded/long await introduced late in the pipeline (speculative
+// cross-user probe, last-hope embed wait, etc.) must respect the REMAINING
+// budget computed from the request's t0, not its own fixed timeout, or the
+// two can stack past the cutoff even though each looks safe in isolation.
+const RESPONSE_DEADLINE_MS = 20_000
+
+// Budget for the speculative cross-user stream-probe that runs BEFORE any
+// grace window (see "SPECULATIVE CROSS-USER HASH CACHE HIT" below). This
+// probe fans out to up to 3 stream sources SERIALLY (AIOStreams 15s +
+// MediaFusion 15s + Torrentio 12s in the worst case, ~42s total) — left
+// unbounded, it alone could exceed RESPONSE_DEADLINE_MS before any other
+// stage of the handler even runs. It's a pure optimization (promotes an
+// already-shared cross-user cache hit) — if it doesn't resolve fast, the
+// normal extraction pipeline still runs and will find/cache it eventually
+// for the NEXT request. The underlying probe keeps running in the
+// background after we stop awaiting it (Node doesn't cancel promises),
+// so a slow-but-eventually-successful probe still warms TORRENTIO_CACHE.
+const SPECULATIVE_PROBE_BUDGET_MS = 2_000
 
 // Race a promise against a timeout that resolves to null. Used so the
 // main handler can opportunistically wait for embed without ever
@@ -1221,16 +1262,22 @@ async function runEmbedExtraction({ parsed, userConfig, targetLang, sourceLang, 
         failures.push({ ok: false, reason: 'extract_threw', error: errorMsg, encodeName: tc.encodeName, embeddedTag: tc.embeddedTag })
         continue
       }
-      if (s.value?.ok) {
-        successes.push(s.value)
+      // Audit 2026-07-02 (finding C1): normalize a nullish/malformed settled
+      // value to a well-formed failure shape here too — defense-in-depth on
+      // top of tryExtractFromCandidate's own explicit-failure contract, so
+      // this partition loop never dereferences fields off `null`/`undefined`
+      // no matter what a future caller or refactor lets through.
+      const v = s.value || { ok: false, reason: 'extract_returned_nothing' }
+      if (v.ok) {
+        successes.push(v)
       } else {
         // A btih-only cooldown retry that missed must NOT rewrite the marker —
         // that would reset the retry clock on every open. Leave the existing
         // cooldown intact; just record it as a (non-fresh) failure for ranking.
-        if (!s.value?.cooldown) {
-          await writeEmbedFailMarker(canonicalId, targetLang, tc.embeddedTag, s.value?.reason, s.value?.detail)
+        if (!v.cooldown) {
+          await writeEmbedFailMarker(canonicalId, targetLang, tc.embeddedTag, v.reason, v.detail)
         }
-        failures.push(s.value)
+        failures.push(v)
       }
     }
 
@@ -2064,7 +2111,17 @@ async function tryExtractFromCandidate(
     errLog?.recordWarning('embed-extract',
       `Embedded extraction errored for ${canonicalId}: ${err.message}`,
       { canonicalId })
-    return null
+    // Audit 2026-07-02 (finding C1): used to `return null` here. Both
+    // current call sites happen to guard against that (one wraps the
+    // result in `{...result, ...}` before reading fields, the other uses
+    // optional chaining throughout) — but that's incidental defensiveness
+    // in the CALLERS, not a contract this function actually promises. A raw
+    // null return is one refactor away from a TypeError that would drop an
+    // entire parallel-candidate batch's successful siblings (the failure
+    // partition loop reads `.reason`/`.encodeName` off each settled value).
+    // Make the failure shape explicit instead, matching every other non-ok
+    // return path in this function.
+    return { ok: false, reason: 'extract_threw', detail: err.message }
   }
   // NOTE: no `finally { EMBED_INFLIGHT.delete(canonicalId) }` here — the
   // startOrJoinEmbed wrapper handles cleanup so the map entry survives
@@ -3054,23 +3111,10 @@ function buildAddonForConfig(userConfig) {
   // a translation (Selin's finding #3 — cross-user leak fix).
   const inflight = new Map()
 
-  // Cache fingerprint: when the user changes provider/model, old translations
-  // become stale (Murat's finding #1). Embed the primary provider+model in
-  // the cache key so model upgrades invalidate automatically.
-  const cacheTag = (() => {
-    // Prompt version suffix — a prompt/rule change (e.g. the devrik fix) must
-    // invalidate cached translations the same way a model change does, else a
-    // re-watched episode serves the OLD output for its 30-day TTL.
-    const pv = (() => { try { return '_' + require('./translation/common').PROMPT_V } catch (_) { return '' } })()
-    const tx = userConfig._providers?.translation || {}
-    for (const id of ['gemini', 'openai', 'anthropic', 'deepl', 'xai', 'deepseek', 'mistral', 'openrouter', 'cloudflare', 'gtranslate']) {
-      if (tx[id]?.enabled) return `${id}_${(tx[id].model || '').replace(/[^a-zA-Z0-9]/g, '')}${pv}`
-    }
-    return 'gemini_' + (userConfig.geminiModel || 'default').replace(/[^a-zA-Z0-9]/g, '') + pv
-  })()
-
   // Build dispatchers lazily but ONCE. Single-source-of-truth for `ready`
-  // (Selin's finding #1 — kill double-build).
+  // (Selin's finding #1 — kill double-build). Moved ABOVE cacheTag (was
+  // below) so cacheTag can derive from the dispatcher's actual resolution
+  // — see audit note below.
   let tx = null
   function getTranslation() {
     if (!tx) tx = translationDispatcher.buildDispatcher(userConfig)
@@ -3082,12 +3126,48 @@ function buildAddonForConfig(userConfig) {
     return sub
   }
 
+  // Cache fingerprint: when the user changes provider/model, old translations
+  // become stale (Murat's finding #1). Embed the primary provider+model in
+  // the cache key so model upgrades invalidate automatically.
+  //
+  // Audit 2026-07-02 (finding B4): this used to re-derive "primary" from a
+  // fixed-order scan of userConfig._providers.translation, completely
+  // ignoring the user's translationOrder (dispatcher.buildDispatcher
+  // already respects it) — so reordering providers, or landing on the
+  // env-GEMINI-key/keyless-gtranslate-floor fallback (neither has a
+  // _providers entry), left the tag unchanged and the cache never
+  // invalidated even though the ACTUAL translator changed. Now derives
+  // straight from getTranslation().enabled[0] — the dispatcher's one
+  // source of truth for what will actually run. Format kept identical
+  // (`${id}_${model}${pv}`) so this doesn't itself mass-invalidate cache.
+  const cacheTag = (() => {
+    // Prompt version suffix — a prompt/rule change (e.g. the devrik fix) must
+    // invalidate cached translations the same way a model change does, else a
+    // re-watched episode serves the OLD output for its 30-day TTL.
+    const pv = (() => { try { return '_' + require('./translation/common').PROMPT_V } catch (_) { return '' } })()
+    const primary = getTranslation().enabled?.[0]
+    if (primary) {
+      const modelPart = (primary.model || '').replace(/[^a-zA-Z0-9]/g, '')
+      return `${primary.id}_${modelPart}${pv}`
+    }
+    // Dispatcher isn't ready at all (no provider, not even the keyless
+    // floor — shouldn't normally happen) — stable fallback tag.
+    return 'gemini_' + (userConfig.geminiModel || 'default').replace(/[^a-zA-Z0-9]/g, '') + pv
+  })()
+
   const ready = v.ok && getTranslation().ready
   const errors = []
   if (!v.ok) errors.push(...v.errors)
   if (!getTranslation().ready) errors.push('Hiçbir translation provider enable/configured değil')
 
   async function handler({ type, id, extra, baseUrl }) {
+    // Request-start clock — every long/unbounded wait later in this
+    // handler (speculative probe, last-hope embed wait) must be bounded by
+    // the REMAINING budget from this t0, not a fixed timeout of its own,
+    // or independently-safe-looking waits can stack past the client's
+    // ~30s cutoff. See RESPONSE_DEADLINE_MS above (audit 2026-07-02).
+    const t0 = Date.now()
+    const remainingBudgetMs = () => Math.max(0, RESPONSE_DEADLINE_MS - (Date.now() - t0))
     log('REQ', `${type} ${id} (target=${targetLang})`)
 
     // DIAGNOSE — Stremio addon SDK can pack sync-relevant metadata into
@@ -3197,6 +3277,26 @@ function buildAddonForConfig(userConfig) {
       ? `${parsed.imdbId}:${parsed.season ?? 1}:${parsed.episode ?? 1}`
       : parsed.imdbId
 
+    // Audit 2026-07-02 (finding A5): prewarmNextEpisode used to fire from
+    // exactly ONE exit path (the settled-within-grace branch of a FRESH
+    // translation) — but that's precisely the path the slow, cold AI-
+    // translation flow (the one prewarm exists to get ahead of) almost
+    // never takes. Timeout/cache-hit/join branches never fired it, so for
+    // a binge-watching user the "warm the next episode" promise was mostly
+    // dead. Factored into a helper so every exit path that confidently
+    // finished (or is confidently deferring, via the live-URL pattern)
+    // serving THIS episode can also warm the next one. Dedup is handled
+    // inside prewarmNextEpisode itself (PREWARM_INFLIGHT).
+    const firePrewarmNextEpisode = () => {
+      if (userConfig.autoPrewarmNext !== false &&
+          parsed.kind === 'series' &&
+          parsed.season != null && parsed.episode != null) {
+        setImmediate(() => prewarmNextEpisode({
+          parsed, targetLang, sourceLang, baseUrl, userConfig, log, getSubtitle, getTranslation, cacheTag,
+        }).catch(err => log('PREWARM_ERR', err.message)))
+      }
+    }
+
     // Cache check — return all available cached variants as separate
     // subtitle entries so the user can pick. Three possibilities:
     //   - embedded cache hit (perfect-sync MKV extraction, from prior BG)
@@ -3278,7 +3378,17 @@ function buildAddonForConfig(userConfig) {
         // possibly pre-resolved directUrl. We need both BEFORE the cache-
         // hit branch decision: infoHash for cross-user cache lookup,
         // directUrl for hybrid extraction (no RD library needed).
-        speculativeStreamHint = await probeReleaseHint(parsed, userConfig, log)
+        //
+        // Audit 2026-07-02 (finding A1): this used to be an UNBOUNDED await,
+        // sitting entirely OUTSIDE the TRANSLATION_GRACE_MS budget — a
+        // serial 3-source probe can take up to ~42s worst-case, guaranteeing
+        // an empty picker on slow-provider requests before the rest of the
+        // handler even starts. Bounded to SPECULATIVE_PROBE_BUDGET_MS: if it
+        // doesn't resolve in time we simply skip the speculative promotion
+        // for THIS request (the normal pipeline still runs); the underlying
+        // probe keeps running in the background and still warms the cache.
+        speculativeStreamHint = await raceWithTimeout(
+          probeReleaseHint(parsed, userConfig, log), SPECULATIVE_PROBE_BUDGET_MS)
         const streamHint = speculativeStreamHint
         const speculativeHash = streamHint?.infoHash
         const speculativeFileIdx = streamHint?.fileIdx
@@ -3511,6 +3621,14 @@ function buildAddonForConfig(userConfig) {
         }
       }
 
+      // Audit 2026-07-02 (finding A5): this cache-hit branch is BY FAR the
+      // most common return path for a binge-watching user (every episode
+      // after the first is a cache-hit if prewarm did its job) — yet it
+      // never fired prewarm for the episode after THIS one. Fixed: fire
+      // here too. prewarmNextEpisode's own existsInCache + PREWARM_INFLIGHT
+      // checks make this a safe no-op when there's nothing to do.
+      firePrewarmNextEpisode()
+
       // 24h cache when the response is complete; 5 min when an extraction
       // is still pending so Stremio re-asks soon enough to pick up the
       // embed entry once it lands (otherwise the placeholder response
@@ -3525,8 +3643,36 @@ function buildAddonForConfig(userConfig) {
     const inflightKey = `${canonicalId}::${targetLang}::${cacheTag}`
     if (inflight.has(inflightKey)) {
       log('DEDUP', `joining in-flight translation for ${inflightKey}`)
+      // Audit 2026-07-02 (finding A2): this used to `await` the joined
+      // promise to FULL completion with no timeout. A picker re-open during
+      // a slow cold translation (which can take minutes — fan-out across
+      // providers + AI batches) blocked the whole request; the client gives
+      // up at ~30s and renders an empty picker even though translation was
+      // actively progressing in the background. Now bounded by the same
+      // TRANSLATION_GRACE_MS budget as a fresh request, with the identical
+      // live-URL "hazırlanıyor" fallback on timeout — the joining request
+      // gets the SAME graceful degradation the original requester gets.
+      const joinOutcome = await settleOrTimeout(inflight.get(inflightKey), TRANSLATION_GRACE_MS)
+      if (joinOutcome.kind === 'timeout') {
+        log('DEDUP_DEFERRED', `${canonicalId} join > ${TRANSLATION_GRACE_MS}ms, returning live URL (serves placeholder until cache lands)`)
+        const entries = [buildSubtitleEntry({
+          canonicalId, targetLang,
+          url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, cacheTag, Date.now()),
+          kind: 'AI',
+          source: 'hazırlanıyor',
+        })]
+        if (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token) {
+          entries.push(buildSubtitleEntry({
+            canonicalId, targetLang,
+            url: cache.getCacheUrl(canonicalId, targetLang, baseUrl, embedTag, Date.now()),
+            suffix: 'embedded · hazırlanıyor',
+          }))
+        }
+        return { subtitles: entries, cacheMaxAge: 60 }
+      }
       try {
-        const result = await inflight.get(inflightKey)
+        if (joinOutcome.kind === 'rejected') throw joinOutcome.error
+        const result = joinOutcome.value
         // Promise resolves to either a string URL (legacy) or an object
         // { url, kind, source, _extraVariants? } — handle all for safety
         // during rollout.
@@ -4482,6 +4628,17 @@ function buildAddonForConfig(userConfig) {
             }
             const refinedClean = refinedRaw.map(b => ({ ...b, text: stripDisplayTags(b.text) }))
             if (!refinedClean.length || refinedClean.every(b => !String(b.text || '').trim())) { log('REFINE_EMPTY_SKIP', ''); return }
+            // Audit 2026-07-02 (finding B1): defense-in-depth. buildDispatcher
+            // now excludes raw-MT providers (gtranslate/deepl) from a
+            // refineMode dispatcher's fallback chain, but this second check
+            // catches ANY way the "KAYNAK: … || TASLAK: …" input protocol
+            // could leak into the output verbatim (a future provider, a
+            // model echoing its prompt, etc.) before it ever reaches the
+            // primary cache real users see.
+            if (refinedClean.some(b => /\bKAYNAK:|\bTASLAK:|\|\|/.test(String(b.text || '')))) {
+              log('REFINE_LEAK_SKIP', `${canonicalId}: refined output contains raw KAYNAK/TASLAK protocol text — keeping draft`)
+              return
+            }
             let refinedSrt = repairTurkishMojibake(rebuildSrt(repairTimingQC(refinedClean)))
             try { const _bad = detectBadTranslation(refinedSrt, { targetLang }); if (_bad.bad) { log('REFINE_BAD_SKIP', _bad.reason); return } } catch (_) {}
             if (refinedSrt.replace(/\s+/g, '') === _draftSrt.replace(/\s+/g, '')) { log('REFINE_NOOP', `${canonicalId}: no change`); return }
@@ -4651,8 +4808,16 @@ function buildAddonForConfig(userConfig) {
       // real subs ready, then real subs replace placeholder transparently
       // on next picker re-open. Cache-Control: 60 so Omni re-fetches
       // reasonably soon to pick up the real content.
+      // Audit 2026-07-02 (finding A5): the cold AI-translation path is
+      // almost always the one that lands HERE (>12s), which is exactly why
+      // the original prewarm hook (only on the "settled within grace"
+      // branch below) rarely fired — the request that most needs a warm
+      // next-episode is the one taking the deferred path. Fix: chain
+      // prewarm onto the SAME promise's eventual success, so it still
+      // fires once THIS episode's translation actually lands, instead of
+      // requiring a fast response.
       promise.then(
-        () => inflight.delete(inflightKey),
+        () => { inflight.delete(inflightKey); firePrewarmNextEpisode() },
         () => inflight.delete(inflightKey),
       )
       log('TRANSLATION_DEFERRED', `${canonicalId} > ${TRANSLATION_GRACE_MS}ms, returning live URL (serves placeholder until cache lands)`)
@@ -4697,21 +4862,7 @@ function buildAddonForConfig(userConfig) {
       // by the time they finish this episode and click next, that next
       // episode's translation is already in cache. Inception-style movies
       // (no season:episode) are skipped — there's no "next" to prewarm.
-      if (userConfig.autoPrewarmNext !== false &&
-          parsed.kind === 'series' &&
-          parsed.season != null && parsed.episode != null) {
-        setImmediate(() => prewarmNextEpisode({
-          parsed,
-          targetLang,
-          sourceLang,
-          baseUrl,
-          userConfig,
-          log,
-          getSubtitle,
-          getTranslation,
-          cacheTag,
-        }).catch(err => log('PREWARM_ERR', err.message)))
-      }
+      firePrewarmNextEpisode()
 
       // ✨ Race: wait up to EMBED_GRACE_MS for the parallel embed extraction
       // to also complete so we can include it as a 2nd option in the SAME
@@ -4801,8 +4952,15 @@ function buildAddonForConfig(userConfig) {
       // through. Wait LONGER (EMBED_FALLBACK_MS) since this is the only
       // chance we have to give the user a subtitle.
       if (userConfig.realDebrid?.enabled && userConfig.realDebrid?.token) {
-        log('EMBED_LAST_HOPE', `catalog failed (${err.message}), waiting up to ${EMBED_FALLBACK_MS}ms for embed`)
-        const embed = await raceWithTimeout(embedPromise, EMBED_FALLBACK_MS)
+        // Audit 2026-07-02 (finding A3): bound the wait by whatever's LEFT
+        // of the request's deadline, not the fixed EMBED_FALLBACK_MS alone
+        // — by the time we're in this catch branch, the failed catalog
+        // attempt (+ the speculative probe before it) has already spent
+        // some of the budget. A minimum floor keeps this worthwhile even
+        // when little budget remains.
+        const lastHopeBudgetMs = Math.max(3_000, Math.min(EMBED_FALLBACK_MS, remainingBudgetMs()))
+        log('EMBED_LAST_HOPE', `catalog failed (${err.message}), waiting up to ${lastHopeBudgetMs}ms for embed`)
+        const embed = await raceWithTimeout(embedPromise, lastHopeBudgetMs)
         if (embed?.ok) {
           log('EMBED_SAVED', `catalog failed but embed delivered — returning ${1 + (embed._extraVariants?.length || 0)} embed encode(s)`)
           const entries = [buildSubtitleEntry({
@@ -4878,11 +5036,19 @@ async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, use
   const { parseSrt, rebuildSrt, repairTimingQC, stripDisplayTags, convertAssToSrt, repairTurkishMojibake, isGarbledSrt, detectBadTranslation } = require('./srt-parser')
   const nextEpisode = parsed.episode + 1
   const nextCanonicalId = `${parsed.imdbId}:${parsed.season}:${nextEpisode}`
+  // Dedup: another prewarm trigger for this exact next-episode is already
+  // running (see PREWARM_INFLIGHT above). Skip — the running one will
+  // cache it.
+  if (PREWARM_INFLIGHT.has(nextCanonicalId)) {
+    log('PREWARM_SKIP_INFLIGHT', `S${parsed.season}E${nextEpisode} already prewarming`)
+    return
+  }
   // Already cached? skip silently.
   if (await cache.existsInCache(nextCanonicalId, targetLang, cacheTag)) {
     log('PREWARM_HIT', `next episode S${parsed.season}E${nextEpisode} already cached`)
     return
   }
+  PREWARM_INFLIGHT.add(nextCanonicalId)
   log('PREWARM_START', `S${parsed.season}E${nextEpisode}`)
   try {
     // Probe Torrentio for the next episode's release filename. Same
@@ -5012,6 +5178,8 @@ async function prewarmNextEpisode({ parsed, targetLang, sourceLang, baseUrl, use
     log('PREWARM_DONE', `S${parsed.season}E${nextEpisode} cached, ${blocks.length} blocks`)
   } catch (err) {
     log('PREWARM_FAIL', `S${parsed.season}E${nextEpisode}: ${err.message}`)
+  } finally {
+    PREWARM_INFLIGHT.delete(nextCanonicalId)
   }
 }
 
