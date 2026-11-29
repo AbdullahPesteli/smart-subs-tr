@@ -22,7 +22,12 @@ name: mkv-extract
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    # 2026-11-30: was */15 (96 jobs/day = ~2.880 Actions minutes/month on a
+    # PRIVATE repo, over the 2.000-minute Free allowance — it alone exhausted
+    # the quota and every later run failed on billing, one mail each).
+    # Every 2h = 12 jobs/day = ~360 min/month. Instant drain still available
+    # via repository_dispatch when the server has a GH_DISPATCH_TOKEN.
+    - cron: '0 */2 * * *'
   workflow_dispatch: {}
   repository_dispatch:
     types: [mkv-extract]

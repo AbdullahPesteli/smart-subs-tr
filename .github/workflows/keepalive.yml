@@ -1,23 +1,23 @@
 # Render Free Tier — keepalive cron
 #
-# Why: Render's free-tier Web Service spins the container DOWN after
-#      ~15 minutes of HTTP idle. Cold start takes 30-60s. Stremio/Omni
-#      subtitle requests time out at 30s, so a request hitting a cold
-#      container returns nothing AND Omni caches the empty response for
-#      24h. Net symptom for the user: "I opened an episode after a long
-#      idle and no subs appeared, even hours later".
+# ⚠️ 2026-11-30: the SCHEDULE WAS REMOVED. Why:
+#      This repo is PRIVATE on GitHub Free. Actions bills a minimum of
+#      1 minute per job, so a 6-minute cron = 240 jobs/day = ~7.200
+#      minutes/month against a 2.000-minute monthly allowance. The
+#      allowance burned out in ~8 days, every later scheduled run then
+#      died in 1-2s with "recent account payments have failed or your
+#      spending limit needs to be increased", and each failure mailed the
+#      owner. ~100 failure mails/day for days.
+#      Replacement: a macOS LaunchAgent on the dev machine pings the same
+#      URL every 10 minutes (zero Actions minutes, zero mail):
+#        ~/Library/LaunchAgents/com.pestly.smartsubs.keepalive.plist
+#      The job below is kept only as a manual wake button.
 #
-# What this does: pings the cheap /api/health endpoint every 10 minutes
-#      from GitHub's runners. Render sees fresh HTTP traffic → never goes
-#      idle → never spins down → never cold-starts → user always gets
-#      subs in <30s when they open something.
-#
-# Cadence math: Render idle threshold = 15min. We ping every 10min so
-#      there's always 5min of margin (handles GitHub Actions scheduling
-#      jitter — official docs say cron can run up to ~5min late under load).
-#
-# Cost: 0. GitHub Actions is free on public repos. Each run takes ~5sec,
-#      ~30sec/hour, ~12min/day. Well under any cap.
+# Why keepalive matters at all: Render's free Web Service spins the
+#      container DOWN after ~15 minutes of HTTP idle. Cold start takes
+#      30-60s; Stremio/Omni subtitle requests time out at 30s and Omni
+#      then caches the empty response for 24h. Net symptom: "I opened an
+#      episode after a long idle and no subs appeared, even hours later".
 #
 # Manual trigger: workflow_dispatch lets you run it from the Actions
 #      tab if you need to wake the server NOW (e.g., before a viewing
@@ -26,8 +26,7 @@
 name: keepalive
 
 on:
-  schedule:
-    - cron: '*/6 * * * *'   # every 6 min — GitHub Actions cron can run 5min+ late; 6+5=11min stays under Render's 15min idle-spindown threshold (was */10 = 10+5=15, right at the edge)
+  # Schedule removed 2026-11-30 — see the header note. Manual wake only.
   workflow_dispatch:         # manual run button
 
 jobs:
