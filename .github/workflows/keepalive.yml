@@ -1,36 +1,38 @@
 # Render Free Tier — keepalive cron
 #
-# ⚠️ 2026-11-30: the SCHEDULE WAS REMOVED. Why:
-#      This repo is PRIVATE on GitHub Free. Actions bills a minimum of
-#      1 minute per job, so a 6-minute cron = 240 jobs/day = ~7.200
-#      minutes/month against a 2.000-minute monthly allowance. The
-#      allowance burned out in ~8 days, every later scheduled run then
-#      died in 1-2s with "recent account payments have failed or your
-#      spending limit needs to be increased", and each failure mailed the
-#      owner. ~100 failure mails/day for days.
-#      Replacement: a macOS LaunchAgent on the dev machine pings the same
-#      URL every 10 minutes (zero Actions minutes, zero mail):
-#        ~/Library/LaunchAgents/com.pestly.smartsubs.keepalive.plist
-#      The job below is kept only as a manual wake button.
+# 2026-11-30: repo made PUBLIC, so GitHub Actions minutes are free/unlimited
+#      again and the schedule is back on. History: while the repo was PRIVATE
+#      on GitHub Free, each job billed a 1-minute minimum, so a 6-minute cron
+#      (~7.200 min/month) drained the 2.000-minute allowance in ~8 days; every
+#      later scheduled run then died in 1-2s on billing and mailed the owner
+#      (~100 failure mails/day).
 #
-# Why keepalive matters at all: Render's free Web Service spins the
-#      container DOWN after ~15 minutes of HTTP idle. Cold start takes
-#      30-60s; Stremio/Omni subtitle requests time out at 30s and Omni
-#      then caches the empty response for 24h. Net symptom: "I opened an
-#      episode after a long idle and no subs appeared, even hours later".
+# Guard: the job is skipped on a private repo (see jobs.ping.if) so the same
+#      quota drain cannot come back silently if the repo is ever made private
+#      again — skipped runs bill nothing and send no failure mail.
 #
-# Manual trigger: workflow_dispatch lets you run it from the Actions
-#      tab if you need to wake the server NOW (e.g., before a viewing
-#      session) without waiting up to 10min for the next cron tick.
-
+# Why keepalive at all: Render's free Web Service spins the container DOWN
+#      after ~15 minutes of HTTP idle. Cold start is 30-60s; Stremio/Omni
+#      subtitle requests time out at 30s and Omni caches the empty response
+#      for 24h. Symptom: "I opened an episode after a long idle and no subs
+#      appeared, even hours later".
+#
+# Cadence: every 10 min (Render idle threshold 15 min, plus up to ~5 min of
+#      GitHub cron jitter). workflow_dispatch = manual wake button.
+#
 name: keepalive
 
 on:
-  # Schedule removed 2026-11-30 — see the header note. Manual wake only.
+  schedule:
+    - cron: '*/10 * * * *'
   workflow_dispatch:         # manual run button
 
 jobs:
   ping:
+    # Private repo => Actions minutes are billed (1 min minimum per job) and a
+    # 10-minute cron would drain the Free allowance in days. Skip instead:
+    # a skipped job costs nothing and sends no failure mail.
+    if: github.event.repository.private == false
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
