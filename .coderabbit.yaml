@@ -1,0 +1,34 @@
+# CodeRabbit yapilandirmasi (v2)
+# Public repolarda acik kaynak plani ucretsiz; 10 yildiz altinda inceleme
+# elle tetiklenir -> .github/workflows/coderabbit-autoreview.yml bunu otomatikler.
+language: "tr"
+tone_instructions: "Kisa, teknik ve dogrudan yaz. Ovgu ve dolgu cumle yok; her yorumda sorun + somut duzeltme olsun."
+early_access: false
+reviews:
+  profile: "chill"
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: false
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - main
+  path_filters:
+    - "!**/node_modules/**"
+    - "!package-lock.json"
+    - "!bin/**"
+    - "!public/**"
+  path_instructions:
+    - path: "src/**"
+      instructions: |
+        - Dis cagrilarda timeout ve hata yolu var mi; kullaniciya token/anahtar siziyor mu bak.
+        - Yeni ag istegi varsa SSRF/URL dogrulamasi ve DNS pin davranisini kontrol et (src/safe-fetch.js).
+        - Ceviri/altyazi akisinda bos yanitin 24 saat cache'lenmesine yol acan hata yolu birakma.
+        - Gizli anahtar, RD token veya kullanici token'i log'a yaziliyor mu.
+    - path: "src/test/**"
+      instructions: |
+        - Test gercekten assert ediyor mu, hata yolunu kapsiyor mu; sadece "calisti" diyen testi isaretle.
+chat:
+  auto_reply: true
