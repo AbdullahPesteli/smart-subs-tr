@@ -1,12 +1,13 @@
 name: coderabbit-autoreview
 
 # Public repo + 10 yildiz alti => CodeRabbit PR'i kendiliginden incelemiyor.
-# Bu is, PR acilinca CodeRabbit'i tek seferlik tetikler. Yildiz 10'a ulasinca
+# Bu is, PR acilinca CodeRabbit'i tek seferlik tetikler (reopened dahil
+# edilmez: ayni PR'a ikinci yorum gitmesin). Yildiz 10'a ulasinca
 # kendini atlar (CodeRabbit zaten otomatik baslar).
 
 on:
   pull_request:
-    types: [opened, reopened, ready_for_review]
+    types: [opened, ready_for_review]
 
 permissions:
   contents: read
