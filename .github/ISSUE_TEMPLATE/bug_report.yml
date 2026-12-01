@@ -1,0 +1,55 @@
+name: Bug raporu
+description: Ajanlarin da doldurabilecegi, kanitli hata formu
+title: "[Bug]: "
+labels: ["type/bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Kanitli doldur: her iddia ya dosya::fonksiyon ya da olculmus bir davranis gostermeli.
+        "Calismiyor" tek basina yeterli degil.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Ozet
+      description: Semptom + etki. Kac kullanici/istek etkileniyor?
+      placeholder: "Ornek: MKV kuyrugu bos donunce is bos gecmiyor; her 15 dakikada bir ayni is yeniden deneniyor."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Beklenen / Gercek
+      placeholder: "Beklenen: ...\nGercek: ..."
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Yeniden uretim
+      description: En kisa komut/dizi. Log veya ekran ciktisi varsa yapistir.
+      placeholder: "1) curl ...\n2) ..."
+    validations:
+      required: false
+  - type: textarea
+    id: rootcause
+    attributes:
+      label: Kok neden (dosya::fonksiyon)
+      description: Biliyorsan yaz; bilmiyorsan bos birak, triyajda doldurulur.
+      placeholder: "src/server.js::handleEmbedQueue"
+    validations:
+      required: false
+  - type: textarea
+    id: impact
+    attributes:
+      label: Etki
+      placeholder: "Kac istek/kullanici, ne kadar sure, hangi ortam"
+    validations:
+      required: false
+  - type: input
+    id: related
+    attributes:
+      label: Ilgili issue/PR
+      placeholder: "#55, #54"
+    validations:
+      required: false

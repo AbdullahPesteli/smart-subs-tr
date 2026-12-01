@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Canli servis durumu
+    url: https://smart-subs-tr.onrender.com/api/health
+    about: Hata bildirmeden once servis ayakta mi bak.
