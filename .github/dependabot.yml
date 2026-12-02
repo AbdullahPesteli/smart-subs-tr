@@ -1,0 +1,37 @@
+version: 2
+
+# Aylik + gruplu + 7 gun cooldown: surum gurultusu ayda 2-5 PR ile sinirli kalir.
+# Guvenlik guncellemeleri bu takvimi beklemez; ayri ve onceliklidir.
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+      time: "09:00"
+      timezone: "Europe/Istanbul"
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+    groups:
+      runtime-nonmajor:
+        patterns: ["*"]
+        dependency-type: "production"
+        update-types: ["minor", "patch"]
+      dev-nonmajor:
+        patterns: ["*"]
+        dependency-type: "development"
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+      time: "09:30"
+      timezone: "Europe/Istanbul"
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    groups:
+      actions-nonmajor:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
