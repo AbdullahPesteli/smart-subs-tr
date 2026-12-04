@@ -24,7 +24,7 @@
   "dependencies": {
     "@google/generative-ai": "^0.21.0",
     "dotenv": "^16.4.5",
-    "express": "^4.21.1",
+    "express": "^5.3.0",
     "ffmpeg-static": "^5.3.0",
     "get-tracks-data": "^0.8.2",
     "iconv-lite": "^0.7.2",
